@@ -4,6 +4,7 @@
 //! Reacquisition by the same Workspace/Activity/Agent releases its expired
 //! overlap atomically; other owners require explicit release/recovery.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
@@ -16,7 +17,10 @@ use forge_domain::{
     WriterLeaseRevision, WriterLeaseScope, WriterLeaseScopeEntry, WriterLeaseScopeError,
     WriterLeaseScopeKind, WriterLeaseState, WriterLeaseStatus, WriterLeaseTransitionError,
 };
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::types::Value;
+use rusqlite::{
+    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, params_from_iter,
+};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -373,38 +377,26 @@ pub(crate) fn list_active_page(
     let fetch_limit =
         i64::try_from(limit + 1).map_err(|_| WriterLeaseStoreError::ActiveLeaseLimitExceeded)?;
     let mut statement = connection.prepare(
-        "SELECT lease_id
+        "SELECT lease_id, workspace_id, activity_id, agent_id, state,
+                acquired_at_ms, updated_at_ms, lease_until_ms, revision
          FROM writer_leases
          WHERE workspace_id = ?1 AND state = 0
            AND (?2 IS NULL OR lease_id > ?2)
          ORDER BY lease_id ASC
          LIMIT ?3",
     )?;
-    let ids = statement
+    let mut raw_rows = statement
         .query_map(
             params![workspace.as_slice(), cursor_param, fetch_limit],
-            |row| row.get::<_, Vec<u8>>(0),
+            decode_lease_row,
         )?
         .collect::<Result<Vec<_>, _>>()?;
-    let has_more = ids.len() > limit;
-    let ids = ids.into_iter().take(limit).collect::<Vec<_>>();
-    let next_cursor = if has_more {
-        ids.last()
-            .map(|bytes| decode_uuid("writer_leases.lease_id", bytes))
-            .transpose()?
-            .map(WriterLeaseId::from_uuid)
-    } else {
-        None
-    };
-    let leases = ids
-        .into_iter()
-        .map(|bytes| {
-            let id = WriterLeaseId::from_uuid(decode_uuid("writer_leases.lease_id", &bytes)?);
-            query_lease(connection, id)?.ok_or(WriterLeaseStoreError::CorruptRecord(
-                "writer lease disappeared during page snapshot",
-            ))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let has_more = raw_rows.len() > limit;
+    raw_rows.truncate(limit);
+    let leases = assemble_leases_batch(connection, raw_rows)?;
+    let next_cursor = has_more
+        .then(|| leases.last().map(WriterLease::id))
+        .flatten();
     Ok((leases, next_cursor))
 }
 
@@ -485,7 +477,8 @@ fn active_leases(
 ) -> Result<Vec<WriterLease>, WriterLeaseStoreError> {
     let workspace = uuid_bytes(workspace_id.into_uuid());
     let mut statement = connection.prepare(
-        "SELECT lease_id
+        "SELECT lease_id, workspace_id, activity_id, agent_id, state,
+                acquired_at_ms, updated_at_ms, lease_until_ms, revision
          FROM writer_leases
          WHERE workspace_id = ?1 AND state = 0
          ORDER BY acquired_at_ms ASC, lease_id ASC
@@ -493,22 +486,13 @@ fn active_leases(
     )?;
     let limit = i64::try_from(MAX_ACTIVE_WRITER_LEASES + 1)
         .map_err(|_| WriterLeaseStoreError::ActiveLeaseLimitExceeded)?;
-    let ids = statement
-        .query_map(params![workspace.as_slice(), limit], |row| {
-            row.get::<_, Vec<u8>>(0)
-        })?
+    let raw_rows = statement
+        .query_map(params![workspace.as_slice(), limit], decode_lease_row)?
         .collect::<Result<Vec<_>, _>>()?;
-    if ids.len() > MAX_ACTIVE_WRITER_LEASES {
+    if raw_rows.len() > MAX_ACTIVE_WRITER_LEASES {
         return Err(WriterLeaseStoreError::ActiveLeaseLimitExceeded);
     }
-    ids.into_iter()
-        .map(|bytes| {
-            let id = WriterLeaseId::from_uuid(decode_uuid("writer_leases.lease_id", &bytes)?);
-            query_lease(connection, id)?.ok_or(WriterLeaseStoreError::CorruptRecord(
-                "writer lease disappeared during snapshot",
-            ))
-        })
-        .collect()
+    assemble_leases_batch(connection, raw_rows)
 }
 
 fn query_lease(
@@ -529,8 +513,44 @@ fn query_lease(
         return Ok(None);
     };
     let scope = load_scope_entries(connection, lease_id)?;
-    Ok(Some(WriterLease::from_parts(
-        WriterLeaseId::from_uuid(decode_uuid("writer_leases.lease_id", &raw.lease_id)?),
+    let decoded_id =
+        WriterLeaseId::from_uuid(decode_uuid("writer_leases.lease_id", &raw.lease_id)?);
+    assemble_lease(decoded_id, &raw, scope).map(Some)
+}
+
+fn assemble_leases_batch(
+    connection: &Connection,
+    raw_rows: Vec<RawWriterLease>,
+) -> Result<Vec<WriterLease>, WriterLeaseStoreError> {
+    if raw_rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut with_ids = Vec::with_capacity(raw_rows.len());
+    let mut lease_ids = Vec::with_capacity(raw_rows.len());
+    for raw in raw_rows {
+        let lease_id =
+            WriterLeaseId::from_uuid(decode_uuid("writer_leases.lease_id", &raw.lease_id)?);
+        lease_ids.push(lease_id);
+        with_ids.push((lease_id, raw));
+    }
+    let mut scopes = load_scope_entries_batch(connection, &lease_ids)?;
+    with_ids
+        .into_iter()
+        .map(|(lease_id, raw)| {
+            let entries = scopes.remove(&lease_id).unwrap_or_default();
+            let scope = WriterLeaseScope::new(entries).map_err(WriterLeaseStoreError::from)?;
+            assemble_lease(lease_id, &raw, scope)
+        })
+        .collect()
+}
+
+fn assemble_lease(
+    lease_id: WriterLeaseId,
+    raw: &RawWriterLease,
+    scope: WriterLeaseScope,
+) -> Result<WriterLease, WriterLeaseStoreError> {
+    WriterLease::from_parts(
+        lease_id,
         WorkspaceId::from_uuid(decode_uuid(
             "writer_leases.workspace_id",
             &raw.workspace_id,
@@ -546,7 +566,8 @@ fn query_lease(
         TimestampMillis::new(raw.lease_until_ms)
             .map_err(|_| WriterLeaseStoreError::CorruptRecord("writer_leases.lease_until_ms"))?,
         WriterLeaseRevision::new(raw.revision)?,
-    )?))
+    )
+    .map_err(WriterLeaseStoreError::from)
 }
 
 struct RawWriterLease {
@@ -625,22 +646,81 @@ fn load_scope_entries(
     }
     let mut entries = Vec::with_capacity(raw.len());
     for (expected, (ordinal, kind, path)) in raw.into_iter().enumerate() {
-        if ordinal
-            != i64::try_from(expected).map_err(|_| WriterLeaseStoreError::ScopeOrdinalOverflow)?
-        {
-            return Err(WriterLeaseStoreError::CorruptRecord(
-                "writer_lease_scope_entries.ordinal",
-            ));
-        }
-        if path.is_empty() || path.len() > MAX_WORKSPACE_RELATIVE_PATH_BYTES {
-            return Err(WriterLeaseStoreError::CorruptRecord(
-                "writer_lease_scope_entries.relative_path",
-            ));
-        }
-        let path = WorkspaceRelativePath::new(PathBuf::from(OsString::from_vec(path)))?;
-        entries.push(WriterLeaseScopeEntry::new(decode_scope_kind(kind)?, path));
+        entries.push(decode_scope_entry(expected, ordinal, kind, path)?);
     }
     WriterLeaseScope::new(entries).map_err(WriterLeaseStoreError::from)
+}
+
+fn load_scope_entries_batch(
+    connection: &Connection,
+    lease_ids: &[WriterLeaseId],
+) -> Result<HashMap<WriterLeaseId, Vec<WriterLeaseScopeEntry>>, WriterLeaseStoreError> {
+    let mut seen = HashSet::with_capacity(lease_ids.len());
+    let unique_ids: Vec<WriterLeaseId> = lease_ids
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    let mut entries_by_lease: HashMap<WriterLeaseId, Vec<WriterLeaseScopeEntry>> =
+        HashMap::with_capacity(unique_ids.len());
+    for chunk in unique_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
+        let sql = format!(
+            "SELECT lease_id, ordinal, scope_kind, relative_path
+             FROM writer_lease_scope_entries
+             WHERE lease_id IN ({})
+             ORDER BY lease_id ASC, ordinal ASC",
+            crate::sql_placeholders(chunk.len())
+        );
+        let values: Vec<Value> = chunk
+            .iter()
+            .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec()))
+            .collect();
+        let mut statement = connection.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(values), |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (raw_lease_id, ordinal, kind, path) = row?;
+            let lease_id = WriterLeaseId::from_uuid(decode_uuid(
+                "writer_lease_scope_entries.lease_id",
+                &raw_lease_id,
+            )?);
+            let entries = entries_by_lease.entry(lease_id).or_default();
+            if entries.len() >= MAX_WRITER_LEASE_SCOPE_ENTRIES {
+                return Err(WriterLeaseStoreError::ScopeLimitExceeded);
+            }
+            entries.push(decode_scope_entry(entries.len(), ordinal, kind, path)?);
+        }
+    }
+    Ok(entries_by_lease)
+}
+
+fn decode_scope_entry(
+    expected_ordinal: usize,
+    ordinal: i64,
+    kind: i64,
+    path: Vec<u8>,
+) -> Result<WriterLeaseScopeEntry, WriterLeaseStoreError> {
+    if ordinal
+        != i64::try_from(expected_ordinal)
+            .map_err(|_| WriterLeaseStoreError::ScopeOrdinalOverflow)?
+    {
+        return Err(WriterLeaseStoreError::CorruptRecord(
+            "writer_lease_scope_entries.ordinal",
+        ));
+    }
+    if path.is_empty() || path.len() > MAX_WORKSPACE_RELATIVE_PATH_BYTES {
+        return Err(WriterLeaseStoreError::CorruptRecord(
+            "writer_lease_scope_entries.relative_path",
+        ));
+    }
+    let path = WorkspaceRelativePath::new(PathBuf::from(OsString::from_vec(path)))?;
+    Ok(WriterLeaseScopeEntry::new(decode_scope_kind(kind)?, path))
 }
 
 #[derive(Clone, Copy)]
@@ -2064,6 +2144,112 @@ mod tests {
             retry.scope(),
             acquired.revision(),
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn batched_active_leases_and_pages_preserve_order_scopes_and_fail_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut fixture = fixture()?;
+        assert!(list_active(&fixture.connection, fixture.workspace_id)?.is_empty());
+        assert_eq!(
+            list_active_page(&fixture.connection, fixture.workspace_id, None, 10)?,
+            (Vec::new(), None)
+        );
+
+        let mut expected_ids = Vec::new();
+        let mut released_lease = None;
+        for index in 0_u128..132 {
+            let observed_at = 2_000_i64 - i64::try_from(index % 17)?;
+            let scope = if index % 5 == 0 {
+                exact_bundle(&[
+                    &format!("src/batch-{index}-a.rs"),
+                    &format!("src/batch-{index}-b.rs"),
+                    &format!("src/batch-{index}-c.rs"),
+                ])?
+            } else {
+                exact(&format!("src/batch-{index}.rs"))?
+            };
+            let cmd = command(&fixture, 0xD000 + index, scope, observed_at, 60_000)?;
+            let lease = acquire(&mut fixture.connection, &cmd)?;
+            if index == 3 {
+                released_lease = Some(lease);
+            } else {
+                expected_ids.push(lease.id());
+            }
+        }
+        let released = released_lease.ok_or("missing lease to release")?;
+        release(
+            &mut fixture.connection,
+            ReleaseWriterLease::new(
+                released.id(),
+                fixture.agent_id,
+                released.revision(),
+                TimestampMillis::new(2_500)?,
+                fixture.session_id,
+                AuthenticatedPrincipal::TrustedStdio,
+            ),
+            released.workspace_id(),
+            released.activity_id(),
+        )?;
+
+        let active = list_active(&fixture.connection, fixture.workspace_id)?;
+        assert_eq!(active.len(), expected_ids.len());
+        assert!(
+            active
+                .windows(2)
+                .all(|w| (w[0].acquired_at(), w[0].id()) < (w[1].acquired_at(), w[1].id()))
+        );
+        assert!(active.iter().all(|lease| lease.id() != released.id()));
+        for lease in active.iter().take(10) {
+            let single = get(&fixture.connection, lease.id())?.ok_or("missing active lease")?;
+            assert_eq!(lease, &single);
+        }
+
+        let mut paged_ids = Vec::new();
+        let mut cursor = None;
+        loop {
+            let (page, next) =
+                list_active_page(&fixture.connection, fixture.workspace_id, cursor, 60)?;
+            paged_ids.extend(page.iter().map(WriterLease::id));
+            cursor = next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(paged_ids.len(), expected_ids.len());
+        assert!(paged_ids.windows(2).all(|w| w[0] < w[1]));
+
+        // Corrupt ordinal contiguity on a single-entry lease -> batch readers must fail closed.
+        let gap_id = expected_ids[1];
+        fixture.connection.execute(
+            "UPDATE writer_lease_scope_entries SET ordinal = 1 WHERE lease_id = ?1 AND ordinal = 0",
+            params![gap_id.into_uuid().as_bytes().as_slice()],
+        )?;
+        assert!(matches!(
+            list_active(&fixture.connection, fixture.workspace_id),
+            Err(WriterLeaseStoreError::CorruptRecord(
+                "writer_lease_scope_entries.ordinal"
+            ))
+        ));
+        assert!(matches!(
+            list_active_page(&fixture.connection, fixture.workspace_id, None, 10),
+            Err(WriterLeaseStoreError::CorruptRecord(
+                "writer_lease_scope_entries.ordinal"
+            ))
+        ));
+
+        // Missing scope entries must also fail closed.
+        fixture.connection.execute(
+            "DELETE FROM writer_lease_scope_entries WHERE lease_id = ?1",
+            params![gap_id.into_uuid().as_bytes().as_slice()],
+        )?;
+        assert!(matches!(
+            list_active(&fixture.connection, fixture.workspace_id),
+            Err(WriterLeaseStoreError::Scope(
+                forge_domain::WriterLeaseScopeError::Empty
+            ))
+        ));
         Ok(())
     }
 }

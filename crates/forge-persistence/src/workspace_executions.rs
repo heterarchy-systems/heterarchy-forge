@@ -1046,39 +1046,31 @@ pub(crate) fn select_expired_authority_executions(
     observed_at: TimestampMillis,
     limit: ExecutionListLimit,
 ) -> Result<Vec<RegisteredExecution>, ExecutionStoreError> {
-    let ids = {
-        let mut statement = transaction.prepare(
-            "SELECT e.execution_id FROM executions e
-             JOIN activities a ON a.activity_id = e.activity_id
-             WHERE e.state IN (0, 1)
-               AND (a.state = ?2
-                    OR (a.lease_until_ms IS NOT NULL AND a.lease_until_ms <= ?1))
-               AND NOT EXISTS (
-                   SELECT 1 FROM agent_instances AS ai
-                   WHERE ai.activity_id = e.activity_id
-                     AND ai.session_id IS NOT NULL
-                     AND ai.attachment_state = 0
-               )
-             ORDER BY e.updated_at_ms ASC, e.execution_id ASC LIMIT ?3",
-        )?;
-        let rows = statement.query_map(
-            params![
-                timestamp_i64(observed_at),
-                encode_activity_state(ActivityState::Interrupted),
-                i64::from(limit.get()),
-            ],
-            |row| row.get::<_, Vec<u8>>(0),
-        )?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    let mut records = Vec::with_capacity(ids.len());
-    for raw_id in ids {
-        let id = decode_execution_id(&raw_id)?;
-        let current =
-            get_execution_tx(transaction, id)?.ok_or(ExecutionStoreError::RecordMissing)?;
-        records.push(current);
-    }
-    Ok(records)
+    let query = format!(
+        "{RECORD_QUERY}
+         JOIN activities AS a ON a.activity_id = e.activity_id
+         WHERE e.state IN (0, 1)
+           AND (a.state = ?2
+                OR (a.lease_until_ms IS NOT NULL AND a.lease_until_ms <= ?1))
+           AND NOT EXISTS (
+               SELECT 1 FROM agent_instances AS ai
+               WHERE ai.activity_id = e.activity_id
+                 AND ai.session_id IS NOT NULL
+                 AND ai.attachment_state = 0
+           )
+         ORDER BY e.updated_at_ms ASC, e.execution_id ASC LIMIT ?3"
+    );
+    let mut statement = transaction.prepare(&query)?;
+    let rows = statement.query_map(
+        params![
+            timestamp_i64(observed_at),
+            encode_activity_state(ActivityState::Interrupted),
+            i64::from(limit.get()),
+        ],
+        decode_record,
+    )?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(ExecutionStoreError::from)
 }
 
 pub(crate) fn get_execution(

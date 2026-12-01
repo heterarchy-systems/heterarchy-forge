@@ -12,6 +12,8 @@ const EXPECTED_DAG_NODE_EVIDENCE_TABLE_SQL: &str = "CREATE TABLE goal_dag_node_e
 const EXPECTED_DAG_LINEAGE_TABLE_SQL: &str = "CREATE TABLE goal_dag_node_lineage (goal_id BLOB NOT NULL CHECK(length(goal_id) = 16), new_dag_revision INTEGER NOT NULL CHECK(new_dag_revision > 1), parent_dag_revision INTEGER NOT NULL CHECK(parent_dag_revision = new_dag_revision - 1), prior_node_id BLOB NOT NULL CHECK(length(prior_node_id) = 16), successor_node_id BLOB NOT NULL CHECK(length(successor_node_id) = 16), lineage_kind INTEGER NOT NULL CHECK(lineage_kind IN (0, 1, 2)), PRIMARY KEY(goal_id, new_dag_revision, prior_node_id, successor_node_id), FOREIGN KEY(goal_id, parent_dag_revision, prior_node_id) REFERENCES goal_dag_nodes(goal_id, dag_revision, node_id), FOREIGN KEY(goal_id, new_dag_revision, successor_node_id) REFERENCES goal_dag_nodes(goal_id, dag_revision, node_id), CHECK(prior_node_id != successor_node_id))";
 const EXPECTED_DAG_EDGES_TABLE_SQL: &str = "CREATE TABLE goal_dag_edges (goal_id BLOB NOT NULL CHECK(length(goal_id) = 16), dag_revision INTEGER NOT NULL CHECK(dag_revision >= 1), upstream_node_id BLOB NOT NULL CHECK(length(upstream_node_id) = 16), downstream_node_id BLOB NOT NULL CHECK(length(downstream_node_id) = 16), PRIMARY KEY(goal_id, dag_revision, upstream_node_id, downstream_node_id), FOREIGN KEY(goal_id, dag_revision, upstream_node_id) REFERENCES goal_dag_nodes(goal_id, dag_revision, node_id), FOREIGN KEY(goal_id, dag_revision, downstream_node_id) REFERENCES goal_dag_nodes(goal_id, dag_revision, node_id), CHECK(upstream_node_id != downstream_node_id))";
 const EXPECTED_DAG_NODE_STATE_INDEX_SQL: &str = "CREATE INDEX goal_dag_nodes_state_ordinal_idx ON goal_dag_nodes(goal_id, dag_revision, lifecycle_state, ordinal, node_id)";
+const EXPECTED_DAG_NODE_VERIFICATION_DECLARATIONS_TABLE_SQL: &str = "CREATE TABLE goal_dag_node_verification_declarations (goal_id BLOB NOT NULL CHECK(length(goal_id) = 16), goal_created_at_ms INTEGER NOT NULL CHECK(goal_created_at_ms >= 0), dag_revision INTEGER NOT NULL CHECK(dag_revision >= 1), node_id BLOB NOT NULL CHECK(length(node_id) = 16), node_created_at_ms INTEGER NOT NULL CHECK(node_created_at_ms >= 0), declaration_version INTEGER NOT NULL CHECK(declaration_version = 1), command_id TEXT NOT NULL CHECK(length(CAST(command_id AS BLOB)) BETWEEN 1 AND 128), catalog_fingerprint BLOB NOT NULL CHECK(length(catalog_fingerprint) = 32), PRIMARY KEY(goal_id, goal_created_at_ms, dag_revision, node_id, node_created_at_ms), FOREIGN KEY(goal_id, dag_revision, node_id) REFERENCES goal_dag_nodes(goal_id, dag_revision, node_id))";
+const EXPECTED_DAG_NODE_VERIFICATION_PATHS_TABLE_SQL: &str = "CREATE TABLE goal_dag_node_verification_paths (goal_id BLOB NOT NULL CHECK(length(goal_id) = 16), goal_created_at_ms INTEGER NOT NULL CHECK(goal_created_at_ms >= 0), dag_revision INTEGER NOT NULL CHECK(dag_revision >= 1), node_id BLOB NOT NULL CHECK(length(node_id) = 16), node_created_at_ms INTEGER NOT NULL CHECK(node_created_at_ms >= 0), access_kind INTEGER NOT NULL CHECK(access_kind IN (0, 1)), ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 255), path BLOB NOT NULL CHECK(length(path) BETWEEN 1 AND 4096), PRIMARY KEY(goal_id, goal_created_at_ms, dag_revision, node_id, node_created_at_ms, access_kind, ordinal), UNIQUE(goal_id, goal_created_at_ms, dag_revision, node_id, node_created_at_ms, access_kind, path), FOREIGN KEY(goal_id, goal_created_at_ms, dag_revision, node_id, node_created_at_ms) REFERENCES goal_dag_node_verification_declarations(goal_id, goal_created_at_ms, dag_revision, node_id, node_created_at_ms))";
 
 const OBJECTS: [(&str, &str, &str); 8] = [
     (
@@ -43,6 +45,18 @@ const OBJECTS: [(&str, &str, &str); 8] = [
         EXPECTED_DAG_NODE_STATE_INDEX_SQL,
     ),
 ];
+const VERIFICATION_OBJECTS: [(&str, &str, &str); 2] = [
+    (
+        "table",
+        "goal_dag_node_verification_declarations",
+        EXPECTED_DAG_NODE_VERIFICATION_DECLARATIONS_TABLE_SQL,
+    ),
+    (
+        "table",
+        "goal_dag_node_verification_paths",
+        EXPECTED_DAG_NODE_VERIFICATION_PATHS_TABLE_SQL,
+    ),
+];
 
 pub(super) fn create_schema(connection: &Connection) -> Result<(), DagStoreError> {
     for (_, _, sql) in OBJECTS {
@@ -66,6 +80,40 @@ pub(super) const fn objects() -> [(&'static str, &'static str); 8] {
 
 pub(super) fn validate_schema(connection: &Connection) -> Result<(), DagStoreError> {
     for (kind, name, expected) in OBJECTS {
+        let actual: Option<String> = connection
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE type = ?1 AND name = ?2",
+                params![kind, name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if actual.as_deref().map(normalize_sql) != Some(normalize_sql(expected)) {
+            return Err(DagStoreError::DamagedSchema(name));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn create_node_verification_schema(
+    connection: &Connection,
+) -> Result<(), DagStoreError> {
+    for (_, _, sql) in VERIFICATION_OBJECTS {
+        connection.execute_batch(sql)?;
+    }
+    Ok(())
+}
+
+pub(super) const fn node_verification_objects() -> [(&'static str, &'static str); 2] {
+    [
+        ("table", "goal_dag_node_verification_declarations"),
+        ("table", "goal_dag_node_verification_paths"),
+    ]
+}
+
+pub(super) fn validate_node_verification_schema(
+    connection: &Connection,
+) -> Result<(), DagStoreError> {
+    for (kind, name, expected) in VERIFICATION_OBJECTS {
         let actual: Option<String> = connection
             .query_row(
                 "SELECT sql FROM sqlite_schema WHERE type = ?1 AND name = ?2",

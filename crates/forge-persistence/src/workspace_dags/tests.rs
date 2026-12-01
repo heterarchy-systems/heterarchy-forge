@@ -62,6 +62,8 @@ fn repository() -> Result<(Connection, RegisteredGoal), Box<dyn std::error::Erro
     )?;
     workspace_goals::create_schema(&connection)?;
     create_schema(&connection)?;
+    create_node_verification_schema(&connection)?;
+    crate::workspace_dag_node_candidates::create_schema(&connection)?;
     crate::workspace_semantic_events::create_schema(&connection)?;
     crate::workspace_goal_creation_watermarks::create_schema(&connection)?;
     crate::workspace_goal_deletion::create_schema(&connection)?;
@@ -969,4 +971,76 @@ fn get_dag_lineage_count(
         params![goal_id.into_uuid().as_bytes(), number.get()],
         |row| row.get(0),
     )
+}
+
+#[test]
+fn batched_revision_load_preserves_mixed_node_verifications_and_fail_closed()
+-> Result<(), Box<dyn std::error::Error>> {
+    use forge_domain::{
+        DagNodeVerificationDeclaration, ExecutionCommandId, FileContentHash,
+        ProjectCommandCatalogFingerprint, WorkspaceRelativePath,
+    };
+    use std::path::PathBuf;
+
+    let (mut connection, goal) = repository()?;
+    let rel = |s: &str| -> Result<WorkspaceRelativePath, Box<dyn std::error::Error>> {
+        Ok(WorkspaceRelativePath::new(PathBuf::from(s))?)
+    };
+    let decl_a = DagNodeVerificationDeclaration::new(
+        vec![rel("src/a1.rs")?, rel("src/a2.rs")?],
+        vec![rel("out/a.rs")?],
+        ExecutionCommandId::new("verify-a".to_owned())?,
+        ProjectCommandCatalogFingerprint::from_hash(FileContentHash::from_bytes([0xA1; 32])),
+    )?;
+    let decl_b = DagNodeVerificationDeclaration::new(
+        vec![rel("src/b1.rs")?],
+        vec![rel("out/b1.rs")?, rel("out/b2.rs")?],
+        ExecutionCommandId::new("verify-b".to_owned())?,
+        ProjectCommandCatalogFingerprint::from_hash(FileContentHash::from_bytes([0xB2; 32])),
+    )?;
+
+    let node_a = definition(0xAA01, 0)?.with_verification(decl_a.clone());
+    let node_plain = definition(0xAA02, 1)?;
+    let node_b = definition(0xAA03, 2)?.with_verification(decl_b.clone());
+    let (rev, nodes) = revision(
+        &goal,
+        1,
+        vec![node_a.clone(), node_plain.clone(), node_b.clone()],
+        Vec::new(),
+    )?;
+    let stored = insert_revision(&mut connection, &rev, &nodes, &[], None)?;
+
+    assert_eq!(stored.nodes().len(), 3);
+    assert_eq!(stored.nodes()[0].definition().verification(), Some(&decl_a));
+    assert_eq!(stored.nodes()[1].definition().verification(), None);
+    assert_eq!(stored.nodes()[2].definition().verification(), Some(&decl_b));
+
+    for node in stored.nodes() {
+        let single = node_verification::get_for_node(
+            &connection,
+            goal.id(),
+            goal.timestamps().created_at(),
+            stored.revision().number(),
+            node.id(),
+            node.created_at(),
+        )?;
+        assert_eq!(node.definition().verification(), single.as_ref());
+    }
+
+    connection.execute(
+        "UPDATE goal_dag_node_verification_paths
+            SET ordinal = 1
+          WHERE goal_id = ?1 AND dag_revision = 1 AND node_id = ?2 AND access_kind = 1 AND ordinal = 0",
+        params![
+            goal.id().into_uuid().as_bytes(),
+            node_a.id().into_uuid().as_bytes(),
+        ],
+    )?;
+    assert!(matches!(
+        get_revision(&connection, goal.id(), DagRevisionNumber::INITIAL),
+        Err(DagStoreError::CorruptRecord(
+            "dag.node_verification.write_ordinal"
+        ))
+    ));
+    Ok(())
 }

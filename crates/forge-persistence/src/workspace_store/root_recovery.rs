@@ -558,6 +558,9 @@ impl WorkspaceStore {
                 | super::PREVIOUS_HOME_TRANSFER_RESERVATION_RETIREMENT_SCHEMA_VERSION
                 | super::PREVIOUS_HOME_ARTIFACT_SCHEMA_VERSION
                 | super::PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION
+                | super::PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION
+                | super::PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION
+                | super::PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION
         ) {
             return Err(RootRecoveryStoreError::SchemaUpgradeRequired {
                 actual: probe.schema_version,
@@ -601,6 +604,11 @@ impl WorkspaceStore {
             }
             super::PREVIOUS_HOME_ARTIFACT_SCHEMA_VERSION => WorkspaceSchemaShape::V72,
             super::PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION => WorkspaceSchemaShape::V73,
+            super::PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION => {
+                WorkspaceSchemaShape::V74
+            }
+            super::PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION => WorkspaceSchemaShape::V75,
+            super::PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION => WorkspaceSchemaShape::V76,
             _ => unreachable!("schema version was checked above"),
         };
         validate_schema_shape_for_version(&connection, source_shape)?;
@@ -611,24 +619,36 @@ impl WorkspaceStore {
             return Err(RootRecoveryStoreError::WorkspaceChanged);
         }
         validate_authority_mode(&connection, current.id(), probe.authority_mode)?;
-        if source_shape == WorkspaceSchemaShape::V73 {
+        if matches!(
+            source_shape,
+            WorkspaceSchemaShape::V73
+                | WorkspaceSchemaShape::V74
+                | WorkspaceSchemaShape::V75
+                | WorkspaceSchemaShape::V76
+        ) {
             gate.ensure_root_binding(layout.workspace_root(), root_fingerprint)
                 .map_err(WorkspaceStoreError::StateGate)?;
             ensure_source_identity(&probe.source, layout, root_fingerprint)?;
-            if let Err(source) = super::migrate_home_handoff_schema(&mut connection, BUSY_TIMEOUT) {
+            let migrate_result = (|| -> Result<(), WorkspaceStoreError> {
+                if source_shape == WorkspaceSchemaShape::V73 {
+                    super::migrate_home_handoff_schema(&mut connection, BUSY_TIMEOUT)?;
+                }
+                super::migrate_post_v74_schema_to_current(&mut connection, BUSY_TIMEOUT)
+            })();
+            if let Err(source) = migrate_result {
                 let observed = schema_version(&connection).map_err(|readback| {
                     RootRecoveryStoreError::SchemaMigrationCommittedUnconfirmed {
                         source: Box::new(RootRecoveryStoreError::Store(readback)),
                     }
                 })?;
-                return if observed == CURRENT_SCHEMA_VERSION {
+                return if observed == probe.schema_version {
+                    Err(RootRecoveryStoreError::Store(source))
+                } else {
                     Err(
                         RootRecoveryStoreError::SchemaMigrationCommittedUnconfirmed {
                             source: Box::new(RootRecoveryStoreError::Store(source)),
                         },
                     )
-                } else {
-                    Err(RootRecoveryStoreError::Store(source))
                 };
             }
             let post_version = schema_version(&connection).map_err(|source| {
@@ -821,11 +841,13 @@ impl WorkspaceStore {
                 },
             );
         }
-        super::migrate_home_handoff_schema(&mut connection, BUSY_TIMEOUT).map_err(|source| {
-            RootRecoveryStoreError::SchemaMigrationCommittedUnconfirmed {
-                source: Box::new(RootRecoveryStoreError::Store(source)),
-            }
-        })?;
+        super::migrate_home_handoff_schema(&mut connection, BUSY_TIMEOUT)
+            .and_then(|()| super::migrate_post_v74_schema_to_current(&mut connection, BUSY_TIMEOUT))
+            .map_err(
+                |source| RootRecoveryStoreError::SchemaMigrationCommittedUnconfirmed {
+                    source: Box::new(RootRecoveryStoreError::Store(source)),
+                },
+            )?;
         let post_version = schema_version(&connection).map_err(|source| {
             RootRecoveryStoreError::SchemaMigrationCommittedUnconfirmed {
                 source: Box::new(RootRecoveryStoreError::Store(source)),
@@ -1133,6 +1155,21 @@ fn recovery_schema_shape(
             if version == super::PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION =>
         {
             Ok(WorkspaceSchemaShape::V73)
+        }
+        DatabaseOwnership::Outdated { version }
+            if version == super::PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION =>
+        {
+            Ok(WorkspaceSchemaShape::V74)
+        }
+        DatabaseOwnership::Outdated { version }
+            if version == super::PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION =>
+        {
+            Ok(WorkspaceSchemaShape::V75)
+        }
+        DatabaseOwnership::Outdated { version }
+            if version == super::PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION =>
+        {
+            Ok(WorkspaceSchemaShape::V76)
         }
         DatabaseOwnership::Outdated { version } => {
             Err(RootRecoveryStoreError::SchemaUpgradeRequired {

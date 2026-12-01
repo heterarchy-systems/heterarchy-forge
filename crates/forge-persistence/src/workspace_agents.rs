@@ -5,7 +5,7 @@
 //! a heartbeat or a second lease table.  Focus events and public work updates
 //! are append-only records and contain only bounded operator-safe data.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use forge_domain::{
     ActivityId, ActivityLeaseProjection, ActivityProjection, ActivityRevision, ActivityState,
@@ -17,7 +17,8 @@ use forge_domain::{
     DagNodeRevision, DagRevisionNumber, GoalAttribution, GoalEvidenceRef, GoalRevision,
     RegisteredActivity, RegisteredAgentInstance, RuntimeInstanceId, TimestampMillis, WorkspaceId,
 };
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -411,6 +412,36 @@ pub(crate) fn get_in_transaction(
     agent_id: AgentInstanceId,
 ) -> Result<Option<RegisteredAgentInstance>, AgentStoreError> {
     agent_by_id(connection, agent_id)
+}
+
+pub(crate) fn get_by_ids_in_transaction(
+    connection: &Connection,
+    agent_ids: &[AgentInstanceId],
+) -> Result<HashMap<AgentInstanceId, RegisteredAgentInstance>, AgentStoreError> {
+    let mut seen = HashSet::with_capacity(agent_ids.len());
+    let unique_ids: Vec<AgentInstanceId> = agent_ids
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    let mut result = HashMap::with_capacity(unique_ids.len());
+    for chunk in unique_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
+        let sql = format!(
+            "SELECT {AGENT_SELECT_COLUMNS} FROM agent_instances AS ai WHERE ai.agent_id IN ({})",
+            crate::sql_placeholders(chunk.len())
+        );
+        let values: Vec<Value> = chunk
+            .iter()
+            .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec()))
+            .collect();
+        let mut statement = connection.prepare(&sql)?;
+        let mut rows = statement.query(params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            let agent = decode_agent(row)?;
+            result.insert(agent.id(), agent);
+        }
+    }
+    Ok(result)
 }
 
 /// Read the complete Agent census for one Activity in stable Agent-ID order.
@@ -1884,6 +1915,7 @@ fn decode_node_id(value: &[u8]) -> Result<DagNodeId, AgentStoreError> {
     Ok(DagNodeId::from_uuid(decode_uuid(value, "dag_node_id")?))
 }
 
+const AGENT_SELECT_COLUMNS: &str = "ai.agent_id, ai.workspace_id, ai.activity_id, ai.display_name, ai.declared_role, ai.transport_kind, ai.principal_kind, ai.principal_id, ai.attachment_state, ai.focus_goal_id, ai.focus_goal_revision, ai.focus_dag_revision, ai.focus_node_id, ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms, ai.revision, length(ai.agent_id), length(ai.workspace_id), length(ai.activity_id), length(CAST(ai.display_name AS BLOB)), length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id), length(ai.focus_goal_id), length(ai.focus_node_id), ai.session_id";
 const AGENT_BY_ID_QUERY: &str = "SELECT ai.agent_id, ai.workspace_id, ai.activity_id, ai.display_name, ai.declared_role, ai.transport_kind, ai.principal_kind, ai.principal_id, ai.attachment_state, ai.focus_goal_id, ai.focus_goal_revision, ai.focus_dag_revision, ai.focus_node_id, ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms, ai.revision, length(ai.agent_id), length(ai.workspace_id), length(ai.activity_id), length(CAST(ai.display_name AS BLOB)), length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id), length(ai.focus_goal_id), length(ai.focus_node_id), ai.session_id FROM agent_instances AS ai WHERE ai.agent_id = ?1";
 const AGENTS_EXPORT_QUERY: &str = "SELECT substr(ai.agent_id,1,17), substr(ai.workspace_id,1,17), substr(ai.activity_id,1,17), substr(ai.display_name,1,129), substr(ai.declared_role,1,129), ai.transport_kind, ai.principal_kind, substr(ai.principal_id,1,17), ai.attachment_state, substr(ai.focus_goal_id,1,17), ai.focus_goal_revision, ai.focus_dag_revision, substr(ai.focus_node_id,1,17), ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms, ai.revision, length(ai.agent_id), length(ai.workspace_id), length(ai.activity_id), length(CAST(ai.display_name AS BLOB)), length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id), length(ai.focus_goal_id), length(ai.focus_node_id), substr(ai.session_id,1,17) FROM agent_instances AS ai WHERE ai.workspace_id = ?1 AND (?2 IS NULL OR ai.agent_id > ?2) ORDER BY ai.agent_id ASC LIMIT ?3";
 const AGENTS_BY_WORKSPACE_QUERY: &str = "SELECT ai.agent_id, ai.workspace_id, ai.activity_id, ai.display_name, ai.declared_role, ai.transport_kind, ai.principal_kind, ai.principal_id, ai.attachment_state, ai.focus_goal_id, ai.focus_goal_revision, ai.focus_dag_revision, ai.focus_node_id, ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms, ai.revision, length(ai.agent_id), length(ai.workspace_id), length(ai.activity_id), length(CAST(ai.display_name AS BLOB)), length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id), length(ai.focus_goal_id), length(ai.focus_node_id), a.activity_id, a.workspace_id, a.state, a.created_at_ms, a.updated_at_ms, a.revision, a.lease_owner_id, a.lease_until_ms, a.lease_revision, length(a.lease_owner_id), ai.session_id FROM agent_instances AS ai JOIN activities AS a ON a.activity_id = ai.activity_id WHERE ai.workspace_id = ?1 AND (?2 IS NULL OR ai.activity_id = ?2) ORDER BY ai.updated_at_ms DESC, ai.agent_id DESC LIMIT ?3";

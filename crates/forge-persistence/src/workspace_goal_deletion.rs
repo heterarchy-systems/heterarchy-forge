@@ -2729,6 +2729,36 @@ fn delete_dag_closure(
         "DELETE FROM goal_dag_node_lineage WHERE goal_id = ?1",
         params![goal_id.into_uuid().as_bytes()],
     )?;
+    for (table, sql) in [
+        (
+            "dag_node_candidate_verifications",
+            "DELETE FROM dag_node_candidate_verifications
+              WHERE candidate_request_id IN (
+                  SELECT candidate_request_id FROM dag_node_candidates WHERE goal_id = ?1
+              )",
+        ),
+        (
+            "dag_node_candidates",
+            "DELETE FROM dag_node_candidates WHERE goal_id = ?1",
+        ),
+        (
+            "goal_dag_node_verification_paths",
+            "DELETE FROM goal_dag_node_verification_paths WHERE goal_id = ?1",
+        ),
+        (
+            "goal_dag_node_verification_declarations",
+            "DELETE FROM goal_dag_node_verification_declarations WHERE goal_id = ?1",
+        ),
+    ] {
+        let present: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            params![table],
+            |row| row.get(0),
+        )?;
+        if present {
+            transaction.execute(sql, params![goal_id.into_uuid().as_bytes()])?;
+        }
+    }
     transaction.execute(
         "DELETE FROM goal_dag_nodes WHERE goal_id = ?1",
         params![goal_id.into_uuid().as_bytes()],

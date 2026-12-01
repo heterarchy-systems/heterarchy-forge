@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -14,7 +15,8 @@ use forge_domain::{
     DiffRendererVersion, DiffRetentionKeepCount, DiffRetentionPlanLimit, DiffRevision,
     FileMutationId, RegisteredDiffEvidence, TimestampMillis, WorkspaceId, WorkspaceRelativePath,
 };
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, params, params_from_iter};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -152,12 +154,14 @@ const HEADER_QUERY: &str = "SELECT
         e.state, e.render_kind, e.pending_relative_path, e.artifact_relative_path,
         e.compressed_hash, e.uncompressed_hash, e.compressed_size, e.uncompressed_size,
         e.renderer_version, e.redaction_policy_version, e.created_at_ms, e.updated_at_ms,
-        e.revision, e.workspace_id = c.workspace_id, e.activity_id = c.activity_id,
+        e.revision,
+        c.changeset_id IS NOT NULL AND e.workspace_id = c.workspace_id,
+        COALESCE(e.activity_id = c.activity_id, 0),
         CASE WHEN e.origin_kind = 0 THEN m.mutation_id IS NOT NULL AND e.changeset_id = m.changeset_id
              ELSE e.mutation_id IS NULL END,
-        c.state
+        COALESCE(c.state, -1)
     FROM diff_evidence AS e
-    JOIN change_sets AS c ON c.changeset_id = e.changeset_id
+    LEFT JOIN change_sets AS c ON c.changeset_id = e.changeset_id
     LEFT JOIN file_mutations AS m ON m.mutation_id = e.mutation_id";
 
 pub(crate) fn create_schema(connection: &Connection) -> Result<(), DiffStoreError> {
@@ -513,23 +517,12 @@ pub(crate) fn list_by_activity(
     limit: DiffListLimit,
 ) -> Result<Vec<RegisteredDiffEvidence>, DiffStoreError> {
     let activity_id = activity_id.into_uuid().into_bytes();
-    let mut statement = connection.prepare(
-        "SELECT diff_id FROM diff_evidence
-         WHERE activity_id = ?1
-         ORDER BY created_at_ms DESC, diff_id DESC LIMIT ?2",
-    )?;
-    let ids = statement
-        .query_map(
-            params![activity_id.as_slice(), i64::from(limit.get())],
-            |row| row.get::<_, Vec<u8>>(0),
-        )?
-        .collect::<Result<Vec<_>, _>>()?;
-    ids.into_iter()
-        .map(|raw| {
-            let id = decode_uuid("diff.id", &raw).map(DiffId::from_uuid)?;
-            get_by_id(connection, id)?.ok_or(DiffStoreError::RecordMissing)
-        })
-        .collect()
+    query_many(
+        connection,
+        "WHERE e.activity_id = ?1
+         ORDER BY e.created_at_ms DESC, e.diff_id DESC LIMIT ?2",
+        params![activity_id.as_slice(), i64::from(limit.get())],
+    )
 }
 
 /// Read a bounded, metadata-only inventory of current Diff expectations.
@@ -540,18 +533,11 @@ pub(crate) fn doctor_references(
     connection: &Connection,
 ) -> Result<DiffDoctorReport, DiffStoreError> {
     validate_doctor_relationships(connection)?;
-    let mut references = Vec::with_capacity(DIFF_DOCTOR_PROBE_REFERENCES);
-    let query = format!(
-        "SELECT diff_id FROM diff_evidence ORDER BY diff_id ASC LIMIT {DIFF_DOCTOR_PROBE_REFERENCES}"
-    );
-    let mut statement = connection.prepare(&query)?;
-    let ids = statement
-        .query_map([], |row| row.get::<_, Vec<u8>>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    for raw in ids {
-        let id = decode_uuid("diff.id", &raw).map(DiffId::from_uuid)?;
-        let evidence = get_by_id(connection, id)?.ok_or(DiffStoreError::RecordMissing)?;
-        references.push(doctor_reference_from_evidence(&evidence)?);
+    let clause = format!("ORDER BY e.diff_id ASC LIMIT {DIFF_DOCTOR_PROBE_REFERENCES}");
+    let evidences = query_many(connection, &clause, [])?;
+    let mut references = Vec::with_capacity(evidences.len());
+    for evidence in &evidences {
+        references.push(doctor_reference_from_evidence(evidence)?);
     }
     let truncated = references.len() > DIFF_DOCTOR_MAX_REFERENCES;
     references.truncate(DIFF_DOCTOR_MAX_REFERENCES);
@@ -709,27 +695,16 @@ pub(crate) fn list_retention_candidates(
     keep_recent: DiffRetentionKeepCount,
     limit: DiffRetentionPlanLimit,
 ) -> Result<Vec<RegisteredDiffEvidence>, DiffStoreError> {
-    let mut statement = connection.prepare(
-        "SELECT e.diff_id FROM diff_evidence AS e
-         WHERE e.state = 1 AND e.render_kind = 0
+    query_many(
+        connection,
+        "WHERE e.state = 1 AND e.render_kind = 0
          AND NOT EXISTS (
              SELECT 1 FROM goal_evidence_refs AS g
              WHERE g.evidence_kind = 0 AND g.evidence_id = e.changeset_id
          )
          ORDER BY e.created_at_ms DESC, e.diff_id DESC LIMIT ?1 OFFSET ?2",
-    )?;
-    let ids = statement
-        .query_map(
-            params![i64::from(limit.get()), i64::from(keep_recent.get())],
-            |row| row.get::<_, Vec<u8>>(0),
-        )?
-        .collect::<Result<Vec<_>, _>>()?;
-    ids.into_iter()
-        .map(|raw| {
-            let id = decode_uuid("diff.id", &raw).map(DiffId::from_uuid)?;
-            get_by_id(connection, id)?.ok_or(DiffStoreError::RecordMissing)
-        })
-        .collect()
+        params![i64::from(limit.get()), i64::from(keep_recent.get())],
+    )
 }
 
 pub(crate) fn begin_purge(
@@ -928,17 +903,52 @@ fn query_one(
         return Ok(None);
     };
     let entries = query_entries(connection, header.attribution.id())?;
+    assemble_diff_evidence(header, entries).map(Some)
+}
+
+fn query_many<P: Params>(
+    connection: &Connection,
+    clause: &str,
+    params: P,
+) -> Result<Vec<RegisteredDiffEvidence>, DiffStoreError> {
+    let query = format!("{HEADER_QUERY} {clause}");
+    let mut statement = connection.prepare(&query)?;
+    let headers = statement
+        .query_map(params, decode_header)?
+        .collect::<Result<Vec<_>, _>>()?;
+    if headers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let diff_ids: Vec<DiffId> = headers
+        .iter()
+        .map(|header| header.attribution.id())
+        .collect();
+    let mut entries_by_diff = preload_entries_by_diff_ids(connection, &diff_ids)?;
+    let mut records = Vec::with_capacity(headers.len());
+    for header in headers {
+        let entries = entries_by_diff
+            .remove(&header.attribution.id())
+            .unwrap_or_default();
+        records.push(assemble_diff_evidence(header, entries)?);
+    }
+    Ok(records)
+}
+
+fn assemble_diff_evidence(
+    header: DecodedDiffHeader,
+    entries: Vec<DiffEntrySummary>,
+) -> Result<RegisteredDiffEvidence, DiffStoreError> {
     if entries.is_empty() || entries.len() > forge_domain::MAX_TREE_CHANGESET_MUTATIONS {
         return Err(DiffStoreError::CorruptRecord("diff.entries"));
     }
-    Ok(Some(RegisteredDiffEvidence::from_parts(
+    Ok(RegisteredDiffEvidence::from_parts(
         header.attribution,
         entries,
         header.payload,
         header.timestamps,
         header.versions,
         header.revision,
-    )))
+    ))
 }
 
 #[derive(Debug)]
@@ -1058,48 +1068,86 @@ fn query_entries(
     let mut rows = statement.query(params![raw_id.as_slice()])?;
     let mut entries = Vec::new();
     while let Some(row) = rows.next()? {
-        let expected_ordinal =
-            i64::try_from(entries.len()).map_err(|_| DiffStoreError::SizeOverflow)?;
-        if row.get::<_, i64>(0)? != expected_ordinal {
-            return Err(DiffStoreError::CorruptRecord("diff.entry.ordinal"));
-        }
-        let subject = match row.get::<_, i64>(1)? {
-            0 => DiffEntrySubject::File,
-            1 => DiffEntrySubject::Directory,
-            _ => return Err(DiffStoreError::CorruptRecord("diff.entry.subject_kind")),
-        };
-        let primary_raw: Vec<u8> = row.get(2)?;
-        validate_bounded_length(
-            "diff.entry.primary_path",
-            i64::try_from(primary_raw.len()).unwrap_or(i64::MAX),
-            MAX_PATH_BYTES,
-        )?;
-        let primary = WorkspaceRelativePath::new(PathBuf::from(OsString::from_vec(primary_raw)))
-            .map_err(|_| DiffStoreError::CorruptRecord("diff.entry.primary_path"))?;
-        let secondary_raw: Option<Vec<u8>> = row.get(3)?;
-        if let Some(raw) = secondary_raw.as_ref() {
-            validate_bounded_length(
-                "diff.entry.secondary_path",
-                i64::try_from(raw.len()).unwrap_or(i64::MAX),
-                MAX_PATH_BYTES,
-            )?;
-        }
-        let secondary = secondary_raw
-            .map(|raw| WorkspaceRelativePath::new(PathBuf::from(OsString::from_vec(raw))))
-            .transpose()
-            .map_err(|_| DiffStoreError::CorruptRecord("diff.entry.secondary_path"))?;
-        let kind = decode_change_kind(row.get(4)?)?;
-        let additions = DiffLineCount::new(decode_u32("diff.entry.additions", row.get(5)?)?);
-        let deletions = DiffLineCount::new(decode_u32("diff.entry.deletions", row.get(6)?)?);
-        entries.push(
-            DiffEntrySummary::new(subject, primary, secondary, kind, additions, deletions)
-                .map_err(|_| DiffStoreError::CorruptRecord("diff.entry.shape"))?,
-        );
+        entries.push(decode_entry_row(row, 0, entries.len())?);
         if entries.len() > forge_domain::MAX_TREE_CHANGESET_MUTATIONS {
             return Err(DiffStoreError::CorruptRecord("diff.entries"));
         }
     }
     Ok(entries)
+}
+
+fn preload_entries_by_diff_ids(
+    connection: &Connection,
+    ids: &[DiffId],
+) -> Result<HashMap<DiffId, Vec<DiffEntrySummary>>, DiffStoreError> {
+    let mut seen = HashSet::with_capacity(ids.len());
+    let unique_ids: Vec<DiffId> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+    let mut entries_by_diff: HashMap<DiffId, Vec<DiffEntrySummary>> =
+        HashMap::with_capacity(unique_ids.len());
+    for chunk in unique_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
+        let sql = format!(
+            "SELECT diff_id, ordinal, subject_kind, primary_path, secondary_path, kind, additions, deletions
+             FROM diff_entries WHERE diff_id IN ({}) ORDER BY diff_id ASC, ordinal ASC",
+            crate::sql_placeholders(chunk.len())
+        );
+        let values: Vec<Value> = chunk
+            .iter()
+            .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec()))
+            .collect();
+        let mut statement = connection.prepare(&sql)?;
+        let mut rows = statement.query(params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            let raw_diff_id: Vec<u8> = row.get(0)?;
+            let diff_id = decode_uuid("diff.id", &raw_diff_id).map(DiffId::from_uuid)?;
+            let entries = entries_by_diff.entry(diff_id).or_default();
+            entries.push(decode_entry_row(row, 1, entries.len())?);
+            if entries.len() > forge_domain::MAX_TREE_CHANGESET_MUTATIONS {
+                return Err(DiffStoreError::CorruptRecord("diff.entries"));
+            }
+        }
+    }
+    Ok(entries_by_diff)
+}
+
+fn decode_entry_row(
+    row: &Row<'_>,
+    offset: usize,
+    expected_len: usize,
+) -> Result<DiffEntrySummary, DiffStoreError> {
+    let expected_ordinal = i64::try_from(expected_len).map_err(|_| DiffStoreError::SizeOverflow)?;
+    if row.get::<_, i64>(offset)? != expected_ordinal {
+        return Err(DiffStoreError::CorruptRecord("diff.entry.ordinal"));
+    }
+    let subject = match row.get::<_, i64>(offset + 1)? {
+        0 => DiffEntrySubject::File,
+        1 => DiffEntrySubject::Directory,
+        _ => return Err(DiffStoreError::CorruptRecord("diff.entry.subject_kind")),
+    };
+    let primary_raw: Vec<u8> = row.get(offset + 2)?;
+    validate_bounded_length(
+        "diff.entry.primary_path",
+        i64::try_from(primary_raw.len()).unwrap_or(i64::MAX),
+        MAX_PATH_BYTES,
+    )?;
+    let primary = WorkspaceRelativePath::new(PathBuf::from(OsString::from_vec(primary_raw)))
+        .map_err(|_| DiffStoreError::CorruptRecord("diff.entry.primary_path"))?;
+    let secondary_raw: Option<Vec<u8>> = row.get(offset + 3)?;
+    if let Some(raw) = secondary_raw.as_ref() {
+        validate_bounded_length(
+            "diff.entry.secondary_path",
+            i64::try_from(raw.len()).unwrap_or(i64::MAX),
+            MAX_PATH_BYTES,
+        )?;
+    }
+    let secondary = secondary_raw
+        .map(|raw| WorkspaceRelativePath::new(PathBuf::from(OsString::from_vec(raw))))
+        .transpose()
+        .map_err(|_| DiffStoreError::CorruptRecord("diff.entry.secondary_path"))?;
+    let kind = decode_change_kind(row.get(offset + 4)?)?;
+    let additions = DiffLineCount::new(decode_u32("diff.entry.additions", row.get(offset + 5)?)?);
+    let deletions = DiffLineCount::new(decode_u32("diff.entry.deletions", row.get(offset + 6)?)?);
+    DiffEntrySummary::new(subject, primary, secondary, kind, additions, deletions)
+        .map_err(|_| DiffStoreError::CorruptRecord("diff.entry.shape"))
 }
 
 fn validate_file_begin_linkage(
@@ -2682,6 +2730,200 @@ mod tests {
             doctor_references(&connection),
             Err(DiffStoreError::CorruptRecord("diff.artifact_relative_path"))
         ));
+        Ok(())
+    }
+
+    fn setup_diff_batch_connection()
+    -> Result<(Connection, ActivityId, Uuid), Box<dyn std::error::Error>> {
+        let connection = doctor_connection()?;
+        connection.execute_batch(
+            "CREATE TABLE goal_evidence_refs (
+                goal_id BLOB NOT NULL,
+                evidence_kind INTEGER NOT NULL,
+                evidence_id BLOB NOT NULL
+             );",
+        )?;
+        let other_activity = Uuid::from_u128(0x201);
+        connection.execute(
+            "INSERT INTO activities(activity_id) VALUES (?1)",
+            params![other_activity.as_bytes()],
+        )?;
+        Ok((
+            connection,
+            ActivityId::from_uuid(Uuid::from_u128(0x200)),
+            other_activity,
+        ))
+    }
+
+    fn insert_extra_diff_entries(
+        connection: &Connection,
+        diff_id: DiffId,
+        seed: u128,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        connection.execute(
+            "INSERT INTO diff_entries(
+                diff_id, ordinal, subject_kind, primary_path, secondary_path, kind, additions, deletions
+             ) VALUES (?1, 1, 0, ?2, NULL, 1, 2, 1), (?1, 2, 0, ?3, ?4, 3, 4, 2)",
+            params![
+                diff_id.into_uuid().as_bytes(),
+                format!("src/extra-{seed}.rs").as_bytes(),
+                format!("src/new-{seed}.rs").as_bytes(),
+                format!("src/old-{seed}.rs").as_bytes(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn insert_other_activity_ready_diff(
+        connection: &Connection,
+        other_activity: Uuid,
+        seed: u128,
+    ) -> Result<DiffId, Box<dyn std::error::Error>> {
+        let other_cs = Uuid::from_u128(seed);
+        let other_diff = DiffId::for_change_set(ChangeSetId::from_uuid(other_cs));
+        let other_mut = Uuid::from_u128(seed + 0x10_000);
+        connection.execute(
+            "INSERT INTO change_sets(changeset_id, workspace_id, activity_id, state, created_at_ms, updated_at_ms, revision)
+             VALUES (?1, ?2, ?3, 1, ?4, ?4, 1)",
+            params![
+                other_cs.as_bytes(),
+                Uuid::from_u128(0x100).as_bytes(),
+                other_activity.as_bytes(),
+                i64::try_from(seed)?
+            ],
+        )?;
+        connection.execute(
+            "INSERT INTO file_mutations(mutation_id, changeset_id, relative_path) VALUES (?1, ?2, ?3)",
+            params![other_mut.as_bytes(), other_cs.as_bytes(), b"src/other.rs".as_slice()],
+        )?;
+        connection.execute(
+            "INSERT INTO diff_evidence(
+                diff_id, changeset_id, workspace_id, activity_id, origin_kind, mutation_id,
+                state, render_kind, pending_relative_path, artifact_relative_path,
+                compressed_hash, uncompressed_hash, compressed_size, uncompressed_size,
+                renderer_version, redaction_policy_version, created_at_ms, updated_at_ms, revision
+             ) VALUES (?1, ?2, ?3, ?4, 0, ?5, 1, 0, NULL, ?6, ?7, ?8, 4, 8, 1, 1, ?9, ?9, 1)",
+            params![
+                other_diff.into_uuid().as_bytes(),
+                other_cs.as_bytes(),
+                Uuid::from_u128(0x100).as_bytes(),
+                other_activity.as_bytes(),
+                other_mut.as_bytes(),
+                format!("diffs/diff_{other_diff}.diff.zst").as_bytes(),
+                vec![7_u8; HASH_BYTES].as_slice(),
+                vec![8_u8; HASH_BYTES].as_slice(),
+                i64::try_from(seed)?
+            ],
+        )?;
+        connection.execute(
+            "INSERT INTO diff_entries(diff_id, ordinal, subject_kind, primary_path, secondary_path, kind, additions, deletions)
+             VALUES (?1, 0, 0, ?2, NULL, 0, 1, 0)",
+            params![other_diff.into_uuid().as_bytes(), b"src/other.rs".as_slice()],
+        )?;
+        Ok(other_diff)
+    }
+
+    #[test]
+    fn batched_list_by_activity_preserves_order_multi_entries_and_fails_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (connection, primary_activity, other_activity) = setup_diff_batch_connection()?;
+        assert!(
+            list_by_activity(&connection, primary_activity, DiffListLimit::new(10)?)?.is_empty()
+        );
+        // 132 diffs span >1 SQLITE_IN_CLAUSE_CHUNK (128) in preload_entries_by_diff_ids.
+        let mut expected_primary = Vec::new();
+        for offset in 0_u128..132 {
+            let seed = 0x1000 + offset;
+            let diff_id = insert_current_diff(
+                &connection,
+                seed,
+                DiffEvidenceState::Ready,
+                DiffRenderKind::Text,
+            )?;
+            if offset % 30 == 0 {
+                insert_extra_diff_entries(&connection, diff_id, seed)?;
+            }
+            expected_primary.push(diff_id);
+        }
+        let other_diff = insert_other_activity_ready_diff(&connection, other_activity, 0x2000)?;
+
+        let listed = list_by_activity(&connection, primary_activity, DiffListLimit::new(200)?)?;
+        assert_eq!(listed.len(), expected_primary.len());
+        assert!(listed.iter().all(|item| item.id() != other_diff));
+        expected_primary.reverse();
+        for (actual, expected_id) in listed.iter().zip(expected_primary.iter()) {
+            assert_eq!(actual.id(), *expected_id);
+            let single = get_by_id(&connection, *expected_id)?.ok_or("missing diff")?;
+            assert_eq!(actual, &single);
+        }
+
+        connection.execute(
+            "UPDATE diff_entries SET ordinal = 1 WHERE diff_id = ?1 AND ordinal = 0",
+            params![expected_primary[1].into_uuid().as_bytes()],
+        )?;
+        assert!(matches!(
+            list_by_activity(&connection, primary_activity, DiffListLimit::new(10)?),
+            Err(DiffStoreError::CorruptRecord("diff.entry.ordinal"))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn batched_retention_candidates_preserve_filters_order_and_entries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (connection, _, other_activity) = setup_diff_batch_connection()?;
+        assert!(
+            list_retention_candidates(
+                &connection,
+                DiffRetentionKeepCount::new(0)?,
+                DiffRetentionPlanLimit::new(10)?,
+            )?
+            .is_empty()
+        );
+        for offset in 0_u128..132 {
+            let seed = 0x1000 + offset;
+            let (state, render_kind) = if offset == 5 {
+                (DiffEvidenceState::SummaryOnly, DiffRenderKind::Oversized)
+            } else {
+                (DiffEvidenceState::Ready, DiffRenderKind::Text)
+            };
+            let diff_id = insert_current_diff(&connection, seed, state, render_kind)?;
+            if offset % 30 == 0 {
+                insert_extra_diff_entries(&connection, diff_id, seed)?;
+            }
+        }
+        let protected_seed = 0x1000 + 10_u128;
+        connection.execute(
+            "INSERT INTO goal_evidence_refs(goal_id, evidence_kind, evidence_id) VALUES (?1, 0, ?2)",
+            params![
+                Uuid::from_u128(0x900).as_bytes(),
+                Uuid::from_u128(protected_seed).as_bytes()
+            ],
+        )?;
+        let other_diff = insert_other_activity_ready_diff(&connection, other_activity, 0x2000)?;
+
+        let candidates = list_retention_candidates(
+            &connection,
+            DiffRetentionKeepCount::new(2)?,
+            DiffRetentionPlanLimit::new(200)?,
+        )?;
+        let protected_id =
+            DiffId::for_change_set(ChangeSetId::from_uuid(Uuid::from_u128(protected_seed)));
+        assert_eq!(candidates.len(), 129);
+        assert!(
+            candidates
+                .iter()
+                .all(|c| c.id() != other_diff && c.id() != protected_id)
+        );
+        assert!(
+            candidates
+                .windows(2)
+                .all(|w| (w[0].created_at(), w[0].id()) > (w[1].created_at(), w[1].id()))
+        );
+        for candidate in candidates.iter().take(5) {
+            let single = get_by_id(&connection, candidate.id())?.ok_or("missing candidate")?;
+            assert_eq!(candidate, &single);
+        }
         Ok(())
     }
 }

@@ -5,6 +5,8 @@
 //! the `SQLite` identity, replay, and requirement-link records which make those
 //! effects attributable and restart-safe.
 
+use std::collections::{HashMap, HashSet};
+
 use forge_domain::{
     BeginExecution, ExecutionCommandId, ExecutionId, ExecutionMode, FileByteCount, FileContentHash,
     GoalId, GoalRevision, MAX_VERIFICATION_PROJECTION_ENTRIES, ProjectCommandCatalogFingerprint,
@@ -14,7 +16,8 @@ use forge_domain::{
     VerificationRequirementAssociation, VerificationRun, VerificationRunDisposition,
     VerificationRunState, VerificationRunTerminalStatus, WorkspaceId,
 };
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 use thiserror::Error;
 
 use crate::workspace_executions::BeginExecutionStatus;
@@ -778,18 +781,134 @@ pub(crate) fn observation_snapshot(
         .into_iter()
         .map(requirement_to_domain)
         .collect::<Result<Vec<_>, _>>()?;
+    build_observation_snapshot(header, &run, &input, requirements).map(Some)
+}
+
+/// Batch-load immutable evidence for a slice of observed executions,
+/// preserving exact caller ordering.
+pub(crate) fn observation_snapshots(
+    connection: &Connection,
+    headers: &[forge_domain::ExecutionObservationHeader],
+) -> Result<Vec<Option<forge_domain::VerificationEvidenceSnapshot>>, VerificationStoreError> {
+    if headers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut seen = HashSet::with_capacity(headers.len());
+    let unique_ids: Vec<ExecutionId> = headers
+        .iter()
+        .map(forge_domain::ExecutionObservationHeader::id)
+        .filter(|id| seen.insert(*id))
+        .collect();
+    let mut runs_by_id: HashMap<ExecutionId, (RawVerificationRun, RawVerificationInput)> =
+        HashMap::with_capacity(unique_ids.len());
+    for chunk in unique_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
+        let sql = format!(
+            "SELECT r.execution_id, r.workspace_id, r.input_id, r.state, r.output_integrity,
+                    r.output_fingerprint, r.created_at_ms, r.updated_at_ms, r.revision,
+                    e.catalog_fingerprint,
+                    i.input_id, i.workspace_id, i.policy, i.fingerprint,
+                    i.file_count, i.total_bytes, i.created_at_ms, i.revision
+             FROM verification_runs AS r
+             LEFT JOIN execution_command_evidence AS e ON e.execution_id = r.execution_id
+             LEFT JOIN verification_inputs AS i ON i.input_id = r.input_id
+             WHERE r.execution_id IN ({})",
+            crate::sql_placeholders(chunk.len())
+        );
+        let values: Vec<Value> = chunk
+            .iter()
+            .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec()))
+            .collect();
+        let mut statement = connection.prepare(&sql)?;
+        let mut rows = statement.query(params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            let run = decode_run_row_inner(row)?;
+            if row.get::<_, Option<Vec<u8>>>(10)?.is_none() {
+                return Err(VerificationStoreError::CorruptRecord(
+                    "verification_runs.input_missing",
+                ));
+            }
+            let input = decode_input_row_inner_at(row, 10)?;
+            runs_by_id.insert(run.execution_id(), (run, input));
+        }
+    }
+    if runs_by_id.is_empty() {
+        return Ok(vec![None; headers.len()]);
+    }
+    let run_ids: Vec<ExecutionId> = unique_ids
+        .into_iter()
+        .filter(|id| runs_by_id.contains_key(id))
+        .collect();
+    let mut requirements_by_id = preload_requirement_links(connection, &run_ids)?;
+    let mut snapshots = Vec::with_capacity(headers.len());
+    for header in headers {
+        let Some((run, input)) = runs_by_id.get(&header.id()) else {
+            snapshots.push(None);
+            continue;
+        };
+        let raw_reqs = requirements_by_id.remove(&header.id()).unwrap_or_default();
+        let requirements = raw_reqs
+            .into_iter()
+            .map(requirement_to_domain)
+            .collect::<Result<Vec<_>, _>>()?;
+        snapshots.push(Some(build_observation_snapshot(
+            header,
+            run,
+            input,
+            requirements,
+        )?));
+    }
+    Ok(snapshots)
+}
+
+fn build_observation_snapshot(
+    header: &forge_domain::ExecutionObservationHeader,
+    run: &RawVerificationRun,
+    input: &RawVerificationInput,
+    requirements: Vec<VerificationRequirementAssociation>,
+) -> Result<forge_domain::VerificationEvidenceSnapshot, VerificationStoreError> {
     let revision = u64::try_from(run.revision())
         .map_err(|_| VerificationStoreError::CorruptRecord("verification_runs.revision"))?;
     forge_domain::VerificationEvidenceSnapshot::new(
         header,
-        run_to_domain(&run, &input)?,
+        run_to_domain(run, input)?,
         run.created_at(),
         run.updated_at(),
         revision,
         requirements,
     )
-    .map(Some)
     .map_err(|_| VerificationStoreError::CorruptRecord("verification_observation.evidence"))
+}
+
+fn preload_requirement_links(
+    connection: &Connection,
+    execution_ids: &[ExecutionId],
+) -> Result<HashMap<ExecutionId, Vec<RawVerificationRequirementAssociation>>, VerificationStoreError>
+{
+    let mut grouped: HashMap<ExecutionId, Vec<RawVerificationRequirementAssociation>> =
+        HashMap::with_capacity(execution_ids.len());
+    for chunk in execution_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
+        let sql = format!(
+            "SELECT execution_id, goal_id, goal_revision, ordinal
+             FROM verification_requirement_links
+             WHERE execution_id IN ({})
+             ORDER BY execution_id ASC, goal_id ASC, goal_revision ASC, ordinal ASC",
+            crate::sql_placeholders(chunk.len())
+        );
+        let values: Vec<Value> = chunk
+            .iter()
+            .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec()))
+            .collect();
+        let mut statement = connection.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(values), decode_requirement_row)?;
+        for row in rows {
+            let association = row?;
+            grouped
+                .entry(association.execution_id())
+                .or_default()
+                .push(association);
+        }
+    }
+    Ok(grouped)
 }
 
 fn get_requirement_links(

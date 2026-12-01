@@ -4,6 +4,8 @@
 //! explicit Main review. It does not create Goals/DAGs, provision worktrees,
 //! launch providers, or infer native effect completion.
 
+use std::collections::{HashMap, HashSet};
+
 use forge_domain::{
     AcknowledgeAgentAssignmentCancellation, ActivityCoordinatorActor, ActivityCoordinatorRevision,
     ActivityId, AgentAssignmentCoordinator, AgentAssignmentId, AgentAssignmentResult,
@@ -17,7 +19,10 @@ use forge_domain::{
     MAX_AGENT_ASSIGNMENTS_PER_WORKSPACE, OfferAgentAssignment, RegisteredAgentAssignment,
     ReviewAgentAssignment, SubmitAgentAssignment, TimestampMillis, WorkCreditBudget, WorkspaceId,
 };
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::types::Value;
+use rusqlite::{
+    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, params_from_iter,
+};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -847,6 +852,16 @@ fn validate_foreign_keys(
     Ok(())
 }
 
+const ASSIGNMENT_SELECT_COLUMNS: &str = "assignment_id, workspace_id, activity_id, goal_id,
+       goal_created_at_ms, goal_revision, dag_revision, dag_head_revision, node_id, node_revision,
+       coordinator_agent_id, coordinator_session_id, coordinator_principal_kind,
+       coordinator_principal_id, coordinator_revision, target_agent_id, target_session_id,
+       target_principal_kind, target_principal_id, target_agent_revision, state,
+       cancellation_requested, report, worktree_root_fingerprint,
+       worktree_repository_fingerprint, worktree_baseline, reviewed_agent_id,
+       reviewed_session_id, reviewed_principal_kind, reviewed_principal_id, reviewed_revision,
+       created_at_ms, updated_at_ms, revision, credit_budget, origin_kind, home_receipt_id";
+
 const ASSIGNMENT_QUERY: &str = "SELECT assignment_id, workspace_id, activity_id, goal_id,
        goal_created_at_ms, goal_revision, dag_revision, dag_head_revision, node_id, node_revision,
        coordinator_agent_id, coordinator_session_id, coordinator_principal_kind,
@@ -940,6 +955,59 @@ pub(crate) fn get_in_transaction(
     assignment_id: AgentAssignmentId,
 ) -> Result<Option<RegisteredAgentAssignment>, AgentAssignmentStoreError> {
     get(connection, assignment_id)
+}
+
+pub(crate) fn get_by_ids_in_transaction(
+    connection: &Connection,
+    assignment_ids: &[AgentAssignmentId],
+) -> Result<HashMap<AgentAssignmentId, RegisteredAgentAssignment>, AgentAssignmentStoreError> {
+    let mut seen = HashSet::with_capacity(assignment_ids.len());
+    let unique_ids: Vec<AgentAssignmentId> = assignment_ids
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    if unique_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut raw_rows = Vec::with_capacity(unique_ids.len());
+    for chunk in unique_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
+        let sql = format!(
+            "SELECT {ASSIGNMENT_SELECT_COLUMNS} FROM agent_assignments WHERE assignment_id IN ({})",
+            crate::sql_placeholders(chunk.len())
+        );
+        let values: Vec<Value> = chunk
+            .iter()
+            .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec()))
+            .collect();
+        let mut statement = connection.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(values), decode_raw)?;
+        for row in rows {
+            raw_rows.push(row?);
+        }
+    }
+    let mut reported_ids = Vec::new();
+    for raw in &raw_rows {
+        if raw.report.is_some() {
+            let assignment_id = AgentAssignmentId::from_uuid(decode_uuid(
+                "assignment.assignment_id",
+                &raw.assignment_id,
+            )?);
+            reported_ids.push(assignment_id);
+        }
+    }
+    let mut preloaded_sources = preload_sources(connection, &reported_ids)?;
+    let mut result = HashMap::with_capacity(raw_rows.len());
+    for raw in raw_rows {
+        let assignment_id = AgentAssignmentId::from_uuid(decode_uuid(
+            "assignment.assignment_id",
+            &raw.assignment_id,
+        )?);
+        let sources = preloaded_sources.remove(&assignment_id);
+        let assignment = decode_assignment_with_sources(connection, raw, sources)?;
+        result.insert(assignment.id(), assignment);
+    }
+    Ok(result)
 }
 
 pub(crate) fn list(
@@ -1142,6 +1210,14 @@ fn decode_assignment(
     connection: &Connection,
     raw: RawAssignment,
 ) -> Result<RegisteredAgentAssignment, AgentAssignmentStoreError> {
+    decode_assignment_with_sources(connection, raw, None)
+}
+
+fn decode_assignment_with_sources(
+    connection: &Connection,
+    raw: RawAssignment,
+    preloaded_sources: Option<Vec<AgentAssignmentSourceRef>>,
+) -> Result<RegisteredAgentAssignment, AgentAssignmentStoreError> {
     let assignment_id =
         AgentAssignmentId::from_uuid(decode_uuid("assignment.assignment_id", &raw.assignment_id)?);
     let workspace_id =
@@ -1162,6 +1238,7 @@ fn decode_assignment(
         raw.worktree_root_fingerprint,
         raw.worktree_repository_fingerprint,
         raw.worktree_baseline,
+        preloaded_sources,
     )?;
     let origin = home_origin::decode_origin(
         connection,
@@ -1270,6 +1347,7 @@ fn decode_assignment_result(
     worktree_root_fingerprint: Option<Vec<u8>>,
     worktree_repository_fingerprint: Option<Vec<u8>>,
     worktree_baseline: Option<Vec<u8>>,
+    preloaded_sources: Option<Vec<AgentAssignmentSourceRef>>,
 ) -> Result<Option<AgentAssignmentResult>, AgentAssignmentStoreError> {
     let Some(report) = report else {
         if worktree_root_fingerprint.is_some()
@@ -1282,7 +1360,10 @@ fn decode_assignment_result(
         }
         return Ok(None);
     };
-    let sources = load_sources(connection, assignment_id)?;
+    let sources = match preloaded_sources {
+        Some(sources) => sources,
+        None => load_sources(connection, assignment_id)?,
+    };
     let worktree = decode_worktree(
         worktree_root_fingerprint,
         worktree_repository_fingerprint,
@@ -1302,33 +1383,77 @@ fn load_sources(
         if sources.len() >= MAX_AGENT_ASSIGNMENT_SOURCES {
             return Err(AgentAssignmentStoreError::TooManySources);
         }
-        let kind: i64 = row.get(1)?;
-        let source_url: Option<String> = row.get(2)?;
-        let provenance_kind: Option<i64> = row.get(3)?;
-        let provenance_id: Option<Vec<u8>> = row.get(4)?;
-        let source = match kind {
-            0 => AgentAssignmentSourceRef::Url(AgentAssignmentSourceUrl::new(source_url.ok_or(
-                AgentAssignmentStoreError::CorruptRecord("assignment.source_url"),
-            )?)?),
-            1 => AgentAssignmentSourceRef::Provenance(decode_evidence(
-                provenance_kind.ok_or(AgentAssignmentStoreError::CorruptRecord(
-                    "assignment.source_kind",
-                ))?,
-                provenance_id
-                    .as_deref()
-                    .ok_or(AgentAssignmentStoreError::CorruptRecord(
-                        "assignment.provenance_id",
-                    ))?,
-            )?),
-            _ => {
-                return Err(AgentAssignmentStoreError::CorruptRecord(
-                    "assignment.source_kind",
-                ));
-            }
-        };
-        sources.push(source);
+        sources.push(decode_source_row(row, 1)?);
     }
     Ok(sources)
+}
+
+fn preload_sources(
+    connection: &Connection,
+    assignment_ids: &[AgentAssignmentId],
+) -> Result<HashMap<AgentAssignmentId, Vec<AgentAssignmentSourceRef>>, AgentAssignmentStoreError> {
+    if assignment_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut grouped: HashMap<AgentAssignmentId, Vec<AgentAssignmentSourceRef>> =
+        HashMap::with_capacity(assignment_ids.len());
+    for chunk in assignment_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
+        let sql = format!(
+            "SELECT assignment_id, ordinal, source_kind, source_url, provenance_kind, provenance_id
+             FROM agent_assignment_sources
+             WHERE assignment_id IN ({})
+             ORDER BY assignment_id ASC, ordinal ASC",
+            crate::sql_placeholders(chunk.len())
+        );
+        let values: Vec<Value> = chunk
+            .iter()
+            .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec()))
+            .collect();
+        let mut statement = connection.prepare(&sql)?;
+        let mut rows = statement.query(params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            let assignment_id = AgentAssignmentId::from_uuid(decode_uuid(
+                "assignment.assignment_id",
+                &row.get::<_, Vec<u8>>(0)?,
+            )?);
+            let sources = grouped.entry(assignment_id).or_default();
+            if sources.len() >= MAX_AGENT_ASSIGNMENT_SOURCES {
+                return Err(AgentAssignmentStoreError::TooManySources);
+            }
+            sources.push(decode_source_row(row, 2)?);
+        }
+    }
+    Ok(grouped)
+}
+
+fn decode_source_row(
+    row: &Row<'_>,
+    kind_offset: usize,
+) -> Result<AgentAssignmentSourceRef, AgentAssignmentStoreError> {
+    let kind: i64 = row.get(kind_offset)?;
+    let source_url: Option<String> = row.get(kind_offset + 1)?;
+    let provenance_kind: Option<i64> = row.get(kind_offset + 2)?;
+    let provenance_id: Option<Vec<u8>> = row.get(kind_offset + 3)?;
+    match kind {
+        0 => Ok(AgentAssignmentSourceRef::Url(
+            AgentAssignmentSourceUrl::new(source_url.ok_or(
+                AgentAssignmentStoreError::CorruptRecord("assignment.source_url"),
+            )?)?,
+        )),
+        1 => Ok(AgentAssignmentSourceRef::Provenance(decode_evidence(
+            provenance_kind.ok_or(AgentAssignmentStoreError::CorruptRecord(
+                "assignment.source_kind",
+            ))?,
+            provenance_id
+                .as_deref()
+                .ok_or(AgentAssignmentStoreError::CorruptRecord(
+                    "assignment.provenance_id",
+                ))?,
+        )?)),
+        _ => Err(AgentAssignmentStoreError::CorruptRecord(
+            "assignment.source_kind",
+        )),
+    }
 }
 
 fn decode_worktree(

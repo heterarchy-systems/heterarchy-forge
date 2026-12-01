@@ -6,7 +6,7 @@
 
 use crate::workspace_coordinator_recovery;
 use std::borrow::Borrow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -48,14 +48,17 @@ use forge_workspace::{
     ExistingWorkspaceStateLayout, StateLayoutError, WorkspaceStateExclusiveGate,
     WorkspaceStateGateError, WorkspaceStateLayout, WorkspaceStateSharedGate,
 };
+use rusqlite::types::Value;
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Rows, Transaction, TransactionBehavior, params,
+    params_from_iter,
 };
 use thiserror::Error;
 use uuid::Uuid;
 
 mod agent_dag_readback;
 mod approval_cleanup;
+mod dag_node_receipt_refs;
 mod evaluation_evidence;
 mod execution_evidence;
 mod execution_stop;
@@ -99,6 +102,10 @@ pub use unstarted_activity_continuation::{
 };
 mod goal_deletion;
 mod goal_mutation;
+pub use dag_node_receipt_refs::{
+    CurrentDagNodeReceiptRefScope, CurrentDagNodeReceiptRefsSnapshot, DagNodeCompletionReceiptRef,
+    DagNodeCompletionReceiptRefIdentity,
+};
 pub use goal_deletion::{GoalDeletionAdmission, GoalDeletionStore};
 
 use crate::queue_settings_catalog::{
@@ -145,7 +152,10 @@ use crate::workspace_writer_leases::{self, WriterLeaseStoreError};
 pub const WORKSPACE_APPLICATION_ID: i64 = 0x4846_5753;
 
 /// Current version of the Workspace-local `SQLite` schema.
-pub const CURRENT_SCHEMA_VERSION: i64 = 74;
+pub const CURRENT_SCHEMA_VERSION: i64 = 77;
+const PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION: i64 = 76;
+const PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION: i64 = 75;
+const PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION: i64 = 74;
 const PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION: i64 = 73;
 const PREVIOUS_HOME_ARTIFACT_SCHEMA_VERSION: i64 = 72;
 const PREVIOUS_HOME_TRANSFER_RESERVATION_RETIREMENT_SCHEMA_VERSION: i64 = 71;
@@ -197,7 +207,7 @@ const PREVIOUS_LATEST_SCHEMA_VERSION: i64 = 32;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const LIVE_IDENTITY_RETRY_LIMIT: usize = 8;
 const MAX_SCHEMA_SQL_BYTES: usize = 16 * 1024;
-const MAX_SCHEMA_METADATA_ROWS: usize = 256;
+const MAX_SCHEMA_METADATA_ROWS: usize = 512;
 const MAX_SCHEMA_NAME_BYTES: usize = 256;
 const ID_BYTES: usize = 16;
 const ID_BYTES_I64: i64 = 16;
@@ -243,6 +253,12 @@ const WORKSPACE_BY_SINGLETON_QUERY: &str = "SELECT length(CAST(workspace_id AS B
             created_at_ms, updated_at_ms, revision
         FROM workspace
         WHERE singleton = 1";
+
+const ACTIVITY_SELECT_COLUMNS: &str = "length(CAST(activity_id AS BLOB)),
+            length(CAST(workspace_id AS BLOB)),
+            length(CAST(lease_owner_id AS BLOB)),
+            activity_id, workspace_id, state, created_at_ms, updated_at_ms, revision,
+            lease_owner_id, lease_until_ms, lease_revision";
 
 const ACTIVITY_BY_ID_QUERY: &str = "SELECT length(CAST(activity_id AS BLOB)),
             length(CAST(workspace_id AS BLOB)),
@@ -3214,6 +3230,40 @@ impl WorkspaceStore {
         Ok(Some(activity))
     }
 
+    /// Read a batch of Activities by identity in caller-supplied order.
+    pub fn get_activities_by_ids(
+        &self,
+        ids: &[ActivityId],
+    ) -> Result<Vec<RegisteredActivity>, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let workspace = self.workspace()?;
+        let mut seen = HashSet::with_capacity(ids.len());
+        let unique_ids: Vec<ActivityId> =
+            ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+        let mut by_id = HashMap::with_capacity(unique_ids.len());
+        for chunk in unique_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
+            let sql = format!(
+                "SELECT {ACTIVITY_SELECT_COLUMNS} FROM activities WHERE activity_id IN ({})",
+                crate::sql_placeholders(chunk.len())
+            );
+            let values: Vec<Value> = chunk
+                .iter()
+                .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec()))
+                .collect();
+            let mut statement = self.connection.prepare(&sql)?;
+            let mut rows = statement.query(params_from_iter(values))?;
+            while let Some(row) = rows.next()? {
+                let raw = decode_raw_activity(row)?;
+                let activity = decode_activity(&raw)?;
+                validate_activity_workspace(&activity, workspace.id())?;
+                by_id.insert(activity.id(), activity);
+            }
+        }
+        let activities = ids.iter().filter_map(|id| by_id.get(id).cloned()).collect();
+        self.ensure_live_binding()?;
+        Ok(activities)
+    }
+
     /// Read at most the bounded number of Activities requested by the caller.
     pub fn list_activities(
         &self,
@@ -5669,6 +5719,255 @@ impl WorkspaceStore {
         Ok(result)
     }
 
+    pub fn begin_dag_node_completion_authorized(
+        &mut self,
+        request: workspace_dags::DagNodeTransition,
+        session_id: forge_domain::AgentSessionId,
+        principal: forge_domain::AuthenticatedPrincipal,
+        admitted_at: TimestampMillis,
+        write: &crate::DagNodeCompletionReceiptWrite,
+    ) -> Result<crate::DagNodeCompletionReceipt, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result = workspace_dags::begin_node_completion_authorized(
+            &mut self.connection,
+            request,
+            session_id,
+            principal,
+            admitted_at,
+            write,
+        )?;
+        self.capture_sidecar_identities()?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
+    pub fn complete_dag_node_authorized_with_receipt(
+        &mut self,
+        request: workspace_dags::DagNodeTransition,
+        session_id: forge_domain::AgentSessionId,
+        principal: forge_domain::AuthenticatedPrincipal,
+        admitted_at: TimestampMillis,
+        write: &crate::DagNodeCompletionReceiptWrite,
+        handoff: &crate::DagNodeCompletionHandoff,
+    ) -> Result<RegisteredDagNode, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result = workspace_dags::complete_node_authorized_with_receipt(
+            &mut self.connection,
+            request,
+            session_id,
+            principal,
+            admitted_at,
+            write,
+            handoff,
+        )?;
+        self.capture_sidecar_identities()?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
+    pub fn dag_node_completion_receipt(
+        &self,
+        request_id: Uuid,
+    ) -> Result<Option<crate::DagNodeCompletionReceipt>, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result = workspace_dags::node_completion_receipt(&self.connection, request_id)?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
+    pub fn seal_dag_node_candidate_authorized(
+        &mut self,
+        request: workspace_dags::DagNodeTransition,
+        session_id: forge_domain::AgentSessionId,
+        principal: forge_domain::AuthenticatedPrincipal,
+        admitted_at: TimestampMillis,
+        write: &crate::DagNodeCandidateWrite,
+    ) -> Result<crate::DagNodeCandidateRecord, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result = workspace_dags::seal_node_candidate_authorized(
+            &mut self.connection,
+            request,
+            session_id,
+            principal,
+            admitted_at,
+            write,
+        )?;
+        self.capture_sidecar_identities()?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn complete_verified_dag_node_authorized_with_receipt(
+        &mut self,
+        request: workspace_dags::DagNodeTransition,
+        session_id: forge_domain::AgentSessionId,
+        principal: forge_domain::AuthenticatedPrincipal,
+        admitted_at: TimestampMillis,
+        write: &crate::DagNodeCompletionReceiptWrite,
+        handoff: &crate::DagNodeCompletionHandoff,
+        candidate_request_id: Uuid,
+        gate_execution_id: ExecutionId,
+    ) -> Result<RegisteredDagNode, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result = workspace_dags::complete_verified_node_authorized_with_receipt(
+            &mut self.connection,
+            request,
+            session_id,
+            principal,
+            admitted_at,
+            write,
+            handoff,
+            candidate_request_id,
+            gate_execution_id,
+        )?;
+        self.capture_sidecar_identities()?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
+    pub fn bind_dag_node_candidate_verification(
+        &mut self,
+        binding: &crate::DagNodeCandidateVerificationBinding,
+    ) -> Result<crate::DagNodeCandidateVerificationBinding, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result =
+            workspace_dags::bind_node_candidate_verification(&mut self.connection, binding)?;
+        self.capture_sidecar_identities()?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
+    pub fn mark_dag_node_candidate_rejected(
+        &mut self,
+        candidate_request_id: Uuid,
+        reason: &str,
+        gate_execution_id: Option<ExecutionId>,
+    ) -> Result<crate::DagNodeCandidateRecord, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result = workspace_dags::mark_node_candidate_rejected(
+            &mut self.connection,
+            candidate_request_id,
+            reason,
+            gate_execution_id,
+        )?;
+        self.capture_sidecar_identities()?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
+    pub fn dag_node_candidate_by_request_id(
+        &self,
+        candidate_request_id: Uuid,
+    ) -> Result<Option<crate::DagNodeCandidateRecord>, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result = crate::workspace_dag_node_candidates::get_by_request_id(
+            &self.connection,
+            candidate_request_id,
+        )
+        .map_err(crate::DagStoreError::from)?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
+    pub fn dag_node_candidate_by_completion_request_id(
+        &self,
+        completion_request_id: Uuid,
+    ) -> Result<Option<crate::DagNodeCandidateRecord>, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result = crate::workspace_dag_node_candidates::get_by_completion_request_id(
+            &self.connection,
+            completion_request_id,
+        )
+        .map_err(crate::DagStoreError::from)?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn latest_dag_node_candidate(
+        &self,
+        workspace_id: WorkspaceId,
+        workspace_revision: WorkspaceRevision,
+        activity_id: ActivityId,
+        goal_id: GoalId,
+        goal_created_at: TimestampMillis,
+        goal_revision: GoalRevision,
+        dag_revision: DagRevisionNumber,
+        node_id: forge_domain::DagNodeId,
+        node_created_at: TimestampMillis,
+        expected_node_revision: forge_domain::DagNodeRevision,
+    ) -> Result<Option<crate::DagNodeCandidateRecord>, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result = crate::workspace_dag_node_candidates::get_latest_for_node(
+            &self.connection,
+            workspace_id,
+            workspace_revision,
+            activity_id,
+            goal_id,
+            goal_created_at,
+            goal_revision,
+            dag_revision,
+            node_id,
+            node_created_at,
+            expected_node_revision,
+        )
+        .map_err(crate::DagStoreError::from)?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
+    pub fn dag_node_candidate_verification_binding(
+        &self,
+        execution_id: ExecutionId,
+    ) -> Result<Option<crate::DagNodeCandidateVerificationBinding>, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result = crate::workspace_dag_node_candidates::get_verification_binding(
+            &self.connection,
+            execution_id,
+        )
+        .map_err(crate::DagStoreError::from)?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
+    pub fn latest_dag_node_candidate_verification_binding(
+        &self,
+        candidate_request_id: Uuid,
+    ) -> Result<Option<crate::DagNodeCandidateVerificationBinding>, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result =
+            crate::workspace_dag_node_candidates::get_latest_verification_binding_for_candidate(
+                &self.connection,
+                candidate_request_id,
+            )
+            .map_err(crate::DagStoreError::from)?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
+    pub fn has_verified_dag_node(
+        &self,
+        goal_id: GoalId,
+        goal_created_at: TimestampMillis,
+        dag_revision: DagRevisionNumber,
+        node_id: forge_domain::DagNodeId,
+        node_created_at: TimestampMillis,
+    ) -> Result<bool, WorkspaceStoreError> {
+        self.ensure_live_binding()?;
+        let result = crate::workspace_dag_node_candidates::has_verified_for_node(
+            &self.connection,
+            goal_id,
+            goal_created_at,
+            dag_revision,
+            node_id,
+            node_created_at,
+        )
+        .map_err(crate::DagStoreError::from)?;
+        self.ensure_live_binding()?;
+        Ok(result)
+    }
+
     pub fn update_dag_node(
         &mut self,
         requested: &RegisteredDagNode,
@@ -7481,6 +7780,21 @@ fn compatible_read_only_shape(
     match ownership {
         DatabaseOwnership::Current => Ok(WorkspaceSchemaShape::Current),
         DatabaseOwnership::Outdated { version }
+            if version == PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION =>
+        {
+            Ok(WorkspaceSchemaShape::V76)
+        }
+        DatabaseOwnership::Outdated { version }
+            if version == PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION =>
+        {
+            Ok(WorkspaceSchemaShape::V75)
+        }
+        DatabaseOwnership::Outdated { version }
+            if version == PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION =>
+        {
+            Ok(WorkspaceSchemaShape::V74)
+        }
+        DatabaseOwnership::Outdated { version }
             if version == PREVIOUS_HOME_ARTIFACT_SCHEMA_VERSION =>
         {
             Ok(WorkspaceSchemaShape::V72)
@@ -7632,6 +7946,15 @@ fn prepare_database(
             }
             if schema_version(connection)? == PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION {
                 migrate_home_handoff_schema(connection, busy_timeout)?;
+            }
+            if schema_version(connection)? == PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION {
+                migrate_dag_node_completion_receipts_schema(connection, busy_timeout)?;
+            }
+            if schema_version(connection)? == PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION {
+                migrate_dag_node_verification_schema(connection, busy_timeout)?;
+            }
+            if schema_version(connection)? == PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION {
+                migrate_dag_node_candidates_schema(connection, busy_timeout)?;
             }
         }
         DatabaseOwnership::Current => configure_connection(connection, busy_timeout)?,
@@ -8115,7 +8438,7 @@ pub(super) fn migrate_home_handoff_schema(
     migrated
         .and(restore_legacy_alter_table)
         .and(restore_foreign_keys)?;
-    validate_schema_shape(connection)
+    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V74)
 }
 
 fn commit_home_handoff_schema(connection: &mut Connection) -> Result<(), WorkspaceStoreError> {
@@ -8140,10 +8463,80 @@ fn commit_home_handoff_schema(connection: &mut Connection) -> Result<(), Workspa
             detail: "Home handoff migration foreign key mismatch".to_owned(),
         });
     }
+    transaction.pragma_update(
+        None,
+        "user_version",
+        PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION,
+    )?;
+    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V74)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn migrate_dag_node_completion_receipts_schema(
+    connection: &mut Connection,
+    busy_timeout: Duration,
+) -> Result<(), WorkspaceStoreError> {
+    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V74)?;
+    configure_connection(connection, busy_timeout)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    crate::workspace_dag_node_receipts::create_schema(&transaction)?;
+    transaction.pragma_update(
+        None,
+        "user_version",
+        PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION,
+    )?;
+    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V75)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn migrate_dag_node_verification_schema(
+    connection: &mut Connection,
+    busy_timeout: Duration,
+) -> Result<(), WorkspaceStoreError> {
+    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V75)?;
+    configure_connection(connection, busy_timeout)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    crate::workspace_dags::create_node_verification_schema(&transaction)?;
+    transaction.pragma_update(
+        None,
+        "user_version",
+        PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION,
+    )?;
+    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V76)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn migrate_dag_node_candidates_schema(
+    connection: &mut Connection,
+    busy_timeout: Duration,
+) -> Result<(), WorkspaceStoreError> {
+    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V76)?;
+    configure_connection(connection, busy_timeout)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    crate::workspace_dag_node_candidates::create_schema(&transaction)?;
     transaction.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::Current)?;
     transaction.commit()?;
     Ok(())
+}
+
+pub(super) fn migrate_post_v74_schema_to_current(
+    connection: &mut Connection,
+    busy_timeout: Duration,
+) -> Result<(), WorkspaceStoreError> {
+    if schema_version(connection)? == PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION {
+        migrate_dag_node_completion_receipts_schema(connection, busy_timeout)?;
+    }
+    if schema_version(connection)? == PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION {
+        migrate_dag_node_verification_schema(connection, busy_timeout)?;
+    }
+    if schema_version(connection)? == PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION {
+        migrate_dag_node_candidates_schema(connection, busy_timeout)?;
+    }
+    validate_schema_shape(connection)
 }
 
 fn migrate_stop_settlement_schema(
@@ -8197,6 +8590,15 @@ fn migrate_outdated_schema(
     version: i64,
 ) -> Result<(), WorkspaceStoreError> {
     match version {
+        PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION => {
+            migrate_dag_node_candidates_schema(connection, busy_timeout)
+        }
+        PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION => {
+            migrate_dag_node_verification_schema(connection, busy_timeout)
+        }
+        PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION => {
+            migrate_dag_node_completion_receipts_schema(connection, busy_timeout)
+        }
         PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION => {
             migrate_home_handoff_schema(connection, busy_timeout)
         }
@@ -9099,6 +9501,9 @@ enum WorkspaceSchemaShape {
     V71,
     V72,
     V73,
+    V74,
+    V75,
+    V76,
     Current,
 }
 
@@ -9152,6 +9557,9 @@ impl WorkspaceSchemaShape {
             Self::V71 => 71,
             Self::V72 => 72,
             Self::V73 => 73,
+            Self::V74 => 74,
+            Self::V75 => 75,
+            Self::V76 => 76,
             Self::Current => CURRENT_SCHEMA_VERSION,
         }
     }
@@ -9290,6 +9698,15 @@ impl WorkspaceSchemaShape {
     const fn includes_home_handoffs(self) -> bool {
         self.version() > PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION
     }
+    const fn includes_dag_node_completion_receipts(self) -> bool {
+        self.version() > PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION
+    }
+    const fn includes_dag_node_verification(self) -> bool {
+        self.version() > PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION
+    }
+    const fn includes_dag_node_candidates(self) -> bool {
+        self.version() > PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION
+    }
     const fn includes_home_reservation_retirement(self) -> bool {
         self.version() > PREVIOUS_HOME_TRANSFER_RESERVATION_RETIREMENT_SCHEMA_VERSION
     }
@@ -9312,6 +9729,21 @@ fn read_only_schema_shape(
             if version == PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION =>
         {
             Ok(WorkspaceSchemaShape::V73)
+        }
+        DatabaseOwnership::Outdated { version }
+            if version == PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION =>
+        {
+            Ok(WorkspaceSchemaShape::V74)
+        }
+        DatabaseOwnership::Outdated { version }
+            if version == PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION =>
+        {
+            Ok(WorkspaceSchemaShape::V75)
+        }
+        DatabaseOwnership::Outdated { version }
+            if version == PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION =>
+        {
+            Ok(WorkspaceSchemaShape::V76)
         }
         DatabaseOwnership::Outdated { version } => match version {
             PREVIOUS_HOME_TRANSFER_RESERVATION_RETIREMENT_SCHEMA_VERSION => {
@@ -9385,6 +9817,23 @@ fn validate_schema_shape_for_version(
     shape: WorkspaceSchemaShape,
 ) -> Result<(), WorkspaceStoreError> {
     validate_schema_objects(connection, shape)?;
+    if shape.includes_dag_node_completion_receipts() {
+        crate::workspace_dag_node_receipts::validate_schema(connection).map_err(|error| {
+            WorkspaceStoreError::DamagedSchema {
+                detail: error.to_string(),
+            }
+        })?;
+    }
+    if shape.includes_dag_node_verification() {
+        crate::workspace_dags::validate_node_verification_schema(connection)?;
+    }
+    if shape.includes_dag_node_candidates() {
+        crate::workspace_dag_node_candidates::validate_schema(connection).map_err(|error| {
+            WorkspaceStoreError::DamagedSchema {
+                detail: error.to_string(),
+            }
+        })?;
+    }
     if shape.includes_native_closure() {
         workspace_executions::native_closure::validate_schema(connection)?;
     }
@@ -9990,6 +10439,15 @@ fn validate_schema_objects(
         expected.extend(crate::workspace_home_transfers::handoffs::schema_objects());
         expected.extend(crate::workspace_home_transfers::home_handoff_application_schema_objects());
     }
+    if shape.includes_dag_node_completion_receipts() {
+        expected.extend(crate::workspace_dag_node_receipts::schema_objects());
+    }
+    if shape.includes_dag_node_verification() {
+        expected.extend(crate::workspace_dags::node_verification_schema_objects());
+    }
+    if shape.includes_dag_node_candidates() {
+        expected.extend(crate::workspace_dag_node_candidates::schema_objects());
+    }
     if shape.includes_approval_agent_provenance() {
         expected.extend(
             workspace_approvals::agent_provenance::schema::schema_objects()
@@ -10315,6 +10773,9 @@ fn initialize_fresh_schema(connection: &mut Connection) -> Result<(), WorkspaceS
     workspace_checkpoints::create_schema(&transaction)?;
     workspace_goals::create_schema(&transaction)?;
     workspace_dags::create_schema(&transaction)?;
+    workspace_dags::create_node_verification_schema(&transaction)?;
+    crate::workspace_dag_node_receipts::create_schema(&transaction)?;
+    crate::workspace_dag_node_candidates::create_schema(&transaction)?;
     workspace_recovery::create_schema(&transaction)?;
     workspace_agents::create_schema(&transaction)?;
     workspace_agent_events::create_schema(&transaction)?;

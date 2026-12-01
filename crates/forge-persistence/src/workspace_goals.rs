@@ -2120,6 +2120,8 @@ mod tests {
         )?;
         create_schema(&connection)?;
         workspace_dags::create_schema(&connection)?;
+        workspace_dags::create_node_verification_schema(&connection)?;
+        crate::workspace_dag_node_candidates::create_schema(&connection)?;
         crate::workspace_goal_creation_watermarks::create_schema(&connection)?;
         crate::workspace_goal_deletion::create_schema(&connection)?;
         crate::workspace_semantic_events::create_schema(&connection)?;

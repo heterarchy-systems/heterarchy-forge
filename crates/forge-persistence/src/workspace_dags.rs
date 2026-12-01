@@ -10,11 +10,16 @@ use forge_domain::{
     GoalPublicReason, GoalRevision, GoalStatusKind, RegisteredDagNode, TimestampMillis,
     WorkspaceId,
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::types::Value;
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+};
 use thiserror::Error;
 use uuid::Uuid;
 
 mod doctor;
+#[path = "workspace_dag_node_verification.rs"]
+mod node_verification;
 mod schema;
 
 pub(crate) use doctor::doctor_current;
@@ -39,6 +44,22 @@ pub(crate) fn schema_objects() -> [(&'static str, &'static str); 8] {
 
 pub(crate) fn validate_schema(connection: &Connection) -> Result<(), DagStoreError> {
     schema::validate_schema(connection)
+}
+
+pub(crate) fn create_node_verification_schema(
+    connection: &Connection,
+) -> Result<(), DagStoreError> {
+    schema::create_node_verification_schema(connection)
+}
+
+pub(crate) fn node_verification_schema_objects() -> [(&'static str, &'static str); 2] {
+    schema::node_verification_objects()
+}
+
+pub(crate) fn validate_node_verification_schema(
+    connection: &Connection,
+) -> Result<(), DagStoreError> {
+    schema::validate_node_verification_schema(connection)
 }
 
 #[must_use]
@@ -131,6 +152,7 @@ pub(crate) fn insert_revision(
 /// transaction. This is intentionally crate-private: Coordinator planning
 /// uses it to atomically fence authority, commit the DAG head and replay
 /// ledger, and publish factual planning history in one transaction.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn insert_revision_in_transaction(
     transaction: &Transaction<'_>,
     revision: &DagRevision,
@@ -174,6 +196,19 @@ pub(crate) fn insert_revision_in_transaction(
         &lineage,
         expected_head_revision,
     )?;
+    let goal_created_at = if nodes
+        .iter()
+        .any(|node| node.definition().verification().is_some())
+    {
+        Some(
+            workspace_goals::get_goal(transaction, revision.goal_id())?
+                .ok_or(DagStoreError::GoalMissing)?
+                .timestamps()
+                .created_at(),
+        )
+    } else {
+        None
+    };
     transaction.execute(
         "INSERT INTO goal_dag_revisions (
             goal_id, dag_revision, revision_id, parent_dag_revision,
@@ -192,6 +227,13 @@ pub(crate) fn insert_revision_in_transaction(
     )?;
     for node in nodes {
         insert_node(transaction, node)?;
+        if node.definition().verification().is_some() {
+            node_verification::insert_for_node(
+                transaction,
+                goal_created_at.ok_or(DagStoreError::GoalMissing)?,
+                node,
+            )?;
+        }
     }
     for edge in revision.edges() {
         transaction.execute(
@@ -290,6 +332,29 @@ fn revision_workspace_id(
     )?))
 }
 
+fn goal_created_at_in_transaction(
+    transaction: &Transaction<'_>,
+    workspace_id: WorkspaceId,
+    activity_id: ActivityId,
+    goal_id: GoalId,
+) -> Result<TimestampMillis, DagStoreError> {
+    let created_at = transaction
+        .query_row(
+            "SELECT created_at_ms FROM goals
+              WHERE goal_id = ?1 AND workspace_id = ?2 AND activity_id = ?3",
+            params![
+                goal_id.into_uuid().as_bytes(),
+                workspace_id.into_uuid().as_bytes(),
+                activity_id.into_uuid().as_bytes(),
+            ],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .ok_or(DagStoreError::GoalMissing)?;
+    TimestampMillis::new(created_at)
+        .map_err(|_| DagStoreError::CorruptRecord("dag.goal_created_at_ms"))
+}
+
 fn validate_revision_preconditions(
     connection: &Connection,
     revision: &DagRevision,
@@ -341,38 +406,71 @@ fn copy_completed_node_evidence(
     nodes: &[RegisteredDagNode],
     parent: DagRevisionNumber,
 ) -> Result<(), DagStoreError> {
-    for node in nodes
+    let completed_ids: Vec<DagNodeId> = nodes
         .iter()
         .filter(|node| node.lifecycle() == &DagNodeLifecycle::Completed)
-    {
-        let source_count: i64 = transaction.query_row(
-            "SELECT COUNT(*) FROM goal_dag_node_evidence_refs
-              WHERE goal_id = ?1 AND dag_revision = ?2 AND node_id = ?3",
-            params![
-                revision.goal_id().into_uuid().as_bytes(),
-                parent.get(),
-                node.id().into_uuid().as_bytes()
-            ],
-            |row| row.get(0),
-        )?;
-        if source_count <= 0 {
-            return Err(DagStoreError::CompletedNodeEvidenceMissing(node.id()));
+        .map(RegisteredDagNode::id)
+        .collect();
+    if completed_ids.is_empty() {
+        return Ok(());
+    }
+    let goal_bytes = revision.goal_id().into_uuid().into_bytes();
+    let mut source_counts = HashMap::with_capacity(completed_ids.len());
+    for chunk in completed_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
+        let sql = format!(
+            "SELECT node_id, COUNT(*) FROM goal_dag_node_evidence_refs
+              WHERE goal_id = ?1 AND dag_revision = ?2 AND node_id IN ({})
+              GROUP BY node_id",
+            crate::sql_placeholders(chunk.len())
+        );
+        let mut values = Vec::with_capacity(2 + chunk.len());
+        values.push(Value::Blob(goal_bytes.to_vec()));
+        values.push(Value::Integer(parent.get()));
+        values.extend(
+            chunk
+                .iter()
+                .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec())),
+        );
+        let mut statement = transaction.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(values), |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (raw_id, count) = row?;
+            let node_id = DagNodeId::from_uuid(decode_uuid("dag.node_id", &raw_id)?);
+            source_counts.insert(node_id, count);
         }
-        let copied = transaction.execute(
+    }
+    for &node_id in &completed_ids {
+        if source_counts.get(&node_id).copied().unwrap_or(0) <= 0 {
+            return Err(DagStoreError::CompletedNodeEvidenceMissing(node_id));
+        }
+    }
+    for chunk in completed_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
+        let expected_count = chunk.iter().try_fold(0_i64, |acc, id| {
+            let count = source_counts.get(id).copied().unwrap_or(0);
+            acc.checked_add(count).ok_or(DagStoreError::IntegerOverflow)
+        })?;
+        let sql = format!(
             "INSERT INTO goal_dag_node_evidence_refs (
                 goal_id, dag_revision, node_id, evidence_kind, evidence_id, associated_at_ms
              ) SELECT goal_id, ?1, node_id, evidence_kind, evidence_id, associated_at_ms
                FROM goal_dag_node_evidence_refs
-              WHERE goal_id = ?2 AND dag_revision = ?3 AND node_id = ?4",
-            params![
-                revision.number().get(),
-                revision.goal_id().into_uuid().as_bytes(),
-                parent.get(),
-                node.id().into_uuid().as_bytes()
-            ],
-        )?;
-        if i64::try_from(copied).map_err(|_| DagStoreError::IntegerOverflow)? != source_count {
-            return Err(DagStoreError::CompletedNodeEvidenceNotCopied(node.id()));
+              WHERE goal_id = ?2 AND dag_revision = ?3 AND node_id IN ({})",
+            crate::sql_placeholders(chunk.len())
+        );
+        let mut values = Vec::with_capacity(3 + chunk.len());
+        values.push(Value::Integer(revision.number().get()));
+        values.push(Value::Blob(goal_bytes.to_vec()));
+        values.push(Value::Integer(parent.get()));
+        values.extend(
+            chunk
+                .iter()
+                .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec())),
+        );
+        let copied = transaction.execute(&sql, params_from_iter(values))?;
+        if i64::try_from(copied).map_err(|_| DagStoreError::IntegerOverflow)? != expected_count {
+            return Err(DagStoreError::CompletedNodeEvidenceNotCopied(chunk[0]));
         }
     }
     Ok(())
@@ -502,6 +600,7 @@ fn start_node_in_transaction(
         request.scope.expected_dag_revision,
         request.node_id,
     )?;
+    ensure_declared_upstreams_verified_in_transaction(transaction, &current, request.node_id)?;
     let updated = current.revision().start_node(
         current.nodes(),
         request.node_id,
@@ -510,6 +609,54 @@ fn start_node_in_transaction(
     )?;
     persist_node_transition(transaction, &updated, request.expected_node_revision)?;
     Ok(updated)
+}
+
+fn ensure_declared_upstreams_verified_in_transaction(
+    transaction: &Transaction<'_>,
+    current: &StoredDagRevision,
+    node_id: DagNodeId,
+) -> Result<(), DagStoreError> {
+    let mut verified_targets = Vec::new();
+    for edge in current
+        .revision()
+        .edges()
+        .iter()
+        .filter(|edge| edge.downstream() == node_id)
+    {
+        let upstream = current
+            .nodes()
+            .iter()
+            .find(|node| node.id() == edge.upstream())
+            .ok_or(DagStoreError::NodeMissing)?;
+        if upstream.definition().verification().is_some() {
+            verified_targets.push(upstream);
+        }
+    }
+    let Some(first) = verified_targets.first() else {
+        return Ok(());
+    };
+    let goal_created_at = workspace_goals::get_goal(transaction, first.goal_id())?
+        .ok_or(DagStoreError::GoalMissing)?
+        .timestamps()
+        .created_at();
+    let node_keys: Vec<(DagNodeId, TimestampMillis)> = verified_targets
+        .iter()
+        .map(|node| (node.id(), node.created_at()))
+        .collect();
+    let verified = crate::workspace_dag_node_candidates::verified_nodes_for_revision(
+        transaction,
+        first.goal_id(),
+        goal_created_at,
+        first.dag_revision(),
+        &node_keys,
+    )?;
+    if verified_targets
+        .iter()
+        .any(|upstream| !verified.contains(&upstream.id()))
+    {
+        return Err(DagStoreError::NodeConflict);
+    }
+    Ok(())
 }
 
 pub(crate) fn complete_node(
@@ -544,6 +691,298 @@ pub(crate) fn complete_node_authorized(
     let completed = complete_node_in_transaction(&transaction, request)?;
     transaction.commit()?;
     Ok(completed)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn begin_node_completion_authorized(
+    connection: &mut Connection,
+    request: DagNodeTransition,
+    session_id: AgentSessionId,
+    principal: AuthenticatedPrincipal,
+    admitted_at: TimestampMillis,
+    write: &crate::DagNodeCompletionReceiptWrite,
+) -> Result<crate::DagNodeCompletionReceipt, DagStoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let goal_created_at = goal_created_at_in_transaction(
+        &transaction,
+        request.scope.workspace_id,
+        request.scope.activity_id,
+        request.scope.goal_id,
+    )?;
+    if let Some(existing) =
+        crate::workspace_dag_node_receipts::get(&transaction, write.request_id())?
+    {
+        if !crate::workspace_dag_node_receipts::receipt_matches_request(
+            &existing,
+            request.scope.workspace_id,
+            request.scope.activity_id,
+            request.scope.goal_id,
+            goal_created_at,
+            request.scope.expected_goal_revision,
+            request.scope.expected_dag_revision,
+            request.node_id,
+            request.expected_node_revision,
+            write,
+        ) {
+            return Err(DagStoreError::NodeCompletionReceipt(
+                crate::DagNodeCompletionReceiptStoreError::IdentityConflict,
+            ));
+        }
+        if existing.state() == crate::DagNodeCompletionReceiptState::Sealed {
+            transaction.commit()?;
+            return Ok(existing);
+        }
+    }
+
+    workspace_coordinators::ensure_live_activity_in_transaction(
+        &transaction,
+        request.scope.activity_id,
+        request.scope.workspace_id,
+        admitted_at,
+    )?;
+    authorize_node_transition(&transaction, request.scope, session_id, principal)?;
+    validate_goal_revision(
+        &transaction,
+        request.scope.workspace_id,
+        request.scope.activity_id,
+        request.scope.goal_id,
+        request.scope.expected_goal_revision,
+    )?;
+    let head = get_head(&transaction, request.scope.goal_id)?.ok_or(DagStoreError::HeadMissing)?;
+    if head.dag_revision() != request.scope.expected_dag_revision {
+        return Err(DagStoreError::HeadConflict);
+    }
+    let current = get_revision_in_transaction(
+        &transaction,
+        request.scope.goal_id,
+        request.scope.expected_dag_revision,
+    )?
+    .and_then(|stored| {
+        stored
+            .nodes()
+            .iter()
+            .find(|node| node.id() == request.node_id)
+            .cloned()
+    })
+    .ok_or(DagStoreError::NodeMissing)?;
+    if *current.lifecycle() != DagNodeLifecycle::Active
+        || current.revision() != request.expected_node_revision
+    {
+        return Err(DagStoreError::NodeConflict);
+    }
+
+    let receipt = crate::workspace_dag_node_receipts::begin_in_transaction(
+        &transaction,
+        request.scope.workspace_id,
+        request.scope.activity_id,
+        request.scope.goal_id,
+        goal_created_at,
+        request.scope.expected_goal_revision,
+        request.scope.expected_dag_revision,
+        request.node_id,
+        request.expected_node_revision,
+        write,
+    )?;
+    transaction.commit()?;
+    Ok(receipt)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn complete_node_authorized_with_receipt(
+    connection: &mut Connection,
+    request: DagNodeTransition,
+    session_id: AgentSessionId,
+    principal: AuthenticatedPrincipal,
+    admitted_at: TimestampMillis,
+    write: &crate::DagNodeCompletionReceiptWrite,
+    handoff: &crate::DagNodeCompletionHandoff,
+) -> Result<RegisteredDagNode, DagStoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    workspace_coordinators::ensure_live_activity_in_transaction(
+        &transaction,
+        request.scope.activity_id,
+        request.scope.workspace_id,
+        admitted_at,
+    )?;
+    authorize_node_transition(&transaction, request.scope, session_id, principal)?;
+    let completed = complete_node_in_transaction(&transaction, request)?;
+    let goal_created_at = goal_created_at_in_transaction(
+        &transaction,
+        request.scope.workspace_id,
+        request.scope.activity_id,
+        request.scope.goal_id,
+    )?;
+    let _receipt = crate::workspace_dag_node_receipts::seal_in_transaction(
+        &transaction,
+        request.scope.workspace_id,
+        request.scope.activity_id,
+        request.scope.goal_id,
+        goal_created_at,
+        request.scope.expected_goal_revision,
+        request.scope.expected_dag_revision,
+        request.node_id,
+        request.expected_node_revision,
+        completed.revision(),
+        write,
+        handoff,
+    )?;
+    transaction.commit()?;
+    Ok(completed)
+}
+
+pub(crate) fn node_completion_receipt(
+    connection: &Connection,
+    request_id: Uuid,
+) -> Result<Option<crate::DagNodeCompletionReceipt>, DagStoreError> {
+    crate::workspace_dag_node_receipts::get(connection, request_id).map_err(Into::into)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn seal_node_candidate_authorized(
+    connection: &mut Connection,
+    request: DagNodeTransition,
+    session_id: AgentSessionId,
+    principal: AuthenticatedPrincipal,
+    admitted_at: TimestampMillis,
+    write: &crate::DagNodeCandidateWrite,
+) -> Result<crate::DagNodeCandidateRecord, DagStoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(existing) = crate::workspace_dag_node_candidates::get_by_request_id(
+        &transaction,
+        write.candidate_request_id(),
+    )? {
+        if existing.request_digest() == write.request_digest() {
+            transaction.commit()?;
+            return Ok(existing);
+        }
+        return Err(DagStoreError::NodeCandidate(
+            crate::DagNodeCandidateStoreError::IdentityConflict,
+        ));
+    }
+
+    workspace_coordinators::ensure_live_activity_in_transaction(
+        &transaction,
+        request.scope.activity_id,
+        request.scope.workspace_id,
+        admitted_at,
+    )?;
+    authorize_node_transition(&transaction, request.scope, session_id, principal)?;
+    validate_goal_revision(
+        &transaction,
+        request.scope.workspace_id,
+        request.scope.activity_id,
+        request.scope.goal_id,
+        request.scope.expected_goal_revision,
+    )?;
+    let head = get_head(&transaction, request.scope.goal_id)?.ok_or(DagStoreError::HeadMissing)?;
+    if head.dag_revision() != request.scope.expected_dag_revision {
+        return Err(DagStoreError::HeadConflict);
+    }
+    let current = get_revision_in_transaction(
+        &transaction,
+        request.scope.goal_id,
+        request.scope.expected_dag_revision,
+    )?
+    .and_then(|stored| {
+        stored
+            .nodes()
+            .iter()
+            .find(|node| node.id() == request.node_id)
+            .cloned()
+    })
+    .ok_or(DagStoreError::NodeMissing)?;
+    if *current.lifecycle() != DagNodeLifecycle::Active
+        || current.revision() != request.expected_node_revision
+        || current.definition().verification().is_none()
+    {
+        return Err(DagStoreError::NodeConflict);
+    }
+    let record =
+        crate::workspace_dag_node_candidates::record_candidate_in_transaction(&transaction, write)?;
+    transaction.commit()?;
+    Ok(record)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn complete_verified_node_authorized_with_receipt(
+    connection: &mut Connection,
+    request: DagNodeTransition,
+    session_id: AgentSessionId,
+    principal: AuthenticatedPrincipal,
+    admitted_at: TimestampMillis,
+    write: &crate::DagNodeCompletionReceiptWrite,
+    handoff: &crate::DagNodeCompletionHandoff,
+    candidate_request_id: Uuid,
+    gate_execution_id: forge_domain::ExecutionId,
+) -> Result<RegisteredDagNode, DagStoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    workspace_coordinators::ensure_live_activity_in_transaction(
+        &transaction,
+        request.scope.activity_id,
+        request.scope.workspace_id,
+        admitted_at,
+    )?;
+    authorize_node_transition(&transaction, request.scope, session_id, principal)?;
+    let completed = complete_node_in_transaction(&transaction, request)?;
+    let goal_created_at = goal_created_at_in_transaction(
+        &transaction,
+        request.scope.workspace_id,
+        request.scope.activity_id,
+        request.scope.goal_id,
+    )?;
+    let _receipt = crate::workspace_dag_node_receipts::seal_in_transaction(
+        &transaction,
+        request.scope.workspace_id,
+        request.scope.activity_id,
+        request.scope.goal_id,
+        goal_created_at,
+        request.scope.expected_goal_revision,
+        request.scope.expected_dag_revision,
+        request.node_id,
+        request.expected_node_revision,
+        completed.revision(),
+        write,
+        handoff,
+    )?;
+    let _candidate = crate::workspace_dag_node_candidates::mark_verified_in_transaction(
+        &transaction,
+        candidate_request_id,
+        gate_execution_id,
+        write.request_id(),
+        request.observed_at,
+    )?;
+    transaction.commit()?;
+    Ok(completed)
+}
+
+pub(crate) fn bind_node_candidate_verification(
+    connection: &mut Connection,
+    binding: &crate::DagNodeCandidateVerificationBinding,
+) -> Result<crate::DagNodeCandidateVerificationBinding, DagStoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let stored = crate::workspace_dag_node_candidates::bind_verification_in_transaction(
+        &transaction,
+        binding,
+    )?;
+    transaction.commit()?;
+    Ok(stored)
+}
+
+pub(crate) fn mark_node_candidate_rejected(
+    connection: &mut Connection,
+    candidate_request_id: Uuid,
+    reason: &str,
+    gate_execution_id: Option<forge_domain::ExecutionId>,
+) -> Result<crate::DagNodeCandidateRecord, DagStoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let stored = crate::workspace_dag_node_candidates::mark_rejected_in_transaction(
+        &transaction,
+        candidate_request_id,
+        reason,
+        gate_execution_id,
+    )?;
+    transaction.commit()?;
+    Ok(stored)
 }
 
 fn complete_node_in_transaction(
@@ -701,16 +1140,15 @@ fn update_node_in_transaction(
     if head.dag_revision() != requested.dag_revision() {
         return Err(DagStoreError::HistoricalRevisionImmutable);
     }
-    let current =
+    let stored =
         get_revision_in_transaction(transaction, requested.goal_id(), requested.dag_revision())?
-            .and_then(|stored| {
-                stored
-                    .nodes()
-                    .iter()
-                    .find(|node| node.id() == requested.id())
-                    .cloned()
-            })
-            .ok_or(DagStoreError::NodeMissing)?;
+            .ok_or(DagStoreError::HeadMissing)?;
+    let current = stored
+        .nodes()
+        .iter()
+        .find(|node| node.id() == requested.id())
+        .cloned()
+        .ok_or(DagStoreError::NodeMissing)?;
     if current == *requested {
         let expected_next = expected_revision
             .checked_next()
@@ -722,6 +1160,14 @@ fn update_node_in_transaction(
     }
     if current.definition() != requested.definition() || current.revision() != expected_revision {
         return Err(DagStoreError::NodeConflict);
+    }
+    if *requested.lifecycle() == DagNodeLifecycle::Completed
+        && current.definition().verification().is_some()
+    {
+        return Err(DagStoreError::NodeConflict);
+    }
+    if *requested.lifecycle() == DagNodeLifecycle::Active {
+        ensure_declared_upstreams_verified_in_transaction(transaction, &stored, requested.id())?;
     }
     let expected = expected_node_projection(&current, requested, expected_revision)?;
     if expected != *requested {
@@ -892,6 +1338,7 @@ fn persist_node_transition(
 
 type RawRevisionRow = (Vec<u8>, i64, Option<i64>, i64, i64, i64, i64);
 
+#[allow(clippy::too_many_lines)]
 pub(crate) fn get_revision_in_transaction(
     connection: &Connection,
     goal_id: GoalId,
@@ -910,6 +1357,10 @@ pub(crate) fn get_revision_in_transaction(
     else {
         return Ok(None);
     };
+    let goal_created_at = workspace_goals::get_goal(connection, goal_id)?
+        .ok_or(DagStoreError::GoalMissing)?
+        .timestamps()
+        .created_at();
     let mut acceptance = load_acceptance(connection, goal_id, number)?;
     let mut statement = connection.prepare(
         "SELECT node_id, ordinal, title, objective, lifecycle_state, reason_text,
@@ -932,15 +1383,42 @@ pub(crate) fn get_revision_in_transaction(
             ))
         },
     )?;
-    let mut definitions = Vec::new();
-    let mut nodes = Vec::new();
+    let mut raw_nodes = Vec::new();
+    let mut node_generations = HashMap::new();
     for row in rows {
         let (id, ordinal, title, objective, state, reason, node_created, updated, node_revision) =
             row?;
         let id = DagNodeId::from_uuid(decode_uuid("dag.node_id", &id)?);
+        let node_created_at = decode_timestamp("dag.node_created", node_created)?;
+        node_generations.insert(id, node_created_at);
+        raw_nodes.push((
+            id,
+            ordinal,
+            title,
+            objective,
+            state,
+            reason,
+            node_created_at,
+            updated,
+            node_revision,
+        ));
+    }
+    let mut verifications = node_verification::load_for_revision(
+        connection,
+        goal_id,
+        goal_created_at,
+        number,
+        &node_generations,
+    )?;
+    let mut definitions = Vec::with_capacity(raw_nodes.len());
+    let mut nodes = Vec::with_capacity(raw_nodes.len());
+    for (id, ordinal, title, objective, state, reason, node_created_at, updated, node_revision) in
+        raw_nodes
+    {
         let criteria = acceptance
             .remove(&id)
             .ok_or(DagStoreError::CorruptRecord("dag.acceptance"))?;
+        let verification = verifications.remove(&id);
         let definition = DagNodeDefinition::new(
             id,
             DagNodeOrdinal::new(decode_u16("dag.ordinal", ordinal)?)?,
@@ -948,12 +1426,16 @@ pub(crate) fn get_revision_in_transaction(
             DagNodeObjective::new(objective)?,
             criteria,
         )?;
+        let definition = match verification {
+            Some(declaration) => definition.with_verification(declaration),
+            None => definition,
+        };
         let node = RegisteredDagNode::from_parts(
             goal_id,
             number,
             definition.clone(),
             decode_lifecycle(state, reason)?,
-            decode_timestamp("dag.node_created", node_created)?,
+            node_created_at,
             decode_timestamp("dag.node_updated", updated)?,
             DagNodeRevision::new(node_revision)
                 .map_err(|_| DagStoreError::CorruptRecord("dag.node_revision"))?,
@@ -1507,6 +1989,10 @@ pub enum DagStoreError {
     NodeMissing,
     #[error("DAG node revision or lifecycle conflicts")]
     NodeConflict,
+    #[error(transparent)]
+    NodeCompletionReceipt(#[from] crate::DagNodeCompletionReceiptStoreError),
+    #[error(transparent)]
+    NodeCandidate(#[from] crate::DagNodeCandidateStoreError),
     #[error("historical DAG revisions are immutable")]
     HistoricalRevisionImmutable,
     #[error("DAG replan lineage conflicts with parent or successor nodes")]

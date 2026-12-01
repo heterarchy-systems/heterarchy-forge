@@ -1330,7 +1330,7 @@ fn started_activity_lease_resume_receipt_present(
     Ok(false)
 }
 
-const CENSUS_SCHEMA_VERSION: u16 = 74;
+const CENSUS_SCHEMA_VERSION: u16 = 77;
 const CENSUS_TABLES: &[&str] = &[
     "activities",
     "activity_coordinator_recoveries",
@@ -1370,6 +1370,9 @@ const CENSUS_TABLES: &[&str] = &[
     "change_sets",
     "checkpoint_restores",
     "checkpoints",
+    "dag_node_candidate_verifications",
+    "dag_node_candidates",
+    "dag_node_completion_receipts",
     "diff_entries",
     "diff_evidence",
     "effect_fact_outbox_assignment_offered",
@@ -1397,6 +1400,8 @@ const CENSUS_TABLES: &[&str] = &[
     "goal_dag_node_acceptance",
     "goal_dag_node_evidence_refs",
     "goal_dag_node_lineage",
+    "goal_dag_node_verification_declarations",
+    "goal_dag_node_verification_paths",
     "goal_dag_nodes",
     "goal_dag_revisions",
     "goal_deletion_cleanup_journal",
@@ -1473,6 +1478,8 @@ const CONDITIONAL_CENSUS_TABLES: &[&str] = &[
     "goal_dag_edges",
     "goal_dag_node_acceptance",
     "goal_dag_node_lineage",
+    "goal_dag_node_verification_declarations",
+    "goal_dag_node_verification_paths",
     "goal_creation_watermarks",
     "agent_dag_plan_ledger",
     "agent_dag_plan_sessions",
@@ -1540,12 +1547,12 @@ fn validate_census_manifest(
         .iter()
         .copied()
         .collect::<std::collections::BTreeSet<_>>();
-    if CENSUS_SCHEMA_VERSION != 74
-        || CENSUS_TABLES.len() != 127
+    if CENSUS_SCHEMA_VERSION != 77
+        || CENSUS_TABLES.len() != 132
         || unique_tables.len() != CENSUS_TABLES.len()
-        || CONDITIONAL_CENSUS_TABLES.len() != 65
+        || CONDITIONAL_CENSUS_TABLES.len() != 67
         || unique_conditional.len() != CONDITIONAL_CENSUS_TABLES.len()
-        || CENSUS_TABLES.len() - CONDITIONAL_CENSUS_TABLES.len() != 62
+        || CENSUS_TABLES.len() - CONDITIONAL_CENSUS_TABLES.len() != 65
         || CONDITIONAL_CENSUS_TABLES
             .iter()
             .any(|table| !CENSUS_TABLES.contains(table))
@@ -1555,7 +1562,7 @@ fn validate_census_manifest(
         })
     {
         return Err(UnstartedActivityContinuationStoreError::Corrupt(
-            "schema-v74 census manifest size",
+            "schema-v77 census manifest size",
         ));
     }
     let mut statement = connection.prepare(
@@ -1570,7 +1577,7 @@ fn validate_census_manifest(
             .any(|name| !CENSUS_TABLES.contains(&name.as_str()))
     {
         return Err(UnstartedActivityContinuationStoreError::Conflict(
-            "unclassified schema-v74 table",
+            "unclassified schema-v77 table",
         ));
     }
     Ok(())
@@ -1620,6 +1627,14 @@ const ALLOWED_DIGEST_QUERIES: &[(&str, &str)] = &[
     (
         "goal_dag_node_acceptance",
         "SELECT a.* FROM goal_dag_node_acceptance a JOIN goals g ON g.goal_id=a.goal_id WHERE g.workspace_id=?1 AND g.activity_id=?2 ORDER BY a.goal_id,a.dag_revision,a.node_id,a.ordinal",
+    ),
+    (
+        "goal_dag_node_verification_declarations",
+        "SELECT d.* FROM goal_dag_node_verification_declarations d JOIN goals g ON g.goal_id=d.goal_id WHERE g.workspace_id=?1 AND g.activity_id=?2 ORDER BY d.goal_id,d.goal_created_at_ms,d.dag_revision,d.node_id,d.node_created_at_ms",
+    ),
+    (
+        "goal_dag_node_verification_paths",
+        "SELECT p.* FROM goal_dag_node_verification_paths p JOIN goals g ON g.goal_id=p.goal_id WHERE g.workspace_id=?1 AND g.activity_id=?2 ORDER BY p.goal_id,p.goal_created_at_ms,p.dag_revision,p.node_id,p.node_created_at_ms,p.access_kind,p.ordinal",
     ),
     (
         "agent_instances",
@@ -2035,6 +2050,14 @@ const FORBIDDEN_ACTIVITY_TABLES: &[(&str, UnstartedActivityContinuationBlocker)]
     (
         "writer_leases",
         UnstartedActivityContinuationBlocker::WriterLeasePresent,
+    ),
+    (
+        "dag_node_candidates",
+        UnstartedActivityContinuationBlocker::PhysicalEffectPresent,
+    ),
+    (
+        "dag_node_completion_receipts",
+        UnstartedActivityContinuationBlocker::PhysicalEffectPresent,
     ),
 ];
 

@@ -22,7 +22,9 @@ mod workspace_approvals;
 mod workspace_changesets;
 mod workspace_checkpoints;
 mod workspace_coordinators;
+mod workspace_dag_node_candidates;
 mod workspace_dag_node_evidence;
+mod workspace_dag_node_receipts;
 mod workspace_dags;
 mod workspace_diffs;
 mod workspace_effect_fact_outbox;
@@ -149,9 +151,17 @@ pub use workspace_checkpoints::{
     CheckpointDoctorSnapshotReference, CheckpointStoreError,
 };
 pub use workspace_coordinators::CoordinatorStoreError;
+pub use workspace_dag_node_candidates::{
+    DagNodeCandidateAcceptanceState, DagNodeCandidateRecord, DagNodeCandidateStoreError,
+    DagNodeCandidateVerificationBinding, DagNodeCandidateWrite,
+};
 pub use workspace_dag_node_evidence::{
     DagNodeEvidenceCursor, DagNodeEvidenceEntry, DagNodeEvidenceError, DagNodeEvidencePage,
     DagNodeEvidenceScope, MAX_DAG_NODE_EVIDENCE_PAGE_SIZE,
+};
+pub use workspace_dag_node_receipts::{
+    DagNodeCompletionHandoff, DagNodeCompletionReceipt, DagNodeCompletionReceiptState,
+    DagNodeCompletionReceiptStoreError, DagNodeCompletionReceiptWrite,
 };
 pub use workspace_dags::{
     DAG_DOCTOR_MAX_CURRENT_DAGS, DagDoctorFinding, DagDoctorIssue, DagDoctorNodeSummary,
@@ -189,14 +199,15 @@ pub use workspace_semantic_events::{
     SemanticEventRecord, SemanticEventSubjects, WorkspaceSemanticSnapshot,
 };
 pub use workspace_store::{
-    BeginFileMutationDiffResult, EvaluationAssignmentReview, EvaluationAssignmentSubmission,
-    EvaluationEvidenceMutationIdentity, EvaluationT1ClosureOutcome, FileMutationDiffRecord,
-    RecoveryRunOperation, RootRecoveryAuthorityBlocker, RootRecoveryIdentityObservation,
-    RootRecoveryOperation, RootRecoveryProbe, RootRecoveryReceipt, RootRecoveryStoreError,
-    WORKSPACE_APPLICATION_ID, WorkspaceDoctorCount, WorkspaceDoctorIntegrity,
-    WorkspaceDoctorOutcome, WorkspaceDoctorReport, WorkspaceDoctorSourceObservation,
-    WorkspaceJournalBinding, WorkspaceStateRemovalBlocker, WorkspaceStore, WorkspaceStoreError,
-    WorkspaceStoreHealth, delegated_authority_digest,
+    BeginFileMutationDiffResult, CurrentDagNodeReceiptRefScope, CurrentDagNodeReceiptRefsSnapshot,
+    DagNodeCompletionReceiptRef, DagNodeCompletionReceiptRefIdentity, EvaluationAssignmentReview,
+    EvaluationAssignmentSubmission, EvaluationEvidenceMutationIdentity, EvaluationT1ClosureOutcome,
+    FileMutationDiffRecord, RecoveryRunOperation, RootRecoveryAuthorityBlocker,
+    RootRecoveryIdentityObservation, RootRecoveryOperation, RootRecoveryProbe, RootRecoveryReceipt,
+    RootRecoveryStoreError, WORKSPACE_APPLICATION_ID, WorkspaceDoctorCount,
+    WorkspaceDoctorIntegrity, WorkspaceDoctorOutcome, WorkspaceDoctorReport,
+    WorkspaceDoctorSourceObservation, WorkspaceJournalBinding, WorkspaceStateRemovalBlocker,
+    WorkspaceStore, WorkspaceStoreError, WorkspaceStoreHealth, delegated_authority_digest,
 };
 pub use workspace_store::{
     ExpiredActivityRecoveryOperation, ExpiredActivityRecoveryReadback,
@@ -249,3 +260,9 @@ pub use workspace_home_transfers::{
     HomeTransferSourceState, HomeTransferStoreError, decode_home_transfer_source_request,
     encode_home_transfer_source_request,
 };
+
+pub(crate) const SQLITE_IN_CLAUSE_CHUNK: usize = 128;
+
+pub(crate) fn sql_placeholders(count: usize) -> String {
+    vec!["?"; count].join(",")
+}

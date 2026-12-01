@@ -446,6 +446,22 @@ pub(super) const FORBIDDEN_INVENTORY: &[ForbiddenInventoryDescriptor] = &[
         Direct,
         "SELECT EXISTS(SELECT 1 FROM writer_leases WHERE workspace_id=?1 AND activity_id=?2)"
     ),
+    descriptor!(
+        "dag_node_candidates",
+        Direct,
+        "SELECT EXISTS(SELECT 1 FROM dag_node_candidates WHERE workspace_id=?1 AND activity_id=?2)"
+    ),
+    descriptor!(
+        "dag_node_candidate_verifications",
+        ParentJoin,
+        "SELECT EXISTS(SELECT 1 FROM dag_node_candidate_verifications v JOIN dag_node_candidates c ON c.candidate_request_id=v.candidate_request_id WHERE c.workspace_id=?1 AND c.activity_id=?2)",
+        "SELECT EXISTS(SELECT 1 FROM dag_node_candidate_verifications v LEFT JOIN dag_node_candidates c ON c.candidate_request_id=v.candidate_request_id WHERE c.candidate_request_id IS NULL)"
+    ),
+    descriptor!(
+        "dag_node_completion_receipts",
+        Direct,
+        "SELECT EXISTS(SELECT 1 FROM dag_node_completion_receipts WHERE workspace_id=?1 AND activity_id=?2)"
+    ),
 ];
 
 pub(super) const FORBIDDEN_INVENTORY_TABLES: &[&str] = &[
@@ -511,6 +527,9 @@ pub(super) const FORBIDDEN_INVENTORY_TABLES: &[&str] = &[
     "workspace_root_recovery_receipts",
     "writer_lease_scope_entries",
     "writer_leases",
+    "dag_node_candidates",
+    "dag_node_candidate_verifications",
+    "dag_node_completion_receipts",
 ];
 
 pub(super) fn validate_forbidden_inventory_empty(
@@ -592,8 +611,8 @@ fn query_bool(
 }
 
 fn validate_registry() -> Result<(), UnstartedActivityContinuationStoreError> {
-    if FORBIDDEN_INVENTORY.len() != 62
-        || FORBIDDEN_INVENTORY_TABLES.len() != 62
+    if FORBIDDEN_INVENTORY.len() != 65
+        || FORBIDDEN_INVENTORY_TABLES.len() != 65
         || CONDITIONAL_SEMANTIC_META_KEY.is_empty()
         || CONDITIONAL_RECOVERY_RUNS_KEY.is_empty()
     {
@@ -620,7 +639,7 @@ fn validate_registry() -> Result<(), UnstartedActivityContinuationStoreError> {
             ));
         }
     }
-    if attribution_counts != [15, 42, 5] {
+    if attribution_counts != [17, 43, 5] {
         return Err(UnstartedActivityContinuationStoreError::Corrupt(
             "forbidden inventory attribution registry",
         ));

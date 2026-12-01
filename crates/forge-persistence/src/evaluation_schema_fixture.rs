@@ -65,6 +65,38 @@ const ASSIGNMENT_INDEX_NAMES: &[&str] = &[
 const FIRST_ASSIGNMENT_SCHEMA_VERSION: i64 = 34;
 const HOME_ORIGIN_SCHEMA_VERSION: i64 = 74;
 const PREVIOUS_HOME_ORIGIN_SCHEMA_VERSION: i64 = 73;
+const POST_V74_DAG_VERIFICATION_TABLES: &[&str] = &[
+    "dag_node_candidate_verifications",
+    "dag_node_candidates",
+    "goal_dag_node_verification_paths",
+    "goal_dag_node_verification_declarations",
+    "dag_node_completion_receipts",
+];
+
+fn downgrade_post_v74_dag_verification_to_v74(
+    connection: &Connection,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let schema_version: i64 =
+        connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if schema_version <= HOME_ORIGIN_SCHEMA_VERSION {
+        return Ok(());
+    }
+    if !(75..=77).contains(&schema_version) {
+        return Err("unknown post-v74 DAG verification fixture schema version".into());
+    }
+    for table in POST_V74_DAG_VERIFICATION_TABLES {
+        if exists(connection, "table", table)? && table_has_rows(connection, table)? {
+            return Err(format!("refusing to downgrade populated {table}").into());
+        }
+    }
+    let transaction = connection.unchecked_transaction()?;
+    for table in POST_V74_DAG_VERIFICATION_TABLES {
+        transaction.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
+    }
+    transaction.pragma_update(None, "user_version", HOME_ORIGIN_SCHEMA_VERSION)?;
+    transaction.commit()?;
+    Ok(())
+}
 
 /// Remove only empty v74 Home-handoff state and restore the exact legacy v73
 /// Assignment shape. Ordinary Assignment rows and their child rows survive.
@@ -79,6 +111,7 @@ pub(crate) fn downgrade_home_assignment_origin_to_v73(
     if !connection.is_autocommit() {
         return Err("Home Assignment fixture downgrade requires autocommit".into());
     }
+    downgrade_post_v74_dag_verification_to_v74(connection)?;
 
     let home_objects = schema_objects_with_prefix(connection, "home_handoff_")?;
     let assignment_sql = schema_sql(connection, "table", "agent_assignments")?;

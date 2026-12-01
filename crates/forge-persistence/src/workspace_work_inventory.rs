@@ -10,7 +10,7 @@
 //! Entries retain each Agent/node relationship; shared focus is not exclusive
 //! ownership. Focus and assignment merge only for the same Agent and node.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use forge_domain::{
     ActivityId, AgentAssignmentId, AgentAssignmentRevision, AgentAssignmentState, AgentFocus,
@@ -19,9 +19,7 @@ use forge_domain::{
     RegisteredAgentInstance, TimestampMillis, WorkCutBinding, WorkCutNodeScope, WorkCutRequest,
     WorkCutRequestDigest, WorkCutScope,
 };
-use rusqlite::{
-    Connection, OptionalExtension, Transaction, params, params_from_iter, types::Value,
-};
+use rusqlite::{Connection, Row, Transaction, params_from_iter, types::Value};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -173,13 +171,31 @@ pub(crate) fn observe_in_transaction(
 ) -> Result<WorkCutInventory, WorkInventoryError> {
     validate_source(tx, request)?;
     let agents = load_agents(tx, request)?;
-    validate_team_nodes(tx, request)?;
+    let mut node_keys = Vec::new();
+    if let WorkCutScope::Team { nodes, .. } = request.scope() {
+        node_keys.extend(nodes.iter().map(|expected| {
+            (
+                expected.goal_id(),
+                expected.dag_revision(),
+                expected.node_id(),
+            )
+        }));
+    }
+    for agent in &agents {
+        if let (Some(goal), Some(dag), Some(node)) = (
+            agent.focus.goal(),
+            agent.focus.dag_revision(),
+            agent.focus.node(),
+        ) {
+            node_keys.push((goal.goal_id(), dag, node.node_id()));
+        }
+    }
+    let mut preloaded_nodes = load_nodes_batch(tx, request, &node_keys)?;
+    validate_team_nodes(request, &preloaded_nodes)?;
     ensure_active_targets(tx, request)?;
     let mut nodes = BTreeMap::new();
-    for agent in &agents {
-        collect_focus(tx, request, *agent, &mut nodes)?;
-        collect_assignments(tx, request, *agent, &mut nodes)?;
-    }
+    collect_focus_batch(request, &agents, &preloaded_nodes, &mut nodes)?;
+    collect_assignments_batch(tx, request, &agents, &mut preloaded_nodes, &mut nodes)?;
     Ok(WorkCutInventory {
         request_digest: request.request_digest(),
         agents,
@@ -245,13 +261,19 @@ fn load_agents(
             "source binding roster differs",
         ));
     }
-    ids.into_iter()
+    let agent_ids: Vec<AgentInstanceId> = ids
+        .into_iter()
+        .map(|raw| Ok(AgentInstanceId::from_uuid(id(&raw)?)))
+        .collect::<Result<Vec<_>, WorkInventoryError>>()?;
+    let mut agents_by_id = workspace_agents::get_by_ids_in_transaction(tx, &agent_ids)
+        .map_err(|error| WorkInventoryError::Agent(Box::new(error)))?;
+    agent_ids
+        .into_iter()
         .zip(request.bindings())
-        .map(|(raw, expected)| {
-            let agent =
-                workspace_agents::get_in_transaction(tx, AgentInstanceId::from_uuid(id(&raw)?))
-                    .map_err(|error| WorkInventoryError::Agent(Box::new(error)))?
-                    .ok_or(WorkInventoryError::Corrupt("source Agent disappeared"))?;
+        .map(|(agent_id, expected)| {
+            let agent = agents_by_id
+                .remove(&agent_id)
+                .ok_or(WorkInventoryError::Corrupt("source Agent disappeared"))?;
             checked_agent(&agent, *expected)
         })
         .collect()
@@ -276,14 +298,13 @@ fn checked_agent(
 }
 
 fn validate_team_nodes(
-    tx: &Transaction<'_>,
     request: &WorkCutRequest,
+    preloaded: &NodeCache,
 ) -> Result<(), WorkInventoryError> {
     if let WorkCutScope::Team { nodes, .. } = request.scope() {
         for expected in nodes {
-            let actual = load_node(
-                tx,
-                request,
+            let actual = resolve_loaded_node(
+                preloaded,
                 Some(expected.activity_id()),
                 expected.goal_id(),
                 expected.dag_revision(),
@@ -326,24 +347,37 @@ fn ensure_active_targets(
             |r| r.get::<_, bool>(0),
         )?,
         WorkCutScope::Team { nodes, .. } => {
-            let query = format!(
-                "SELECT EXISTS(SELECT 1 {source} WHERE {predicate} AND a.activity_id=? AND a.goal_id=? AND a.goal_created_at_ms=? AND a.dag_revision=? AND a.node_id=?)"
-            );
-            let mut statement = tx.prepare(&query)?;
             let mut unresolved = false;
-            for node in nodes {
-                let scope = [
-                    Value::Blob(node.activity_id().into_uuid().as_bytes().to_vec()),
-                    Value::Blob(node.goal_id().into_uuid().as_bytes().to_vec()),
-                    Value::Integer(node.goal_created_at().get()),
-                    Value::Integer(node.dag_revision().get()),
-                    Value::Blob(node.node_id().into_uuid().as_bytes().to_vec()),
-                ];
-                if statement
-                    .query_row(params_from_iter(values.iter().chain(scope.iter())), |r| {
-                        r.get::<_, bool>(0)
-                    })?
-                {
+            for chunk in nodes.chunks(64) {
+                let values_sql = vec!["(?,?,?,?,?)"; chunk.len()].join(",");
+                let query = format!(
+                    "WITH target_nodes(activity_id, goal_id, goal_created_at_ms, dag_revision, node_id) AS (VALUES {values_sql})
+                     SELECT EXISTS(
+                         SELECT 1 {source}
+                         JOIN target_nodes t
+                           ON a.activity_id = t.activity_id
+                          AND a.goal_id = t.goal_id
+                          AND a.goal_created_at_ms = t.goal_created_at_ms
+                          AND a.dag_revision = t.dag_revision
+                          AND a.node_id = t.node_id
+                         WHERE {predicate}
+                     )"
+                );
+                let mut chunk_values = Vec::with_capacity(chunk.len() * 5);
+                for node in chunk {
+                    chunk_values.push(Value::Blob(
+                        node.activity_id().into_uuid().as_bytes().to_vec(),
+                    ));
+                    chunk_values.push(Value::Blob(node.goal_id().into_uuid().as_bytes().to_vec()));
+                    chunk_values.push(Value::Integer(node.goal_created_at().get()));
+                    chunk_values.push(Value::Integer(node.dag_revision().get()));
+                    chunk_values.push(Value::Blob(node.node_id().into_uuid().as_bytes().to_vec()));
+                }
+                if tx.query_row(
+                    &query,
+                    params_from_iter(chunk_values.iter().chain(values.iter())),
+                    |r| r.get::<_, bool>(0),
+                )? {
                     unresolved = true;
                     break;
                 }
@@ -359,73 +393,127 @@ fn ensure_active_targets(
     Ok(())
 }
 
-fn collect_focus(
-    tx: &Transaction<'_>,
+fn collect_focus_batch(
     request: &WorkCutRequest,
-    agent: WorkInventoryAgent,
+    agents: &[WorkInventoryAgent],
+    preloaded: &NodeCache,
     output: &mut NodeEntries,
 ) -> Result<(), WorkInventoryError> {
-    let Some(goal) = agent.focus.goal() else {
-        return Ok(());
-    };
-    let (Some(dag), Some(node)) = (agent.focus.dag_revision(), agent.focus.node()) else {
-        let relevant = match request.scope() {
-            WorkCutScope::Workspace => true,
-            WorkCutScope::Team { nodes, .. } => nodes.iter().any(|n| n.goal_id() == goal.goal_id()),
+    for &agent in agents {
+        let Some(goal) = agent.focus.goal() else {
+            continue;
         };
-        return if relevant {
-            Err(WorkInventoryError::Conflict(
-                "Goal-only focus needs disposition",
-            ))
-        } else {
-            Ok(())
+        let (Some(dag), Some(node)) = (agent.focus.dag_revision(), agent.focus.node()) else {
+            let relevant = match request.scope() {
+                WorkCutScope::Workspace => true,
+                WorkCutScope::Team { nodes, .. } => {
+                    nodes.iter().any(|n| n.goal_id() == goal.goal_id())
+                }
+            };
+            if relevant {
+                return Err(WorkInventoryError::Conflict(
+                    "Goal-only focus needs disposition",
+                ));
+            }
+            continue;
         };
-    };
-    let observed = load_node(tx, request, None, goal.goal_id(), dag, node.node_id())?;
-    if selected(request, observed.scope) {
-        insert_node(
-            output,
-            observed.for_actor(agent.binding.agent_id(), true, None),
-        )?;
+        let observed = resolve_loaded_node(preloaded, None, goal.goal_id(), dag, node.node_id())?;
+        if selected(request, observed.scope) {
+            insert_node(
+                output,
+                observed.for_actor(agent.binding.agent_id(), true, None),
+            )?;
+        }
     }
     Ok(())
 }
 
-fn collect_assignments(
+fn collect_assignments_batch(
     tx: &Transaction<'_>,
     request: &WorkCutRequest,
-    agent: WorkInventoryAgent,
+    agents: &[WorkInventoryAgent],
+    preloaded: &mut NodeCache,
     output: &mut NodeEntries,
 ) -> Result<(), WorkInventoryError> {
-    let mut q=tx.prepare("SELECT substr(assignment_id,1,17) FROM agent_assignments WHERE workspace_id=?1 AND target_agent_id=?2 AND state IN(0,1,2) ORDER BY assignment_id LIMIT 257")?;
-    let ids = q
-        .query_map(
-            params![
-                request.workspace_id().into_uuid().as_bytes(),
-                agent.binding.agent_id().into_uuid().as_bytes()
-            ],
-            |row| row.get::<_, Vec<u8>>(0),
-        )?
-        .collect::<Result<Vec<_>, _>>()?;
-    if ids.len() > MAX_WORK_INVENTORY_ENTRIES {
-        return Err(WorkInventoryError::Bounds);
+    if agents.is_empty() {
+        return Ok(());
     }
-    for raw in ids {
-        let a = workspace_agent_assignments::get_in_transaction(
-            tx,
-            AgentAssignmentId::from_uuid(id(&raw)?),
-        )
-        .map_err(|error| WorkInventoryError::Assignment(Box::new(error)))?
-        .ok_or(WorkInventoryError::Corrupt("source assignment disappeared"))?;
-        if a.activity_id() != agent.binding.activity_id()
-            || a.target().session_id() != agent.binding.session_id()
-            || a.target().principal() != agent.binding.principal()
-        {
-            return Err(WorkInventoryError::Conflict("assignment target"));
+    let agent_ids: Vec<AgentInstanceId> = agents
+        .iter()
+        .map(|agent| agent.binding.agent_id())
+        .collect();
+    let mut ids_by_agent: HashMap<AgentInstanceId, Vec<AgentAssignmentId>> =
+        HashMap::with_capacity(agents.len());
+    let mut all_assignment_ids = Vec::new();
+    for chunk in agent_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
+        let slots = crate::sql_placeholders(chunk.len());
+        let sql = format!(
+            "SELECT substr(target_agent_id,1,17), substr(assignment_id,1,17)
+             FROM agent_assignments
+             WHERE workspace_id=?1 AND state IN(0,1,2) AND target_agent_id IN ({slots})
+             ORDER BY target_agent_id, assignment_id"
+        );
+        let mut values = Vec::with_capacity(1 + chunk.len());
+        values.push(Value::Blob(
+            request.workspace_id().into_uuid().as_bytes().to_vec(),
+        ));
+        values.extend(
+            chunk
+                .iter()
+                .map(|agent_id| Value::Blob(agent_id.into_uuid().as_bytes().to_vec())),
+        );
+        let mut statement = tx.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(values), |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        for row in rows {
+            let (raw_agent, raw_assignment) = row?;
+            let target_agent_id = AgentInstanceId::from_uuid(id(&raw_agent)?);
+            let assignment_id = AgentAssignmentId::from_uuid(id(&raw_assignment)?);
+            let entries = ids_by_agent.entry(target_agent_id).or_default();
+            if entries.len() >= MAX_WORK_INVENTORY_ENTRIES {
+                return Err(WorkInventoryError::Bounds);
+            }
+            entries.push(assignment_id);
+            all_assignment_ids.push(assignment_id);
         }
-        let observed = load_node(
-            tx,
-            request,
+    }
+    if all_assignment_ids.is_empty() {
+        return Ok(());
+    }
+    let assignments_by_id =
+        workspace_agent_assignments::get_by_ids_in_transaction(tx, &all_assignment_ids)
+            .map_err(|error| WorkInventoryError::Assignment(Box::new(error)))?;
+
+    let mut missing_node_keys = Vec::new();
+    let mut validated_assignments = Vec::with_capacity(all_assignment_ids.len());
+    for &agent in agents {
+        let Some(ids) = ids_by_agent.get(&agent.binding.agent_id()) else {
+            continue;
+        };
+        for &assignment_id in ids {
+            let a = assignments_by_id
+                .get(&assignment_id)
+                .ok_or(WorkInventoryError::Corrupt("source assignment disappeared"))?;
+            if a.activity_id() != agent.binding.activity_id()
+                || a.target().session_id() != agent.binding.session_id()
+                || a.target().principal() != agent.binding.principal()
+            {
+                return Err(WorkInventoryError::Conflict("assignment target"));
+            }
+            let key = (a.goal_id(), a.dag_revision(), a.node_id());
+            if !preloaded.contains_key(&key) {
+                missing_node_keys.push(key);
+            }
+            validated_assignments.push((agent.binding.agent_id(), a));
+        }
+    }
+    if !missing_node_keys.is_empty() {
+        preloaded.extend(load_nodes_batch(tx, request, &missing_node_keys)?);
+    }
+    for (agent_id, a) in validated_assignments {
+        let observed = resolve_loaded_node(
+            preloaded,
             Some(a.activity_id()),
             a.goal_id(),
             a.dag_revision(),
@@ -443,7 +531,7 @@ fn collect_assignments(
             };
             insert_node(
                 output,
-                observed.for_actor(agent.binding.agent_id(), false, Some(assignment)),
+                observed.for_actor(agent_id, false, Some(assignment)),
             )?;
         }
     }
@@ -524,23 +612,105 @@ struct RawNode {
     lifecycle: i64,
 }
 
-fn load_node(
-    tx: &Transaction<'_>,
-    request: &WorkCutRequest,
+type NodeCache = HashMap<(GoalId, DagRevisionNumber, DagNodeId), NodeDetails>;
+
+fn resolve_loaded_node(
+    cache: &NodeCache,
     expected_activity: Option<ActivityId>,
     goal: GoalId,
     dag: DagRevisionNumber,
     node: DagNodeId,
 ) -> Result<NodeDetails, WorkInventoryError> {
-    let raw=tx.query_row(
-        "SELECT substr(g.workspace_id,1,17),substr(g.activity_id,1,17),g.created_at_ms,g.revision,r.base_goal_revision,h.dag_revision,h.head_revision,n.node_revision,n.lifecycle_state FROM goals g JOIN goal_dag_revisions r ON r.goal_id=g.goal_id JOIN goal_dag_nodes n ON n.goal_id=r.goal_id AND n.dag_revision=r.dag_revision JOIN goal_dag_heads h ON h.goal_id=g.goal_id WHERE g.goal_id=?1 AND r.dag_revision=?2 AND n.node_id=?3",
-        params![goal.into_uuid().as_bytes(),dag.get(),node.into_uuid().as_bytes()],
-        |r|Ok(RawNode{workspace:r.get(0)?,activity:r.get(1)?,created:r.get(2)?,goal_revision:r.get(3)?,base:r.get(4)?,head_dag:r.get(5)?,head_revision:r.get(6)?,node_revision:r.get(7)?,lifecycle:r.get(8)?}),
-    ).optional()?.ok_or(WorkInventoryError::Conflict("work node missing"))?;
+    let observed = cache
+        .get(&(goal, dag, node))
+        .copied()
+        .ok_or(WorkInventoryError::Conflict("work node missing"))?;
+    if expected_activity.is_some_and(|expected| expected != observed.scope.activity_id()) {
+        return Err(WorkInventoryError::Conflict("work node Activity"));
+    }
+    Ok(observed)
+}
+
+fn load_nodes_batch(
+    tx: &Transaction<'_>,
+    request: &WorkCutRequest,
+    keys: &[(GoalId, DagRevisionNumber, DagNodeId)],
+) -> Result<NodeCache, WorkInventoryError> {
+    if keys.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut seen = HashSet::with_capacity(keys.len());
+    let unique_keys: Vec<(GoalId, DagRevisionNumber, DagNodeId)> = keys
+        .iter()
+        .copied()
+        .filter(|key| seen.insert(*key))
+        .collect();
+    let mut loaded = HashMap::with_capacity(unique_keys.len());
+    for chunk in unique_keys.chunks(64) {
+        let values_sql = vec!["(?,?,?)"; chunk.len()].join(",");
+        let sql = format!(
+            "WITH requested(goal_id, dag_revision, node_id) AS (VALUES {values_sql})
+             SELECT r.goal_id, r.dag_revision, n.node_id,
+                    substr(g.workspace_id,1,17), substr(g.activity_id,1,17),
+                    g.created_at_ms, g.revision, r.base_goal_revision,
+                    h.dag_revision, h.head_revision, n.node_revision, n.lifecycle_state
+             FROM requested req
+             JOIN goals g ON g.goal_id = req.goal_id
+             JOIN goal_dag_revisions r ON r.goal_id = g.goal_id AND r.dag_revision = req.dag_revision
+             JOIN goal_dag_nodes n ON n.goal_id = r.goal_id AND n.dag_revision = r.dag_revision AND n.node_id = req.node_id
+             JOIN goal_dag_heads h ON h.goal_id = g.goal_id"
+        );
+        let mut values = Vec::with_capacity(chunk.len() * 3);
+        for &(goal, dag, node) in chunk {
+            values.push(Value::Blob(goal.into_uuid().as_bytes().to_vec()));
+            values.push(Value::Integer(dag.get()));
+            values.push(Value::Blob(node.into_uuid().as_bytes().to_vec()));
+        }
+        let mut statement = tx.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(values), |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                decode_raw_node(row, 3)?,
+            ))
+        })?;
+        for row in rows {
+            let (raw_goal, raw_dag, raw_node_id, raw) = row?;
+            let goal = GoalId::from_uuid(id(&raw_goal)?);
+            let dag = DagRevisionNumber::new(raw_dag)
+                .map_err(|_| WorkInventoryError::Corrupt("DAG revision"))?;
+            let node = DagNodeId::from_uuid(id(&raw_node_id)?);
+            let details = decode_node_details(request, goal, dag, node, &raw)?;
+            loaded.insert((goal, dag, node), details);
+        }
+    }
+    Ok(loaded)
+}
+
+fn decode_raw_node(row: &Row<'_>, offset: usize) -> rusqlite::Result<RawNode> {
+    Ok(RawNode {
+        workspace: row.get(offset)?,
+        activity: row.get(offset + 1)?,
+        created: row.get(offset + 2)?,
+        goal_revision: row.get(offset + 3)?,
+        base: row.get(offset + 4)?,
+        head_dag: row.get(offset + 5)?,
+        head_revision: row.get(offset + 6)?,
+        node_revision: row.get(offset + 7)?,
+        lifecycle: row.get(offset + 8)?,
+    })
+}
+
+fn decode_node_details(
+    request: &WorkCutRequest,
+    goal: GoalId,
+    dag: DagRevisionNumber,
+    node: DagNodeId,
+    raw: &RawNode,
+) -> Result<NodeDetails, WorkInventoryError> {
     let activity = ActivityId::from_uuid(id(&raw.activity)?);
-    if id(&raw.workspace)? != request.workspace_id().into_uuid()
-        || expected_activity.is_some_and(|expected| expected != activity)
-    {
+    if id(&raw.workspace)? != request.workspace_id().into_uuid() {
         return Err(WorkInventoryError::Conflict("work node Activity"));
     }
     let scope = WorkCutNodeScope::new(
