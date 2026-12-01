@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::{self, Permissions, hard_link};
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -49,6 +50,50 @@ fn publication_uncertainty_requires_readback_and_survives_repeated_publish()
         )?,
         b"ci:\n\ttrue\n"
     );
+    Ok(())
+}
+
+#[test]
+fn published_input_checks_the_canonical_node_workspace_tree_manifest() -> Result<(), Box<dyn Error>>
+{
+    let (root, workspace) = temp_workspace("candidate-tree-manifest")?;
+    let _cleanup = PublicationTestRoot(root.clone());
+    write_relative(&root, "Makefile", b"ci:\n\ttrue\n")?;
+    write_relative(&root, "tools/check.sh", b"#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(root.join("tools/check.sh"), Permissions::from_mode(0o755))?;
+
+    let id = VerificationInputId::from_uuid(Uuid::now_v7());
+    let staged = workspace.stage_verification_input(id, &AtomicBool::new(false))?;
+    let published = staged.publish()?;
+    let mut files = BTreeMap::new();
+    for entry in published.manifest().entries() {
+        if let VerificationInputEntryKind::File { content_hash, .. } = entry.kind() {
+            let path = entry
+                .path()
+                .as_path()
+                .to_str()
+                .ok_or("published candidate path was not UTF-8")?
+                .to_owned();
+            files.insert(
+                path,
+                crate::dag_git_store::FileEntryMeta {
+                    blake3_hex: crate::dag_git_store::encode_hex(content_hash.as_bytes()),
+                    mode: u32::from(entry.mode()),
+                },
+            );
+        }
+    }
+    let tree_blake3 = crate::dag_git_store::compute_tree_blake3(&files);
+    let file_count = u64::try_from(files.len())?;
+    published.validate_node_workspace_manifest(&tree_blake3, file_count)?;
+    assert!(matches!(
+        published.validate_node_workspace_manifest(&"0".repeat(64), file_count),
+        Err(VerificationInputError::FingerprintMismatch)
+    ));
+    assert!(matches!(
+        published.validate_node_workspace_manifest(&tree_blake3, file_count + 1),
+        Err(VerificationInputError::FingerprintMismatch)
+    ));
     Ok(())
 }
 

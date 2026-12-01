@@ -4,20 +4,24 @@
 //! continuation, agent, or I/O capability. `READY` is always derived from the
 //! current immutable graph plus explicit durable node snapshots.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::str::FromStr;
 
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{GoalAttribution, GoalId, GoalPublicReason, GoalRevision, TimestampMillis};
+use crate::{
+    ExecutionCommandId, GoalAttribution, GoalId, GoalPublicReason, GoalRevision,
+    ProjectCommandCatalogFingerprint, TimestampMillis, WorkspaceRelativePath,
+};
 
 pub const MAX_DAG_NODES: usize = 128;
 pub const MAX_DAG_EDGES: usize = 512;
 pub const MAX_DAG_NODE_TITLE_BYTES: usize = 256;
 pub const MAX_DAG_NODE_OBJECTIVE_BYTES: usize = 2 * 1024;
 pub const MAX_DAG_ACCEPTANCE_BYTES: usize = 1024;
+pub const MAX_DAG_NODE_VERIFICATION_PATHS: usize = 256;
 
 macro_rules! uuid_identity {
     ($name:ident, $error:ident, $message:literal) => {
@@ -235,6 +239,84 @@ bounded_text!(DagNodeTitle, MAX_DAG_NODE_TITLE_BYTES);
 bounded_text!(DagNodeObjective, MAX_DAG_NODE_OBJECTIVE_BYTES);
 bounded_text!(DagAcceptanceCriterion, MAX_DAG_ACCEPTANCE_BYTES);
 
+/// Versioned, opt-in declaration for one isolated verification DAG node.
+///
+/// The command ID names a server-approved `ProjectCommand` selected by the
+/// planner; it never contains executable arguments or an executable path.
+/// Declared paths are workspace-relative and canonicalized into stable order.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DagNodeVerificationDeclaration {
+    read_paths: Vec<WorkspaceRelativePath>,
+    write_paths: Vec<WorkspaceRelativePath>,
+    command_id: ExecutionCommandId,
+    catalog_fingerprint: ProjectCommandCatalogFingerprint,
+}
+
+impl DagNodeVerificationDeclaration {
+    pub const VERSION: u8 = 1;
+
+    pub fn new(
+        mut read_paths: Vec<WorkspaceRelativePath>,
+        mut write_paths: Vec<WorkspaceRelativePath>,
+        command_id: ExecutionCommandId,
+        catalog_fingerprint: ProjectCommandCatalogFingerprint,
+    ) -> Result<Self, DagNodeVerificationDeclarationError> {
+        if read_paths.is_empty() && write_paths.is_empty() {
+            return Err(DagNodeVerificationDeclarationError::NoDeclaredPaths);
+        }
+        for (kind, paths) in [("read", &mut read_paths), ("write", &mut write_paths)] {
+            if paths.len() > MAX_DAG_NODE_VERIFICATION_PATHS {
+                return Err(DagNodeVerificationDeclarationError::TooManyPaths {
+                    kind,
+                    actual: paths.len(),
+                    maximum: MAX_DAG_NODE_VERIFICATION_PATHS,
+                });
+            }
+            paths.sort();
+            paths.dedup();
+        }
+        Ok(Self {
+            read_paths,
+            write_paths,
+            command_id,
+            catalog_fingerprint,
+        })
+    }
+
+    pub const fn version(&self) -> u8 {
+        Self::VERSION
+    }
+
+    pub fn read_paths(&self) -> &[WorkspaceRelativePath] {
+        &self.read_paths
+    }
+
+    pub fn write_paths(&self) -> &[WorkspaceRelativePath] {
+        &self.write_paths
+    }
+
+    pub const fn command_id(&self) -> &ExecutionCommandId {
+        &self.command_id
+    }
+
+    pub const fn catalog_fingerprint(&self) -> ProjectCommandCatalogFingerprint {
+        self.catalog_fingerprint
+    }
+}
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum DagNodeVerificationDeclarationError {
+    #[error("verification declaration must name at least one read or write path")]
+    NoDeclaredPaths,
+    #[error("verification declaration has {actual} {kind} paths; maximum is {maximum}")]
+    TooManyPaths {
+        kind: &'static str,
+        actual: usize,
+        maximum: usize,
+    },
+}
+
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum DagTextError {
     #[error("DAG text is empty")]
@@ -252,6 +334,7 @@ pub struct DagNodeDefinition {
     title: DagNodeTitle,
     objective: DagNodeObjective,
     acceptance: Vec<DagAcceptanceCriterion>,
+    verification: Option<DagNodeVerificationDeclaration>,
 }
 
 impl DagNodeDefinition {
@@ -271,7 +354,14 @@ impl DagNodeDefinition {
             title,
             objective,
             acceptance,
+            verification: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_verification(mut self, declaration: DagNodeVerificationDeclaration) -> Self {
+        self.verification = Some(declaration);
+        self
     }
     pub const fn id(&self) -> DagNodeId {
         self.id
@@ -287,6 +377,10 @@ impl DagNodeDefinition {
     }
     pub fn acceptance(&self) -> &[DagAcceptanceCriterion] {
         &self.acceptance
+    }
+
+    pub const fn verification(&self) -> Option<&DagNodeVerificationDeclaration> {
+        self.verification.as_ref()
     }
 }
 
@@ -418,6 +512,7 @@ impl DagRevision {
                 return Err(DagStructureError::DuplicateEdge(*edge));
             }
         }
+        validate_verification_hazards(&nodes, &edges)?;
         let topological_order = topological_order(&nodes, &edges)?;
         Ok(Self {
             id,
@@ -520,6 +615,122 @@ impl DagRevision {
     }
 }
 
+fn validate_verification_hazards(
+    nodes: &[DagNodeDefinition],
+    edges: &[DagEdge],
+) -> Result<(), DagStructureError> {
+    let mut adjacency = BTreeMap::<DagNodeId, Vec<DagNodeId>>::new();
+    for edge in edges {
+        adjacency
+            .entry(edge.upstream())
+            .or_default()
+            .push(edge.downstream());
+    }
+
+    let declarations = nodes
+        .iter()
+        .filter_map(|node| {
+            node.verification()
+                .map(|declaration| (node.id(), declared_accesses(declaration)))
+        })
+        .collect::<Vec<_>>();
+
+    for (index, (left_id, left)) in declarations.iter().enumerate() {
+        for (right_id, right) in declarations.iter().skip(index + 1) {
+            if !accesses_conflict(left, right) {
+                continue;
+            }
+            if !has_dependency_path(&adjacency, *left_id, *right_id)
+                && !has_dependency_path(&adjacency, *right_id, *left_id)
+            {
+                return Err(DagStructureError::UnorderedVerificationHazard(
+                    *left_id, *right_id,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn declared_accesses(
+    declaration: &DagNodeVerificationDeclaration,
+) -> Vec<(&WorkspaceRelativePath, bool)> {
+    let mut accesses = declaration
+        .read_paths()
+        .iter()
+        .map(|path| (path, false))
+        .chain(declaration.write_paths().iter().map(|path| (path, true)))
+        .collect::<Vec<_>>();
+    accesses.sort_by_key(|(left, _)| *left);
+
+    let mut normalized: Vec<(&WorkspaceRelativePath, bool)> = Vec::with_capacity(accesses.len());
+    for (path, write) in accesses {
+        if let Some((last_path, last_write)) = normalized.last_mut()
+            && *last_path == path
+        {
+            *last_write |= write;
+        } else {
+            normalized.push((path, write));
+        }
+    }
+    normalized
+}
+
+fn accesses_conflict(
+    left: &[(&WorkspaceRelativePath, bool)],
+    right: &[(&WorkspaceRelativePath, bool)],
+) -> bool {
+    let (mut left_index, mut right_index) = (0, 0);
+    while left_index < left.len() && right_index < right.len() {
+        let (left_path, left_write) = left[left_index];
+        let (right_path, right_write) = right[right_index];
+        if paths_overlap(left_path, right_path) {
+            if left_write || right_write {
+                return true;
+            }
+            match left_path.cmp(right_path) {
+                std::cmp::Ordering::Less => left_index += 1,
+                std::cmp::Ordering::Greater => right_index += 1,
+                std::cmp::Ordering::Equal => {
+                    left_index += 1;
+                    right_index += 1;
+                }
+            }
+        } else if left_path < right_path {
+            left_index += 1;
+        } else {
+            right_index += 1;
+        }
+    }
+    false
+}
+
+fn paths_overlap(left: &WorkspaceRelativePath, right: &WorkspaceRelativePath) -> bool {
+    left.as_path().starts_with(right.as_path()) || right.as_path().starts_with(left.as_path())
+}
+
+fn has_dependency_path(
+    adjacency: &BTreeMap<DagNodeId, Vec<DagNodeId>>,
+    start: DagNodeId,
+    target: DagNodeId,
+) -> bool {
+    let mut seen = BTreeSet::from([start]);
+    let mut pending = VecDeque::from([start]);
+    while let Some(current) = pending.pop_front() {
+        if current == target {
+            return true;
+        }
+        if let Some(children) = adjacency.get(&current) {
+            for child in children {
+                if seen.insert(*child) {
+                    pending.push_back(*child);
+                }
+            }
+        }
+    }
+    false
+}
+
 fn topological_order(
     nodes: &[DagNodeDefinition],
     edges: &[DagEdge],
@@ -593,6 +804,8 @@ pub enum DagStructureError {
     DuplicateEdge(DagEdge),
     #[error("DAG contains a cycle")]
     Cycle,
+    #[error("DAG verification declarations have unordered path hazards between nodes {0} and {1}")]
+    UnorderedVerificationHazard(DagNodeId, DagNodeId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -946,6 +1159,93 @@ mod tests {
                 RegisteredDagNode::create(revision.goal_id(), revision.number(), node, ts(1))
             })
             .collect()
+    }
+
+    fn verification(reads: &[&str], writes: &[&str]) -> DagNodeVerificationDeclaration {
+        let paths = |values: &[&str]| {
+            values
+                .iter()
+                .map(|value| {
+                    WorkspaceRelativePath::new((*value).into()).unwrap_or_else(|_| unreachable!())
+                })
+                .collect()
+        };
+        DagNodeVerificationDeclaration::new(
+            paths(reads),
+            paths(writes),
+            ExecutionCommandId::new("make:ci".to_owned()).unwrap_or_else(|_| unreachable!()),
+            ProjectCommandCatalogFingerprint::from_hash(crate::FileContentHash::from_bytes(
+                [0xA5; 32],
+            )),
+        )
+        .unwrap_or_else(|_| unreachable!())
+    }
+
+    #[test]
+    fn verification_declaration_normalizes_paths_and_rejects_unsafe_paths() {
+        let declaration = DagNodeVerificationDeclaration::new(
+            ["src/z.rs", "src/a.rs", "src/a.rs"]
+                .into_iter()
+                .map(|path| {
+                    WorkspaceRelativePath::new(path.into()).unwrap_or_else(|_| unreachable!())
+                })
+                .collect(),
+            Vec::new(),
+            ExecutionCommandId::new("make:ci".to_owned()).unwrap_or_else(|_| unreachable!()),
+            ProjectCommandCatalogFingerprint::from_hash(crate::FileContentHash::from_bytes(
+                [0xA5; 32],
+            )),
+        )
+        .unwrap_or_else(|_| unreachable!());
+        assert_eq!(
+            declaration.version(),
+            DagNodeVerificationDeclaration::VERSION
+        );
+        assert_eq!(
+            declaration
+                .read_paths()
+                .iter()
+                .map(|path| path.as_path().to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            ["src/a.rs", "src/z.rs"]
+        );
+        assert!(matches!(
+            WorkspaceRelativePath::new("../outside.rs".into()),
+            Err(crate::WorkspaceRelativePathError::NotConfined)
+        ));
+    }
+
+    #[test]
+    fn unordered_verification_path_hazards_require_dag_order() {
+        let writer = node(1, 0, "Writer").with_verification(verification(&[], &["src"]));
+        let reader = node(2, 1, "Reader").with_verification(verification(&["src/main.rs"], &[]));
+        assert!(matches!(
+            revision(vec![writer.clone(), reader.clone()], Vec::new()),
+            Err(DagStructureError::UnorderedVerificationHazard(left, right))
+                if left == writer.id() && right == reader.id()
+        ));
+        assert!(
+            revision(
+                vec![writer.clone(), reader.clone()],
+                vec![DagEdge::new(writer.id(), reader.id())],
+            )
+            .is_ok()
+        );
+        assert!(
+            revision(
+                vec![
+                    node(3, 0, "Read one").with_verification(verification(&["src/a.rs"], &[])),
+                    node(4, 1, "Read two").with_verification(verification(&["src/a.rs"], &[])),
+                ],
+                Vec::new(),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn legacy_node_constructor_has_no_verification_declaration() {
+        assert!(node(9, 0, "Legacy").verification().is_none());
     }
 
     #[test]

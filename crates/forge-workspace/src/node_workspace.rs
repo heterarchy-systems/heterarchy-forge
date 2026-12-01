@@ -28,7 +28,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use forge_domain::{DagNodeId, DagRevisionNumber, GoalId, TimestampMillis, WorkspaceId};
+use forge_domain::{
+    DagNodeId, DagRevisionNumber, GoalId, TimestampMillis, WorkspaceId, WorkspaceRelativePath,
+};
 use thiserror::Error;
 
 use crate::dag_git_store::{
@@ -39,7 +41,7 @@ use crate::dag_git_store::{
     encode_manifest_entries, encode_tree_manifest_file, ensure_dag_git_store, find_drifted_paths,
     next_staging_nonce, parse_i64_header, parse_manifest_entries, parse_tree_manifest_file,
     parse_u64_header, required_header, run_git_merge_base_all, run_git_merge_tree,
-    scan_tree_entries, split_headers_and_entries, three_way_merge_manifests,
+    scan_tree_entries, split_headers_and_entries, three_way_merge_manifests, update_git_ref,
     validate_relative_path, write_atomic_file,
 };
 use crate::{ExistingWorkspaceStateLayout, StateLayoutError};
@@ -47,8 +49,90 @@ use crate::{ExistingWorkspaceStateLayout, StateLayoutError};
 const BASELINES_SUBDIR: &str = "baselines";
 const DAG_SETTLEMENTS_SUBDIR: &str = "dag-settlements";
 const HANDOFF_MANIFEST_NAME: &str = "handoff.manifest";
+const CANDIDATE_MANIFEST_NAME: &str = "candidate.manifest";
 const COMPLETED_MANIFEST_NAME: &str = "completed.manifest";
 const BASELINE_MANIFEST_NAME: &str = "baseline.manifest";
+pub const MAX_NODE_WORKSPACE_MANIFEST_DELTA_PATHS: usize = 256;
+
+/// Outcome of validating a sealed candidate's complete untruncated changed path
+/// set against declared write paths.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeWorkspaceWriteScopeCheck {
+    Confined,
+    OutOfScope { violation_path: String },
+}
+
+/// Sealed unverified candidate snapshot for one active DAG node.
+///
+/// Sealing a candidate never writes `completed.manifest` and never provisions
+/// downstream node worktrees.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeWorkspaceCandidateReceipt {
+    goal_id: GoalId,
+    dag_revision: DagRevisionNumber,
+    node_id: DagNodeId,
+    worktree_path: PathBuf,
+    upstream_node_ids: Vec<DagNodeId>,
+    input_commit_oid: String,
+    input_tree_blake3: String,
+    input_file_count: u64,
+    candidate_commit_oid: String,
+    candidate_tree_blake3: String,
+    candidate_file_count: u64,
+    sealed_at: TimestampMillis,
+}
+
+impl NodeWorkspaceCandidateReceipt {
+    pub const fn goal_id(&self) -> GoalId {
+        self.goal_id
+    }
+
+    pub const fn dag_revision(&self) -> DagRevisionNumber {
+        self.dag_revision
+    }
+
+    pub const fn node_id(&self) -> DagNodeId {
+        self.node_id
+    }
+
+    pub fn worktree_path(&self) -> &Path {
+        &self.worktree_path
+    }
+
+    pub fn upstream_node_ids(&self) -> &[DagNodeId] {
+        &self.upstream_node_ids
+    }
+
+    pub fn input_commit_oid(&self) -> &str {
+        &self.input_commit_oid
+    }
+
+    pub fn input_tree_blake3(&self) -> &str {
+        &self.input_tree_blake3
+    }
+
+    pub const fn input_file_count(&self) -> u64 {
+        self.input_file_count
+    }
+
+    pub fn candidate_commit_oid(&self) -> &str {
+        &self.candidate_commit_oid
+    }
+
+    pub fn candidate_tree_blake3(&self) -> &str {
+        &self.candidate_tree_blake3
+    }
+
+    pub const fn candidate_file_count(&self) -> u64 {
+        self.candidate_file_count
+    }
+
+    pub const fn sealed_at(&self) -> TimestampMillis {
+        self.sealed_at
+    }
+}
 
 /// Durable receipt describing a provisioned isolated working tree for one DAG node.
 #[must_use]
@@ -152,6 +236,120 @@ impl NodeWorkspaceCompletionReceipt {
 
     pub fn provisioned_downstreams(&self) -> &[NodeWorkspaceReceipt] {
         &self.provisioned_downstreams
+    }
+}
+
+/// Bounded exact path delta between a node's persisted input and completed manifests.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeWorkspaceManifestDelta {
+    input_commit_oid: String,
+    input_tree_blake3: String,
+    input_file_count: u64,
+    output_commit_oid: String,
+    output_tree_blake3: String,
+    output_file_count: u64,
+    completed_at: TimestampMillis,
+    upserted_paths: Vec<NodeWorkspaceManifestFileChange>,
+    upserted_path_count: u64,
+    upserted_paths_truncated: bool,
+    deleted_paths: Vec<NodeWorkspaceManifestFileChange>,
+    deleted_path_count: u64,
+    deleted_paths_truncated: bool,
+}
+
+impl NodeWorkspaceManifestDelta {
+    pub fn input_commit_oid(&self) -> &str {
+        &self.input_commit_oid
+    }
+
+    pub fn input_tree_blake3(&self) -> &str {
+        &self.input_tree_blake3
+    }
+
+    pub const fn input_file_count(&self) -> u64 {
+        self.input_file_count
+    }
+
+    pub fn output_commit_oid(&self) -> &str {
+        &self.output_commit_oid
+    }
+
+    pub fn output_tree_blake3(&self) -> &str {
+        &self.output_tree_blake3
+    }
+
+    pub const fn output_file_count(&self) -> u64 {
+        self.output_file_count
+    }
+
+    pub const fn completed_at(&self) -> TimestampMillis {
+        self.completed_at
+    }
+
+    pub fn upserted_paths(&self) -> &[NodeWorkspaceManifestFileChange] {
+        &self.upserted_paths
+    }
+
+    pub const fn upserted_path_count(&self) -> u64 {
+        self.upserted_path_count
+    }
+
+    pub const fn upserted_paths_truncated(&self) -> bool {
+        self.upserted_paths_truncated
+    }
+
+    pub fn deleted_paths(&self) -> &[NodeWorkspaceManifestFileChange] {
+        &self.deleted_paths
+    }
+
+    pub const fn deleted_path_count(&self) -> u64 {
+        self.deleted_path_count
+    }
+
+    pub const fn deleted_paths_truncated(&self) -> bool {
+        self.deleted_paths_truncated
+    }
+}
+
+/// One file state recorded in a sealed node-workspace manifest.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeWorkspaceManifestFileState {
+    content_blake3: String,
+    mode: u32,
+}
+
+impl NodeWorkspaceManifestFileState {
+    pub fn content_blake3(&self) -> &str {
+        &self.content_blake3
+    }
+
+    pub const fn mode(&self) -> u32 {
+        self.mode
+    }
+}
+
+/// Exact before/after states for one changed node-workspace path.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeWorkspaceManifestFileChange {
+    path: String,
+    before: Option<NodeWorkspaceManifestFileState>,
+    after: Option<NodeWorkspaceManifestFileState>,
+}
+
+impl NodeWorkspaceManifestFileChange {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub const fn before(&self) -> Option<&NodeWorkspaceManifestFileState> {
+        self.before.as_ref()
+    }
+
+    pub const fn after(&self) -> Option<&NodeWorkspaceManifestFileState> {
+        self.after.as_ref()
     }
 }
 
@@ -579,6 +777,376 @@ pub fn complete_and_handoff_node_workspace_in(
     })
 }
 
+/// Seal an active node's isolated working tree into an unverified private
+/// candidate commit and `candidate.manifest` without writing `completed.manifest`
+/// or provisioning any downstream node worktrees.
+#[allow(clippy::too_many_arguments)]
+pub fn seal_node_workspace_candidate_in(
+    layout: &ExistingWorkspaceStateLayout,
+    goal_id: GoalId,
+    dag_revision: DagRevisionNumber,
+    node_id: DagNodeId,
+    upstream_node_ids: &[DagNodeId],
+    observed_at: TimestampMillis,
+) -> Result<NodeWorkspaceCandidateReceipt, NodeWorkspaceError> {
+    let sorted_upstreams = canonicalize_node_ids(upstream_node_ids);
+    let active_receipt = inspect_node_workspace(layout, goal_id, dag_revision, node_id)?.ok_or(
+        NodeWorkspaceError::WorkspaceNotProvisioned {
+            goal_id,
+            dag_revision,
+            node_id,
+        },
+    )?;
+    if active_receipt.upstream_node_ids != sorted_upstreams {
+        return Err(NodeWorkspaceError::UpstreamSetMismatch {
+            goal_id,
+            dag_revision,
+            node_id,
+        });
+    }
+    if active_receipt.completed.is_some() {
+        return Err(NodeWorkspaceError::CorruptManifest {
+            path: node_metadata_dir(layout, goal_id, dag_revision, node_id)
+                .join(COMPLETED_MANIFEST_NAME),
+            reason: "cannot seal candidate after node workspace is already completed",
+        });
+    }
+
+    ensure_dag_git_store(layout)?;
+    let candidate_manifest = scan_tree_entries(active_receipt.worktree_path())?;
+    let candidate_ref = format!(
+        "refs/forge/dag/{}/{}/candidate/{}",
+        goal_id,
+        dag_revision.get(),
+        node_id
+    );
+    let candidate_commit_oid = commit_manifest_from_dir(
+        layout,
+        active_receipt.worktree_path(),
+        &candidate_manifest,
+        std::slice::from_ref(&active_receipt.input_commit_oid),
+        Some(&candidate_ref),
+        &format!(
+            "forge dag node {} rev {} candidate",
+            node_id,
+            dag_revision.get()
+        ),
+        observed_at,
+    )?;
+
+    let candidate_state = NodeWorkspaceCompletedState {
+        completed_at: observed_at,
+        final_tree_blake3: candidate_manifest.tree_blake3.clone(),
+        final_file_count: u64::try_from(candidate_manifest.entries.len()).unwrap_or(u64::MAX),
+        output_commit_oid: candidate_commit_oid.clone(),
+    };
+    let node_meta_dir = node_metadata_dir(layout, goal_id, dag_revision, node_id);
+    let candidate_manifest_path = node_meta_dir.join(CANDIDATE_MANIFEST_NAME);
+    let candidate_bytes = encode_completed_manifest(&candidate_state, &candidate_manifest);
+    write_atomic_file(&candidate_manifest_path, &candidate_bytes)?;
+
+    Ok(NodeWorkspaceCandidateReceipt {
+        goal_id,
+        dag_revision,
+        node_id,
+        worktree_path: active_receipt.worktree_path,
+        upstream_node_ids: active_receipt.upstream_node_ids,
+        input_commit_oid: active_receipt.input_commit_oid,
+        input_tree_blake3: active_receipt.initial_tree_blake3,
+        input_file_count: active_receipt.initial_file_count,
+        candidate_commit_oid,
+        candidate_tree_blake3: candidate_manifest.tree_blake3,
+        candidate_file_count: candidate_state.final_file_count,
+        sealed_at: observed_at,
+    })
+}
+
+/// Inspect and compare a node's persisted input manifest and sealed candidate manifest.
+pub fn inspect_node_workspace_candidate_delta(
+    layout: &ExistingWorkspaceStateLayout,
+    goal_id: GoalId,
+    dag_revision: DagRevisionNumber,
+    node_id: DagNodeId,
+) -> Result<Option<NodeWorkspaceManifestDelta>, NodeWorkspaceError> {
+    inspect_node_workspace_delta_for_file(
+        layout,
+        goal_id,
+        dag_revision,
+        node_id,
+        CANDIDATE_MANIFEST_NAME,
+    )
+}
+
+/// Validate a sealed candidate's complete untruncated changed file set against
+/// declared write paths, verifying both input and candidate commit manifests.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_node_workspace_candidate_write_scope(
+    layout: &ExistingWorkspaceStateLayout,
+    goal_id: GoalId,
+    dag_revision: DagRevisionNumber,
+    node_id: DagNodeId,
+    expected_input_commit_oid: &str,
+    expected_candidate_commit_oid: &str,
+    expected_candidate_tree_blake3: &str,
+    expected_candidate_file_count: u64,
+    allowed_write_paths: &[WorkspaceRelativePath],
+) -> Result<NodeWorkspaceWriteScopeCheck, NodeWorkspaceError> {
+    let (handoff, input_manifest, candidate_state, output_manifest) =
+        load_verified_candidate_manifests(
+            layout,
+            goal_id,
+            dag_revision,
+            node_id,
+            expected_input_commit_oid,
+            expected_candidate_commit_oid,
+            expected_candidate_tree_blake3,
+            expected_candidate_file_count,
+        )?;
+    let _ = (handoff, candidate_state);
+    let (upserted, deleted) = compute_manifest_delta(&input_manifest, &output_manifest);
+    for path in upserted.iter().chain(deleted.iter()) {
+        let candidate_path = Path::new(path);
+        let allowed = allowed_write_paths
+            .iter()
+            .any(|allowed_path| candidate_path.starts_with(allowed_path.as_path()));
+        if !allowed {
+            return Ok(NodeWorkspaceWriteScopeCheck::OutOfScope {
+                violation_path: path.clone(),
+            });
+        }
+    }
+    Ok(NodeWorkspaceWriteScopeCheck::Confined)
+}
+
+/// Check out one exact sealed candidate commit into `target_dir` and verify
+/// that the materialized tree matches the sealed candidate BLAKE3 and file count.
+#[allow(clippy::too_many_arguments)]
+pub fn checkout_node_workspace_candidate_to_dir(
+    layout: &ExistingWorkspaceStateLayout,
+    goal_id: GoalId,
+    dag_revision: DagRevisionNumber,
+    node_id: DagNodeId,
+    expected_input_commit_oid: &str,
+    expected_candidate_commit_oid: &str,
+    expected_candidate_tree_blake3: &str,
+    expected_candidate_file_count: u64,
+    target_dir: &Path,
+) -> Result<(), NodeWorkspaceError> {
+    let (_, _, _, output_manifest) = load_verified_candidate_manifests(
+        layout,
+        goal_id,
+        dag_revision,
+        node_id,
+        expected_input_commit_oid,
+        expected_candidate_commit_oid,
+        expected_candidate_tree_blake3,
+        expected_candidate_file_count,
+    )?;
+    if target_dir.exists() {
+        fs::remove_dir_all(target_dir).map_err(|source| NodeWorkspaceError::Io {
+            context: "cleaning candidate verification checkout directory",
+            source,
+        })?;
+    }
+    fs::create_dir_all(target_dir).map_err(|source| NodeWorkspaceError::Io {
+        context: "creating candidate verification checkout directory",
+        source,
+    })?;
+    if !output_manifest.entries.is_empty() {
+        checkout_commit_to_dir(layout, expected_candidate_commit_oid, target_dir)?;
+    }
+    let materialized = scan_tree_entries(target_dir)?;
+    let materialized_count = u64::try_from(materialized.entries.len()).unwrap_or(u64::MAX);
+    if materialized.tree_blake3 != expected_candidate_tree_blake3
+        || materialized_count != expected_candidate_file_count
+    {
+        return Err(NodeWorkspaceError::CorruptManifest {
+            path: target_dir.to_path_buf(),
+            reason: "checked-out candidate tree did not match sealed candidate manifest",
+        });
+    }
+    Ok(())
+}
+
+/// Promote one exact verified sealed candidate commit to the node's final
+/// `completed.manifest` and `refs/forge/dag/.../node/<node_id>` without
+/// re-scanning the mutable node worktree and without provisioning downstreams.
+#[allow(clippy::too_many_arguments)]
+pub fn promote_verified_candidate_manifest_in(
+    layout: &ExistingWorkspaceStateLayout,
+    goal_id: GoalId,
+    dag_revision: DagRevisionNumber,
+    node_id: DagNodeId,
+    upstream_node_ids: &[DagNodeId],
+    expected_input_commit_oid: &str,
+    expected_candidate_commit_oid: &str,
+    expected_candidate_tree_blake3: &str,
+    expected_candidate_file_count: u64,
+    completed_at: TimestampMillis,
+) -> Result<NodeWorkspaceReceipt, NodeWorkspaceError> {
+    let sorted_upstreams = canonicalize_node_ids(upstream_node_ids);
+    let (active_receipt, _, _, output_manifest) = load_verified_candidate_manifests(
+        layout,
+        goal_id,
+        dag_revision,
+        node_id,
+        expected_input_commit_oid,
+        expected_candidate_commit_oid,
+        expected_candidate_tree_blake3,
+        expected_candidate_file_count,
+    )?;
+    if active_receipt.upstream_node_ids != sorted_upstreams {
+        return Err(NodeWorkspaceError::UpstreamSetMismatch {
+            goal_id,
+            dag_revision,
+            node_id,
+        });
+    }
+
+    ensure_dag_git_store(layout)?;
+    let git_dir = dag_git_store_dir(layout);
+    let node_ref = format!(
+        "refs/forge/dag/{}/{}/node/{}",
+        goal_id,
+        dag_revision.get(),
+        node_id
+    );
+    update_git_ref(
+        &git_dir,
+        &node_ref,
+        expected_candidate_commit_oid,
+        completed_at,
+    )?;
+
+    let completed_state = NodeWorkspaceCompletedState {
+        completed_at,
+        final_tree_blake3: expected_candidate_tree_blake3.to_owned(),
+        final_file_count: expected_candidate_file_count,
+        output_commit_oid: expected_candidate_commit_oid.to_owned(),
+    };
+    let node_meta_dir = node_metadata_dir(layout, goal_id, dag_revision, node_id);
+    let completed_manifest_path = node_meta_dir.join(COMPLETED_MANIFEST_NAME);
+    let completed_bytes = encode_completed_manifest(&completed_state, &output_manifest);
+    write_atomic_file(&completed_manifest_path, &completed_bytes)?;
+
+    Ok(NodeWorkspaceReceipt {
+        completed: Some(completed_state),
+        ..active_receipt
+    })
+}
+
+/// Provision newly ready downstream isolated worktrees after upstream node
+/// verification and durable acceptance proof have already committed.
+#[allow(clippy::too_many_arguments)]
+pub fn handoff_verified_node_downstreams_in(
+    layout: &ExistingWorkspaceStateLayout,
+    external_worktrees_root: Option<&Path>,
+    workspace_id: Option<WorkspaceId>,
+    goal_id: GoalId,
+    dag_revision: DagRevisionNumber,
+    ready_downstream_nodes: &[(DagNodeId, Vec<DagNodeId>)],
+    observed_at: TimestampMillis,
+) -> Result<Vec<NodeWorkspaceReceipt>, NodeWorkspaceError> {
+    let mut provisioned_downstreams = Vec::with_capacity(ready_downstream_nodes.len());
+    for (downstream_id, downstream_upstreams) in ready_downstream_nodes {
+        let receipt = provision_node_workspace_in(
+            layout,
+            external_worktrees_root,
+            workspace_id,
+            goal_id,
+            dag_revision,
+            *downstream_id,
+            downstream_upstreams,
+            observed_at,
+        )?;
+        provisioned_downstreams.push(receipt);
+    }
+    Ok(provisioned_downstreams)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_verified_candidate_manifests(
+    layout: &ExistingWorkspaceStateLayout,
+    goal_id: GoalId,
+    dag_revision: DagRevisionNumber,
+    node_id: DagNodeId,
+    expected_input_commit_oid: &str,
+    expected_candidate_commit_oid: &str,
+    expected_candidate_tree_blake3: &str,
+    expected_candidate_file_count: u64,
+) -> Result<
+    (
+        NodeWorkspaceReceipt,
+        TreeManifest,
+        NodeWorkspaceCompletedState,
+        TreeManifest,
+    ),
+    NodeWorkspaceError,
+> {
+    let node_meta_dir = node_metadata_dir(layout, goal_id, dag_revision, node_id);
+    let handoff_path = node_meta_dir.join(HANDOFF_MANIFEST_NAME);
+    if !handoff_path.exists() {
+        return Err(NodeWorkspaceError::WorkspaceNotProvisioned {
+            goal_id,
+            dag_revision,
+            node_id,
+        });
+    }
+    let (receipt, input_manifest) = parse_handoff_manifest(&handoff_path)?;
+    if receipt.goal_id != goal_id
+        || receipt.dag_revision != dag_revision
+        || receipt.node_id != node_id
+        || receipt.input_commit_oid != expected_input_commit_oid
+    {
+        return Err(NodeWorkspaceError::CorruptManifest {
+            path: handoff_path,
+            reason: "handoff manifest identity or input commit mismatch",
+        });
+    }
+    let stored_input = parse_tree_manifest_file(&commit_manifest_store_path(
+        layout,
+        &receipt.input_commit_oid,
+    ))?;
+    if stored_input != input_manifest {
+        return Err(NodeWorkspaceError::CorruptManifest {
+            path: handoff_path,
+            reason: "input manifest does not match its pinned commit",
+        });
+    }
+
+    let candidate_path = node_meta_dir.join(CANDIDATE_MANIFEST_NAME);
+    if !candidate_path.exists() {
+        return Err(NodeWorkspaceError::CorruptManifest {
+            path: candidate_path,
+            reason: "sealed candidate manifest is missing",
+        });
+    }
+    let (candidate_state, output_manifest) = parse_completed_manifest(&candidate_path)?;
+    let actual_file_count = u64::try_from(output_manifest.entries.len()).unwrap_or(u64::MAX);
+    if candidate_state.output_commit_oid != expected_candidate_commit_oid
+        || candidate_state.final_tree_blake3 != expected_candidate_tree_blake3
+        || candidate_state.final_file_count != expected_candidate_file_count
+        || output_manifest.tree_blake3 != expected_candidate_tree_blake3
+        || actual_file_count != expected_candidate_file_count
+    {
+        return Err(NodeWorkspaceError::CorruptManifest {
+            path: candidate_path,
+            reason: "sealed candidate manifest does not match expected digest or commit",
+        });
+    }
+    let stored_output = parse_tree_manifest_file(&commit_manifest_store_path(
+        layout,
+        &candidate_state.output_commit_oid,
+    ))?;
+    if stored_output != output_manifest {
+        return Err(NodeWorkspaceError::CorruptManifest {
+            path: candidate_path,
+            reason: "sealed candidate manifest does not match its output commit",
+        });
+    }
+    Ok((receipt, input_manifest, candidate_state, output_manifest))
+}
+
 /// Inspect the durable receipt for `(goal_id, dag_revision, node_id)`.
 pub fn inspect_node_workspace(
     layout: &ExistingWorkspaceStateLayout,
@@ -607,6 +1175,150 @@ pub fn inspect_node_workspace(
         receipt.completed = Some(completed_state);
     }
     Ok(Some(receipt))
+}
+
+/// Inspect and compare the two persisted manifests for one completed node.
+pub fn inspect_node_workspace_manifest_delta(
+    layout: &ExistingWorkspaceStateLayout,
+    goal_id: GoalId,
+    dag_revision: DagRevisionNumber,
+    node_id: DagNodeId,
+) -> Result<Option<NodeWorkspaceManifestDelta>, NodeWorkspaceError> {
+    inspect_node_workspace_delta_for_file(
+        layout,
+        goal_id,
+        dag_revision,
+        node_id,
+        COMPLETED_MANIFEST_NAME,
+    )
+}
+
+fn inspect_node_workspace_delta_for_file(
+    layout: &ExistingWorkspaceStateLayout,
+    goal_id: GoalId,
+    dag_revision: DagRevisionNumber,
+    node_id: DagNodeId,
+    target_manifest_name: &str,
+) -> Result<Option<NodeWorkspaceManifestDelta>, NodeWorkspaceError> {
+    let node_meta_dir = node_metadata_dir(layout, goal_id, dag_revision, node_id);
+    let handoff_path = node_meta_dir.join(HANDOFF_MANIFEST_NAME);
+    if !handoff_path.exists() {
+        return Ok(None);
+    }
+    let (receipt, input_manifest) = parse_handoff_manifest(&handoff_path)?;
+    if receipt.goal_id != goal_id
+        || receipt.dag_revision != dag_revision
+        || receipt.node_id != node_id
+    {
+        return Err(NodeWorkspaceError::CorruptManifest {
+            path: handoff_path,
+            reason: "manifest identity does not match directory path",
+        });
+    }
+
+    let completed_path = node_meta_dir.join(target_manifest_name);
+    if !completed_path.exists() {
+        return Ok(None);
+    }
+    let (completed, output_manifest) = parse_completed_manifest(&completed_path)?;
+    let stored_input = parse_tree_manifest_file(&commit_manifest_store_path(
+        layout,
+        &receipt.input_commit_oid,
+    ))?;
+    if stored_input != input_manifest {
+        return Err(NodeWorkspaceError::CorruptManifest {
+            path: handoff_path,
+            reason: "input manifest does not match its pinned commit",
+        });
+    }
+    let stored_output = parse_tree_manifest_file(&commit_manifest_store_path(
+        layout,
+        &completed.output_commit_oid,
+    ))?;
+    if stored_output != output_manifest {
+        return Err(NodeWorkspaceError::CorruptManifest {
+            path: completed_path,
+            reason: "completed manifest does not match its output commit",
+        });
+    }
+
+    let (upserted_paths, upserted_path_count, upserted_paths_truncated) =
+        bounded_upserted_paths(&input_manifest, &output_manifest);
+    let (deleted_paths, deleted_path_count, deleted_paths_truncated) =
+        bounded_deleted_paths(&input_manifest, &output_manifest);
+    Ok(Some(NodeWorkspaceManifestDelta {
+        input_commit_oid: receipt.input_commit_oid,
+        input_tree_blake3: input_manifest.tree_blake3,
+        input_file_count: u64::try_from(input_manifest.entries.len()).unwrap_or(u64::MAX),
+        output_commit_oid: completed.output_commit_oid,
+        output_tree_blake3: output_manifest.tree_blake3,
+        output_file_count: u64::try_from(output_manifest.entries.len()).unwrap_or(u64::MAX),
+        completed_at: completed.completed_at,
+        upserted_paths,
+        upserted_path_count,
+        upserted_paths_truncated,
+        deleted_paths,
+        deleted_path_count,
+        deleted_paths_truncated,
+    }))
+}
+
+fn bounded_upserted_paths(
+    input: &TreeManifest,
+    output: &TreeManifest,
+) -> (Vec<NodeWorkspaceManifestFileChange>, u64, bool) {
+    let mut paths = Vec::with_capacity(MAX_NODE_WORKSPACE_MANIFEST_DELTA_PATHS);
+    let mut count = 0_u64;
+    for (path, metadata) in &output.entries {
+        let before = input.entries.get(path);
+        if before == Some(metadata) {
+            continue;
+        }
+        count = count.saturating_add(1);
+        if paths.len() < MAX_NODE_WORKSPACE_MANIFEST_DELTA_PATHS {
+            paths.push(NodeWorkspaceManifestFileChange {
+                path: path.clone(),
+                before: before.map(|value| NodeWorkspaceManifestFileState {
+                    content_blake3: value.blake3_hex.clone(),
+                    mode: value.mode,
+                }),
+                after: Some(NodeWorkspaceManifestFileState {
+                    content_blake3: metadata.blake3_hex.clone(),
+                    mode: metadata.mode,
+                }),
+            });
+        }
+    }
+    let truncated =
+        count > u64::try_from(MAX_NODE_WORKSPACE_MANIFEST_DELTA_PATHS).unwrap_or(u64::MAX);
+    (paths, count, truncated)
+}
+
+fn bounded_deleted_paths(
+    input: &TreeManifest,
+    output: &TreeManifest,
+) -> (Vec<NodeWorkspaceManifestFileChange>, u64, bool) {
+    let mut paths = Vec::with_capacity(MAX_NODE_WORKSPACE_MANIFEST_DELTA_PATHS);
+    let mut count = 0_u64;
+    for (path, before) in &input.entries {
+        if output.entries.contains_key(path) {
+            continue;
+        }
+        count = count.saturating_add(1);
+        if paths.len() < MAX_NODE_WORKSPACE_MANIFEST_DELTA_PATHS {
+            paths.push(NodeWorkspaceManifestFileChange {
+                path: path.clone(),
+                before: Some(NodeWorkspaceManifestFileState {
+                    content_blake3: before.blake3_hex.clone(),
+                    mode: before.mode,
+                }),
+                after: None,
+            });
+        }
+    }
+    let truncated =
+        count > u64::try_from(MAX_NODE_WORKSPACE_MANIFEST_DELTA_PATHS).unwrap_or(u64::MAX);
+    (paths, count, truncated)
 }
 
 /// Explicitly settle all terminal sink node outputs (`out-degree == 0`) for `(goal_id, dag_revision)`
@@ -1485,6 +2197,58 @@ mod tests {
 
     fn node(seed: u128) -> DagNodeId {
         DagNodeId::from_uuid(Uuid::from_u128(seed))
+    }
+
+    #[test]
+    fn completed_node_manifest_delta_reads_exact_host_input_and_output_entries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let harness = NodeWorkspaceTestHarness::new(
+            "manifest-delta",
+            &[("src/old.rs", "before\n"), ("keep.txt", "same\n")],
+        )?;
+        let node_id = node(0xD311);
+        let provisioned = harness.provision(node_id, &[], 10)?;
+        fs::write(provisioned.worktree_path().join("src/old.rs"), "after\n")?;
+        fs::write(provisioned.worktree_path().join("src/new.rs"), "new\n")?;
+        fs::remove_file(provisioned.worktree_path().join("keep.txt"))?;
+        let completion = harness.complete(node_id, &[], &[], 20)?;
+        let completed = completion
+            .completed()
+            .completed()
+            .ok_or("node completion is missing its sealed manifest")?;
+
+        let delta = inspect_node_workspace_manifest_delta(
+            &harness.layout,
+            harness.goal_id,
+            harness.dag_revision,
+            node_id,
+        )?
+        .ok_or("completed node manifests are missing")?;
+        assert_eq!(delta.input_commit_oid(), provisioned.input_commit_oid());
+        assert_eq!(delta.input_tree_blake3(), provisioned.initial_tree_blake3());
+        assert_eq!(delta.output_commit_oid(), completed.output_commit_oid());
+        assert_eq!(delta.output_tree_blake3(), completed.final_tree_blake3());
+        assert_eq!(
+            delta
+                .upserted_paths()
+                .iter()
+                .map(NodeWorkspaceManifestFileChange::path)
+                .collect::<Vec<_>>(),
+            vec!["src/new.rs", "src/old.rs"]
+        );
+        assert!(delta.upserted_paths()[0].before().is_none());
+        assert!(delta.upserted_paths()[0].after().is_some());
+        assert!(delta.upserted_paths()[1].before().is_some());
+        assert!(delta.upserted_paths()[1].after().is_some());
+        assert_eq!(delta.upserted_path_count(), 2);
+        assert!(!delta.upserted_paths_truncated());
+        assert_eq!(delta.deleted_paths().len(), 1);
+        assert_eq!(delta.deleted_paths()[0].path(), "keep.txt");
+        assert!(delta.deleted_paths()[0].before().is_some());
+        assert!(delta.deleted_paths()[0].after().is_none());
+        assert_eq!(delta.deleted_path_count(), 1);
+        assert!(!delta.deleted_paths_truncated());
+        Ok(())
     }
 
     #[test]

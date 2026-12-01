@@ -51,12 +51,17 @@ pub use git_safety::{
     HomeArtifactRefIssue, HomeArtifactStore, HomeArtifactStoreError,
 };
 pub use node_workspace::{
-    DagSettlementJournalState, DagSettlementReceipt, NodeWorkspaceCompletedState,
-    NodeWorkspaceCompletionReceipt, NodeWorkspaceError, NodeWorkspaceReceipt,
-    complete_and_handoff_node_workspace, complete_and_handoff_node_workspace_in,
-    inspect_dag_settlement, inspect_node_workspace, provision_node_workspace,
-    provision_node_workspace_in, purge_goal_node_workspaces, settle_dag_revision_workspace,
-    verify_dag_revision_settled,
+    DagSettlementJournalState, DagSettlementReceipt, MAX_NODE_WORKSPACE_MANIFEST_DELTA_PATHS,
+    NodeWorkspaceCandidateReceipt, NodeWorkspaceCompletedState, NodeWorkspaceCompletionReceipt,
+    NodeWorkspaceError, NodeWorkspaceManifestDelta, NodeWorkspaceManifestFileChange,
+    NodeWorkspaceManifestFileState, NodeWorkspaceReceipt, NodeWorkspaceWriteScopeCheck,
+    checkout_node_workspace_candidate_to_dir, complete_and_handoff_node_workspace,
+    complete_and_handoff_node_workspace_in, handoff_verified_node_downstreams_in,
+    inspect_dag_settlement, inspect_node_workspace, inspect_node_workspace_candidate_delta,
+    inspect_node_workspace_manifest_delta, promote_verified_candidate_manifest_in,
+    provision_node_workspace, provision_node_workspace_in, purge_goal_node_workspaces,
+    seal_node_workspace_candidate_in, settle_dag_revision_workspace,
+    validate_node_workspace_candidate_write_scope, verify_dag_revision_settled,
 };
 pub use service::{
     BoxedRepositoryError, LocationRepository, LocationRepositoryError, LocationService,

@@ -153,11 +153,12 @@ pub use dag::{
     DagAcceptanceCriterion, DagBoundError, DagEdge, DagHeadRevision, DagHeadRevisionError,
     DagLineageKind, DagNodeDefinition, DagNodeId, DagNodeIdParseError, DagNodeLifecycle,
     DagNodeLineage, DagNodeObjective, DagNodeOrdinal, DagNodeProjection, DagNodeRevision,
-    DagNodeRevisionError, DagNodeStatus, DagNodeTitle, DagNodeTransitionError, DagReadinessError,
+    DagNodeRevisionError, DagNodeStatus, DagNodeTitle, DagNodeTransitionError,
+    DagNodeVerificationDeclaration, DagNodeVerificationDeclarationError, DagReadinessError,
     DagRevision, DagRevisionId, DagRevisionIdParseError, DagRevisionNumber, DagRevisionNumberError,
     DagStructureError, DagTextError, GoalNodeAttribution, GoalWorkAttribution,
     MAX_DAG_ACCEPTANCE_BYTES, MAX_DAG_EDGES, MAX_DAG_NODE_OBJECTIVE_BYTES,
-    MAX_DAG_NODE_TITLE_BYTES, MAX_DAG_NODES, RegisteredDagNode,
+    MAX_DAG_NODE_TITLE_BYTES, MAX_DAG_NODE_VERIFICATION_PATHS, MAX_DAG_NODES, RegisteredDagNode,
 };
 pub use diff::{
     AbandonDiffEvidence, BeginDiffEvidence, CompleteDiffEvidence, DiffArtifactHealth,

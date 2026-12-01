@@ -35,6 +35,8 @@ use rustix::fs::{
 use rustix::io::{Errno, dup};
 use thiserror::Error;
 
+use crate::dag_git_store::{FileEntryMeta, compute_tree_blake3, encode_hex};
+
 use super::{
     ConfinedFilesystemError, ConfinedWorkspace, ConfinedWorkspaceWriteGuard, FilesystemOperation,
     MAX_FILE_PATH_COMPONENTS, MAX_FILE_READ_BYTES, STATE_DIRECTORY, WorkspaceStateExclusiveGate,
@@ -471,6 +473,47 @@ impl PublishedVerificationInput {
         validate_published_bindings(self)
     }
 
+    /// Validate the immutable input against one exact node-workspace tree manifest.
+    ///
+    /// The expected tree digest is recomputed with the canonical node-workspace
+    /// hashing function from this published input's sealed file entries.
+    ///
+    /// # Errors
+    /// Returns stale, malformed, or fingerprint mismatch errors when the
+    /// published input does not match the sealed candidate manifest.
+    pub fn validate_node_workspace_manifest(
+        &self,
+        expected_tree_blake3: &str,
+        expected_file_count: u64,
+    ) -> Result<(), VerificationInputError> {
+        self.validate()?;
+        let mut files = BTreeMap::new();
+        for entry in self.manifest.entries() {
+            if let VerificationInputEntryKind::File { content_hash, .. } = entry.kind() {
+                let path = entry
+                    .path()
+                    .as_path()
+                    .to_str()
+                    .ok_or(VerificationInputError::InvalidPath)?
+                    .to_owned();
+                let metadata = FileEntryMeta {
+                    blake3_hex: encode_hex(content_hash.as_bytes()),
+                    mode: u32::from(entry.mode()),
+                };
+                if files.insert(path, metadata).is_some() {
+                    return Err(VerificationInputError::FingerprintMismatch);
+                }
+            }
+        }
+        let file_count =
+            u64::try_from(files.len()).map_err(|_| VerificationInputError::ManifestMalformed)?;
+        if file_count != expected_file_count || compute_tree_blake3(&files) != expected_tree_blake3
+        {
+            return Err(VerificationInputError::FingerprintMismatch);
+        }
+        Ok(())
+    }
+
     /// Read one manifested snapshot file through its descriptor boundary.
     pub fn read_file(
         &self,
@@ -564,6 +607,35 @@ impl ConfinedWorkspace {
         id: VerificationInputId,
         cancellation: &AtomicBool,
     ) -> Result<StagedVerificationInput, VerificationInputError> {
+        self.stage_verification_input_from_fd(id, &self.root, cancellation)
+    }
+
+    /// Capture and stage a complete V1 project input from an explicit private
+    /// source directory (for example a checked-out sealed DAG node candidate),
+    /// storing the sealed immutable artifact under Forge-owned state without
+    /// ever reading the live canonical workspace tree.
+    pub fn stage_verification_input_from_source_dir(
+        &self,
+        id: VerificationInputId,
+        source_dir: &Path,
+        cancellation: &AtomicBool,
+    ) -> Result<StagedVerificationInput, VerificationInputError> {
+        check_cancelled(cancellation)?;
+        let source_fd = rustix::fs::open(
+            source_dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|source| fs_error(FilesystemOperation::OpenAncestor, source))?;
+        self.stage_verification_input_from_fd(id, &source_fd, cancellation)
+    }
+
+    fn stage_verification_input_from_fd(
+        &self,
+        id: VerificationInputId,
+        source_root: &OwnedFd,
+        cancellation: &AtomicBool,
+    ) -> Result<StagedVerificationInput, VerificationInputError> {
         check_cancelled(cancellation)?;
         self.ensure_root()?;
         let state_gate = acquire_state_gate(&self.workspace_root, self.root_identity)?;
@@ -579,8 +651,9 @@ impl ConfinedWorkspace {
             .ok_or(VerificationInputError::SnapshotInvalid)?;
         let pending_identity = directory_identity(&pending)?;
 
-        let result = stage_capture(
+        let result = stage_capture_from_root(
             self,
+            source_root,
             cancellation,
             &artifacts,
             artifacts_identity,
@@ -834,8 +907,9 @@ struct CaptureStage {
     state_gate: WorkspaceStateSharedGate,
 }
 
-fn stage_capture(
+fn stage_capture_from_root(
     workspace: &ConfinedWorkspace,
+    source_root: &OwnedFd,
     cancellation: &AtomicBool,
     artifacts: &OwnedFd,
     artifacts_identity: super::DirectoryIdentity,
@@ -854,7 +928,7 @@ fn stage_capture(
         return Err(VerificationInputError::SnapshotInvalid);
     }
     check_cancelled(cancellation)?;
-    let source_stat = fstat(&workspace.root).map_err(super::pre_syscall)?;
+    let source_stat = fstat(source_root).map_err(super::pre_syscall)?;
     let source_state = NodeState::from_stat(&source_stat);
     if !is_directory_state(&source_state) || source_state.mode & 0o7000 != 0 {
         return Err(VerificationInputError::SnapshotStale);
@@ -872,7 +946,7 @@ fn stage_capture(
     };
     let mut builder = ManifestBuilder::new();
     capture_directory(
-        &workspace.root,
+        source_root,
         &copied_root,
         Path::new(""),
         &mut traversal,
@@ -880,14 +954,14 @@ fn stage_capture(
     )?;
     seal_directory(&copied_root, normalized_mode_from_stat(&source_stat))?;
     sync_directory_fd(&copied_root)?;
-    let source_after = NodeState::from_stat(&fstat(&workspace.root).map_err(super::pre_syscall)?);
+    let source_after = NodeState::from_stat(&fstat(source_root).map_err(super::pre_syscall)?);
     if source_after != source_state {
         return Err(VerificationInputError::SnapshotStale);
     }
     let manifest = builder.finish()?;
 
     check_cancelled(cancellation)?;
-    let observed = collect_manifest(&workspace.root, cancellation, false)?;
+    let observed = collect_manifest(source_root, cancellation, false)?;
     if observed != manifest {
         return Err(VerificationInputError::SnapshotStale);
     }

@@ -237,6 +237,20 @@ fn hash_definition(hasher: &mut Hasher, definition: &DagNodeDefinition) {
     for criterion in definition.acceptance() {
         hash_text(hasher, criterion.as_str());
     }
+    if let Some(declaration) = definition.verification() {
+        hash_bytes(hasher, b"forge-agent-dag-node-verification-declaration");
+        hash_u8(hasher, declaration.version());
+        hash_u64(hasher, declaration.read_paths().len() as u64);
+        for path in declaration.read_paths() {
+            hash_bytes(hasher, path.as_path().as_os_str().as_encoded_bytes());
+        }
+        hash_u64(hasher, declaration.write_paths().len() as u64);
+        for path in declaration.write_paths() {
+            hash_bytes(hasher, path.as_path().as_os_str().as_encoded_bytes());
+        }
+        hash_text(hasher, declaration.command_id().as_str());
+        hash_bytes(hasher, declaration.catalog_fingerprint().hash().as_bytes());
+    }
 }
 
 fn hash_edge(hasher: &mut Hasher, edge: DagEdge) {
@@ -413,12 +427,54 @@ impl AgentDagPlanReceipt {
 mod tests {
     use super::*;
     use crate::{
-        DagAcceptanceCriterion, DagNodeId, DagNodeObjective, DagNodeOrdinal, DagNodeTitle, GoalId,
-        GoalRevision,
+        DagAcceptanceCriterion, DagNodeId, DagNodeObjective, DagNodeOrdinal, DagNodeTitle,
+        DagNodeVerificationDeclaration, ExecutionCommandId, FileContentHash, GoalId, GoalRevision,
+        ProjectCommandCatalogFingerprint, WorkspaceRelativePath,
     };
 
     fn goal_id() -> GoalId {
         GoalId::from_uuid(Uuid::from_u128(4))
+    }
+
+    fn single_node_draft(
+        definition: DagNodeDefinition,
+    ) -> Result<AgentDagDraft, Box<dyn std::error::Error>> {
+        let goal = goal_id();
+        let revision = DagRevision::new(
+            DagRevisionId::from_uuid(Uuid::from_u128(12)),
+            goal,
+            GoalRevision::INITIAL,
+            DagRevisionNumber::INITIAL,
+            None,
+            vec![definition.clone()],
+            Vec::new(),
+            TimestampMillis::new(1)?,
+        )?;
+        let node = RegisteredDagNode::create(
+            goal,
+            DagRevisionNumber::INITIAL,
+            definition,
+            TimestampMillis::new(1)?,
+        );
+        Ok(AgentDagDraft::new(revision, vec![node], Vec::new())?)
+    }
+
+    fn verification_declaration(
+        paths: &[&str],
+        fingerprint: u8,
+    ) -> Result<DagNodeVerificationDeclaration, Box<dyn std::error::Error>> {
+        let read_paths = paths
+            .iter()
+            .map(|path| WorkspaceRelativePath::new((*path).into()))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(DagNodeVerificationDeclaration::new(
+            read_paths,
+            Vec::new(),
+            ExecutionCommandId::new("make:ci".to_owned())?,
+            ProjectCommandCatalogFingerprint::from_hash(FileContentHash::from_bytes(
+                [fingerprint; 32],
+            )),
+        )?)
     }
 
     #[test]
@@ -467,6 +523,58 @@ mod tests {
         )?;
         let right = AgentDagDraft::new(revision, vec![second_node, first_node], Vec::new())?;
         assert_eq!(left.digest(), right.digest());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_unverified_draft_digest_retains_its_existing_canonical_value()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (title, objective, acceptance) = (
+            DagNodeTitle::new("legacy".to_owned())?,
+            DagNodeObjective::new("legacy objective".to_owned())?,
+            DagAcceptanceCriterion::new("legacy accepted".to_owned())?,
+        );
+        let definition = DagNodeDefinition::new(
+            DagNodeId::from_uuid(Uuid::from_u128(10)),
+            DagNodeOrdinal::new(0)?,
+            title,
+            objective,
+            vec![acceptance],
+        )?;
+        let draft = single_node_draft(definition)?;
+        assert_eq!(
+            draft.digest().to_string(),
+            "84fd7780ba90895754da9cdbaba9e1cb847eb14746b3a53085a7954688af1ec4"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verification_declaration_changes_the_draft_digest() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (title, objective, acceptance) = (
+            DagNodeTitle::new("verify".to_owned())?,
+            DagNodeObjective::new("verify declared paths".to_owned())?,
+            DagAcceptanceCriterion::new("command succeeds".to_owned())?,
+        );
+        let definition = DagNodeDefinition::new(
+            DagNodeId::from_uuid(Uuid::from_u128(10)),
+            DagNodeOrdinal::new(0)?,
+            title,
+            objective,
+            vec![acceptance],
+        )?;
+        let legacy = single_node_draft(definition.clone())?;
+        let verified = single_node_draft(
+            definition
+                .clone()
+                .with_verification(verification_declaration(&["src/lib.rs"], 0xA5)?),
+        )?;
+        let another_generation = single_node_draft(
+            definition.with_verification(verification_declaration(&["src/lib.rs"], 0x5A)?),
+        )?;
+        assert_ne!(legacy.digest(), verified.digest());
+        assert_ne!(verified.digest(), another_generation.digest());
         Ok(())
     }
 }
