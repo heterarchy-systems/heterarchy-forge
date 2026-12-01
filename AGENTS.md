@@ -77,7 +77,7 @@ Repository-local source and tests are the final implementation authority. The ha
 The repository uses this project-local topology:
 
 - Main / Coordinator: GPT-6 Astra High
-- All actual subagents: GPT-5.6 Luna Max
+- All actual subagents: GPT-6 Luna Max
 - Roles: `context_steward`, `exploration_steward`, `implementation_steward`, `integration_steward`, `verification_steward`
 - No default `technical_lead`; Astra Main owns architecture and authority decisions directly.
 

@@ -2371,31 +2371,77 @@ impl CoordinatorRuntime {
         &self,
         mut start: ExecutionCoordinatorStartRequest,
     ) -> Result<ExecutionCoordinatorStartRequest, ForgeExecutionCoordinatorError> {
-        let Some(expected) = start.project_command else {
-            return Ok(start);
+        let expected = start.project_command;
+        let candidate_lookup = self
+            .control
+            .lookup_sealed_dag_node_candidate_for_execution(
+                start.scope.clone(),
+                start.activity_id,
+                start.goal.and_then(forge_domain::GoalWorkAttribution::node),
+                start.request.id(),
+                Arc::clone(&self.verification_cancellation),
+            )?;
+        let prepared = match candidate_lookup {
+            crate::DagNodeCandidateLookup::NotDeclared => {
+                let Some(expected) = expected else {
+                    return Ok(start);
+                };
+                let authority = start
+                    .agent_authority
+                    .as_ref()
+                    .ok_or(ForgeExecutionCoordinatorError::AttributionMismatch)?;
+                let command_id = ProjectCommandId::new(authority.command_id.as_str().to_owned())
+                    .map_err(|_| ForgeExecutionCoordinatorError::AttributionMismatch)?;
+                let observed_at = current_timestamp_millis()?;
+                self.control.prepare_project_command_verification(
+                    ProjectCommandListRequest {
+                        scope: start.scope.clone(),
+                        activity: FileActivityScope {
+                            activity_id: start.activity_id,
+                            runtime_instance_id: start.runtime_instance_id,
+                            observed_at,
+                        },
+                    },
+                    command_id,
+                    expected.catalog_fingerprint(),
+                    start.request.id(),
+                    Arc::clone(&self.verification_cancellation),
+                )?
+            }
+            crate::DagNodeCandidateLookup::Present(candidate_input) => {
+                let Some(expected) = expected else {
+                    return Err(ForgeExecutionCoordinatorError::AttributionMismatch);
+                };
+                let authority = start
+                    .agent_authority
+                    .as_ref()
+                    .ok_or(ForgeExecutionCoordinatorError::AttributionMismatch)?;
+                let candidate = candidate_input.candidate();
+                if candidate.gate_command_id().as_str() != authority.command_id.as_str()
+                    || *candidate.catalog_fingerprint() != expected.catalog_fingerprint()
+                {
+                    return Err(ForgeExecutionCoordinatorError::AttributionMismatch);
+                }
+                let observed_at = current_timestamp_millis()?;
+                self.control
+                    .prepare_sealed_node_project_command_verification(
+                        start.scope.clone(),
+                        FileActivityScope {
+                            activity_id: start.activity_id,
+                            runtime_instance_id: start.runtime_instance_id,
+                            observed_at,
+                        },
+                        start.request.id(),
+                        *candidate_input,
+                        Arc::clone(&self.verification_cancellation),
+                    )?
+            }
+            crate::DagNodeCandidateLookup::DeclaredButMissing => {
+                return Err(ForgeExecutionCoordinatorError::AttributionMismatch);
+            }
         };
-        let authority = start
-            .agent_authority
-            .as_ref()
-            .ok_or(ForgeExecutionCoordinatorError::AttributionMismatch)?;
-        let command_id = ProjectCommandId::new(authority.command_id.as_str().to_owned())
-            .map_err(|_| ForgeExecutionCoordinatorError::AttributionMismatch)?;
-        let observed_at = current_timestamp_millis()?;
-        let prepared = self.control.prepare_project_command_verification(
-            ProjectCommandListRequest {
-                scope: start.scope.clone(),
-                activity: FileActivityScope {
-                    activity_id: start.activity_id,
-                    runtime_instance_id: start.runtime_instance_id,
-                    observed_at,
-                },
-            },
-            command_id,
-            expected.catalog_fingerprint(),
-            start.request.id(),
-            Arc::clone(&self.verification_cancellation),
-        )?;
         let (resolved, input) = prepared.into_parts();
+        let expected = expected.ok_or(ForgeExecutionCoordinatorError::AttributionMismatch)?;
         let evidence = ProjectCommandEvidence::new(resolved.class(), resolved.fingerprint());
         if evidence != expected || resolved.request() != &start.request {
             return Err(ForgeExecutionCoordinatorError::AttributionMismatch);

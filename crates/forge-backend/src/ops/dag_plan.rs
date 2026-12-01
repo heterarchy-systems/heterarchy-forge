@@ -5,6 +5,7 @@
 //! forge-control and forge-persistence.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use forge_control::{AgentDagPlanCommitRequest, DagPlanReadbackRequest, ForgeControlClient};
 use forge_domain::{
@@ -12,8 +13,9 @@ use forge_domain::{
     AgentDagPlanRequestId, AgentWorkUpdateId, AgentWorkUpdateSequence, AuthenticatedPrincipal,
     DagAcceptanceCriterion, DagEdge, DagHeadRevision, DagLineageKind, DagNodeDefinition, DagNodeId,
     DagNodeLifecycle, DagNodeLineage, DagNodeObjective, DagNodeOrdinal, DagNodeRevision,
-    DagNodeTitle, DagRevision, DagRevisionId, DagRevisionNumber, GoalAttribution, GoalId,
-    GoalRevision, RegisteredDagNode, TimestampMillis,
+    DagNodeTitle, DagNodeVerificationDeclaration, DagRevision, DagRevisionId, DagRevisionNumber,
+    ExecutionCommandId, GoalAttribution, GoalId, GoalRevision, RegisteredDagNode, TimestampMillis,
+    WorkspaceRelativePath,
 };
 use forge_persistence::AgentDagPlanRecord;
 use serde::Deserialize;
@@ -64,6 +66,17 @@ struct NodeDto {
     objective: String,
     acceptance: Vec<String>,
     lifecycle: NodeLifecycleDto,
+    #[serde(default)]
+    verification: Option<VerificationDeclarationDto>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerificationDeclarationDto {
+    version: u8,
+    read_paths: Vec<String>,
+    write_paths: Vec<String>,
+    command_id: String,
+    catalog_fingerprint: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,6 +111,43 @@ enum LineageKindDto {
     Split,
     Replace,
     Merge,
+}
+
+fn parse_verification_declaration(
+    value: VerificationDeclarationDto,
+) -> Result<DagNodeVerificationDeclaration, ForgeError> {
+    if value.version != DagNodeVerificationDeclaration::VERSION {
+        return Err(ForgeError::invalid_input(
+            "DAG node verification declaration version is unsupported",
+        ));
+    }
+    if value.read_paths.len() > forge_domain::MAX_DAG_NODE_VERIFICATION_PATHS
+        || value.write_paths.len() > forge_domain::MAX_DAG_NODE_VERIFICATION_PATHS
+    {
+        return Err(ForgeError::invalid_input(
+            "DAG node verification path count exceeds the supported bound",
+        ));
+    }
+    let read_paths = parse_verification_paths(value.read_paths)?;
+    let write_paths = parse_verification_paths(value.write_paths)?;
+    let command_id = ExecutionCommandId::new(value.command_id)
+        .map_err(|_| ForgeError::invalid_input("DAG node verification command ID is invalid"))?;
+    let catalog_fingerprint = super::decode_catalog_fingerprint(&value.catalog_fingerprint)?;
+    DagNodeVerificationDeclaration::new(read_paths, write_paths, command_id, catalog_fingerprint)
+        .map_err(|_| ForgeError::invalid_input("DAG node verification declaration is invalid"))
+}
+
+fn parse_verification_paths(paths: Vec<String>) -> Result<Vec<WorkspaceRelativePath>, ForgeError> {
+    paths
+        .into_iter()
+        .map(|path| {
+            WorkspaceRelativePath::new(PathBuf::from(path)).map_err(|_| {
+                ForgeError::invalid_input(
+                    "DAG node verification path is not normalized and confined",
+                )
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,6 +213,10 @@ fn parse_nodes(nodes: Vec<NodeDto>) -> Result<ParsedNodes, ForgeError> {
     let mut definitions = Vec::with_capacity(nodes.len());
     let mut lifecycles = BTreeMap::new();
     for node in nodes {
+        let verification = node
+            .verification
+            .map(parse_verification_declaration)
+            .transpose()?;
         let node_id = DagNodeId::from_uuid(require_id(node.node_id, "DAG node id")?);
         let acceptance = node
             .acceptance
@@ -183,6 +237,10 @@ fn parse_nodes(nodes: Vec<NodeDto>) -> Result<ParsedNodes, ForgeError> {
             acceptance,
         )
         .map_err(|_| ForgeError::invalid_input("DAG node definition is invalid"))?;
+        let definition = match verification {
+            Some(declaration) => definition.with_verification(declaration),
+            None => definition,
+        };
         if lifecycles.insert(node_id, node.lifecycle).is_some() {
             return Err(ForgeError::invalid_input("DAG node ids must be unique"));
         }
@@ -486,4 +544,88 @@ fn require_id(value: Uuid, label: &str) -> Result<Uuid, ForgeError> {
         )));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node_value(verification: Option<Value>) -> Value {
+        let mut node = json!({
+            "node_id": Uuid::from_u128(1),
+            "ordinal": 0,
+            "title": "verify",
+            "objective": "verify declared files",
+            "acceptance": ["all checks pass"],
+            "lifecycle": {"state": "pending"},
+        });
+        if let Some(verification) = verification {
+            node["verification"] = verification;
+        }
+        node
+    }
+
+    #[test]
+    fn absent_optional_verification_keeps_legacy_node_unverified()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let node: NodeDto = serde_json::from_value(node_value(None))?;
+        let parsed = parse_nodes(vec![node])?;
+        assert!(parsed.definitions[0].verification().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn verification_wire_is_typed_versioned_and_path_confined()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let declaration = json!({
+            "version": 1,
+            "read_paths": ["src/lib.rs"],
+            "write_paths": ["target"],
+            "command_id": "make:ci",
+            "catalog_fingerprint": "a5".repeat(32),
+        });
+        let node: NodeDto = serde_json::from_value(node_value(Some(declaration)))?;
+        let parsed = parse_nodes(vec![node])?;
+        let stored = parsed.definitions[0]
+            .verification()
+            .ok_or("verification declaration was not parsed")?;
+        assert_eq!(stored.version(), 1);
+        assert_eq!(stored.command_id().as_str(), "make:ci");
+        assert_eq!(stored.read_paths().len(), 1);
+        assert_eq!(stored.write_paths().len(), 1);
+
+        let unsafe_declaration = json!({
+            "version": 1,
+            "read_paths": ["../outside"],
+            "write_paths": [],
+            "command_id": "make:ci",
+            "catalog_fingerprint": "a5".repeat(32),
+        });
+        let node: NodeDto = serde_json::from_value(node_value(Some(unsafe_declaration)))?;
+        assert!(parse_nodes(vec![node]).is_err());
+
+        let unsupported = json!({
+            "version": 2,
+            "read_paths": ["src/lib.rs"],
+            "write_paths": [],
+            "command_id": "make:ci",
+            "catalog_fingerprint": "a5".repeat(32),
+        });
+        let node: NodeDto = serde_json::from_value(node_value(Some(unsupported)))?;
+        assert!(parse_nodes(vec![node]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn verification_wire_rejects_argv_and_other_unknown_fields() {
+        let mut declaration = json!({
+            "version": 1,
+            "read_paths": ["src/lib.rs"],
+            "write_paths": [],
+            "command_id": "make:ci",
+            "catalog_fingerprint": "a5".repeat(32),
+        });
+        declaration["argv"] = json!(["--all"]);
+        assert!(serde_json::from_value::<NodeDto>(node_value(Some(declaration))).is_err());
+    }
 }

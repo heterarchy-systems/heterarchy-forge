@@ -624,6 +624,7 @@ fn complete_and_settle_hybrid_dag_node(
     dag_rev: DagRevisionNumber,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _done_a = h.client.dag_node_complete(DagNodeCompleteRequest {
+        request_id: id(0xA298),
         scope: h.scope.clone(),
         activity_id: h.activity_id,
         session_id: h.session_id,
@@ -633,6 +634,8 @@ fn complete_and_settle_hybrid_dag_node(
         expected_dag_revision: dag_rev,
         node_id: active_a.id(),
         expected_revision: active_a.revision(),
+        execution_id: None,
+        provider_snapshot_id: None,
         observed_at: ts(26)?,
     })?;
     let _dag_settled = h.client.dag_settle(DagSettleRequest {

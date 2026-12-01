@@ -70,7 +70,11 @@ use crate::coordinator_recovery::{
     CoordinatorRecoveryPrepareRequest, CoordinatorRecoveryReadRequest,
 };
 use crate::dag::{
-    DagNodeCompleteRequest, DagNodeStartRequest, DagNodeUpdateRequest, DagSettleRequest,
+    DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest, DagNodeCompletionReceiptSnapshot,
+    DagNodeStartRequest, DagNodeUpdateRequest, DagSettleRequest,
+};
+use crate::dag_node_receipt_refs::{
+    DagNodeCompletionReceiptRefsListCurrentRequest, DagNodeCompletionReceiptRefsListCurrentSnapshot,
 };
 use crate::diff::{
     DiffDoctorRequest, DiffDoctorResult, DiffListRequest, DiffListResult, DiffReadRequest,
@@ -882,9 +886,37 @@ pub(crate) enum ForgeControlRequest {
         request: DagNodeStartRequest,
         response: Response<RegisteredDagNode>,
     },
+    DagNodeSealCandidate {
+        request: crate::DagNodeSealCandidateRequest,
+        response: Response<forge_persistence::DagNodeCandidateRecord>,
+    },
     DagNodeComplete {
         request: DagNodeCompleteRequest,
         response: Response<RegisteredDagNode>,
+    },
+    LookupSealedDagNodeCandidateForExecution {
+        scope: ResolvedWorkspaceScope,
+        activity_id: ActivityId,
+        node_attribution: Option<forge_domain::GoalNodeAttribution>,
+        execution_id: ExecutionId,
+        cancellation: Arc<AtomicBool>,
+        response: Response<crate::DagNodeCandidateLookup>,
+    },
+    PrepareSealedNodeProjectCommandVerification {
+        scope: ResolvedWorkspaceScope,
+        activity: crate::FileActivityScope,
+        execution_id: ExecutionId,
+        candidate_input: Box<crate::SealedDagNodeCandidateInput>,
+        cancellation: Arc<AtomicBool>,
+        response: Response<PreparedProjectCommandVerification>,
+    },
+    DagNodeCompletionReceiptGet {
+        request: DagNodeCompletionReceiptGetRequest,
+        response: Response<DagNodeCompletionReceiptSnapshot>,
+    },
+    DagNodeCompletionReceiptRefsListCurrent {
+        request: DagNodeCompletionReceiptRefsListCurrentRequest,
+        response: Response<DagNodeCompletionReceiptRefsListCurrentSnapshot>,
     },
     DagNodeUpdate {
         request: DagNodeUpdateRequest,
@@ -2491,6 +2523,46 @@ impl ForgeControlClient {
         )
     }
 
+    pub(crate) fn lookup_sealed_dag_node_candidate_for_execution(
+        &self,
+        scope: ResolvedWorkspaceScope,
+        activity_id: ActivityId,
+        node_attribution: Option<forge_domain::GoalNodeAttribution>,
+        execution_id: ExecutionId,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<crate::DagNodeCandidateLookup, ControlClientError> {
+        self.submit(
+            |response| ForgeControlRequest::LookupSealedDagNodeCandidateForExecution {
+                scope,
+                activity_id,
+                node_attribution,
+                execution_id,
+                cancellation,
+                response,
+            },
+        )
+    }
+
+    pub(crate) fn prepare_sealed_node_project_command_verification(
+        &self,
+        scope: ResolvedWorkspaceScope,
+        activity: crate::FileActivityScope,
+        execution_id: ExecutionId,
+        candidate_input: crate::SealedDagNodeCandidateInput,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<PreparedProjectCommandVerification, ControlClientError> {
+        self.submit(
+            |response| ForgeControlRequest::PrepareSealedNodeProjectCommandVerification {
+                scope,
+                activity,
+                execution_id,
+                candidate_input: Box::new(candidate_input),
+                cancellation,
+                response,
+            },
+        )
+    }
+
     pub(crate) fn prepare_workspace_verification_input(
         &self,
         scope: ResolvedWorkspaceScope,
@@ -3266,6 +3338,27 @@ impl ForgeControlClient {
         })
     }
 
+    pub fn dag_node_completion_receipt_get(
+        &self,
+        request: DagNodeCompletionReceiptGetRequest,
+    ) -> Result<DagNodeCompletionReceiptSnapshot, ControlClientError> {
+        self.submit(
+            |response| ForgeControlRequest::DagNodeCompletionReceiptGet { request, response },
+        )
+    }
+
+    pub fn dag_node_completion_receipt_refs_list_current(
+        &self,
+        request: DagNodeCompletionReceiptRefsListCurrentRequest,
+    ) -> Result<DagNodeCompletionReceiptRefsListCurrentSnapshot, ControlClientError> {
+        self.submit(
+            |response| ForgeControlRequest::DagNodeCompletionReceiptRefsListCurrent {
+                request,
+                response,
+            },
+        )
+    }
+
     pub fn dag_node_start(
         &self,
         request: DagNodeStartRequest,
@@ -3278,6 +3371,23 @@ impl ForgeControlClient {
         request: DagNodeStartRequest,
     ) -> Result<PendingControl<RegisteredDagNode>, ControlClientError> {
         self.submit_pending(|response| ForgeControlRequest::DagNodeStart { request, response })
+    }
+
+    pub fn dag_node_seal_candidate(
+        &self,
+        request: crate::DagNodeSealCandidateRequest,
+    ) -> Result<forge_persistence::DagNodeCandidateRecord, ControlClientError> {
+        self.submit_dag_node_seal_candidate(request)?.recv()
+    }
+
+    pub fn submit_dag_node_seal_candidate(
+        &self,
+        request: crate::DagNodeSealCandidateRequest,
+    ) -> Result<PendingControl<forge_persistence::DagNodeCandidateRecord>, ControlClientError> {
+        self.submit_pending(|response| ForgeControlRequest::DagNodeSealCandidate {
+            request,
+            response,
+        })
     }
 
     pub fn dag_node_complete(
@@ -4327,8 +4437,15 @@ fn queue_attribution_for_request(request: &ForgeControlRequest) -> QueueAttribut
         ForgeControlRequest::DagNodeStart { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
+        ForgeControlRequest::DagNodeSealCandidate { request, .. } => {
+            QueueAttribution::Workspace(request.scope.workspace_id())
+        }
         ForgeControlRequest::DagNodeComplete { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
+        }
+        ForgeControlRequest::LookupSealedDagNodeCandidateForExecution { scope, .. }
+        | ForgeControlRequest::PrepareSealedNodeProjectCommandVerification { scope, .. } => {
+            QueueAttribution::Workspace(scope.workspace_id())
         }
         ForgeControlRequest::DagNodeUpdate { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
@@ -4591,6 +4708,12 @@ fn queue_attribution_for_request(request: &ForgeControlRequest) -> QueueAttribut
         | ForgeControlRequest::WorkspaceQueueSettingsGet { scope, .. } => {
             QueueAttribution::Workspace(scope.workspace_id())
         }
+        ForgeControlRequest::DagNodeCompletionReceiptGet { request, .. } => {
+            QueueAttribution::Workspace(request.scope.workspace_id())
+        }
+        ForgeControlRequest::DagNodeCompletionReceiptRefsListCurrent { request, .. } => {
+            QueueAttribution::Workspace(request.scope.workspace_id())
+        }
         ForgeControlRequest::ActivityRead { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
@@ -4777,6 +4900,8 @@ fn service_class_for_request(request: &ForgeControlRequest) -> ServiceClass {
         | ForgeControlRequest::DagGetCurrent { .. }
         | ForgeControlRequest::DagGetRevision { .. }
         | ForgeControlRequest::DagNodeWorkspace { .. }
+        | ForgeControlRequest::DagNodeCompletionReceiptGet { .. }
+        | ForgeControlRequest::DagNodeCompletionReceiptRefsListCurrent { .. }
         | ForgeControlRequest::DagNodeAssignmentSnapshot { .. }
         | ForgeControlRequest::SwarmWorkspaceGet { .. }
         | ForgeControlRequest::SwarmSettlementGet { .. }
@@ -4821,7 +4946,10 @@ fn service_class_for_request(request: &ForgeControlRequest) -> ServiceClass {
         | ForgeControlRequest::GoalTransition { .. }
         | ForgeControlRequest::GoalComplete { .. }
         | ForgeControlRequest::DagNodeStart { .. }
+        | ForgeControlRequest::DagNodeSealCandidate { .. }
         | ForgeControlRequest::DagNodeComplete { .. }
+        | ForgeControlRequest::LookupSealedDagNodeCandidateForExecution { .. }
+        | ForgeControlRequest::PrepareSealedNodeProjectCommandVerification { .. }
         | ForgeControlRequest::DagNodeUpdate { .. }
         | ForgeControlRequest::DagSettle { .. }
         | ForgeControlRequest::SwarmWorkspaceProvision { .. }
@@ -5928,11 +6056,16 @@ fn dispatch_activity_request(control: &ForgeControl, request: ForgeControlReques
         | ForgeControlRequest::DagGetCurrent { .. }
         | ForgeControlRequest::DagGetRevision { .. }
         | ForgeControlRequest::DagNodeWorkspace { .. }
+        | ForgeControlRequest::DagNodeCompletionReceiptGet { .. }
+        | ForgeControlRequest::DagNodeCompletionReceiptRefsListCurrent { .. }
         | ForgeControlRequest::DagNodeAssignmentSnapshot { .. }
         | ForgeControlRequest::SwarmWorkspaceGet { .. }
         | ForgeControlRequest::SwarmSettlementGet { .. }
         | ForgeControlRequest::DagNodeStart { .. }
+        | ForgeControlRequest::DagNodeSealCandidate { .. }
         | ForgeControlRequest::DagNodeComplete { .. }
+        | ForgeControlRequest::LookupSealedDagNodeCandidateForExecution { .. }
+        | ForgeControlRequest::PrepareSealedNodeProjectCommandVerification { .. }
         | ForgeControlRequest::DagNodeUpdate { .. }
         | ForgeControlRequest::DagSettle { .. }
         | ForgeControlRequest::SwarmWorkspaceProvision { .. }
@@ -6183,9 +6316,14 @@ fn dispatch_effect_request_inner(control: &ForgeControl, request: ForgeControlRe
         request @ (ForgeControlRequest::DagGetCurrent { .. }
         | ForgeControlRequest::DagGetRevision { .. }
         | ForgeControlRequest::DagNodeWorkspace { .. }
+        | ForgeControlRequest::DagNodeCompletionReceiptGet { .. }
+        | ForgeControlRequest::DagNodeCompletionReceiptRefsListCurrent { .. }
         | ForgeControlRequest::DagNodeAssignmentSnapshot { .. }
         | ForgeControlRequest::DagNodeStart { .. }
+        | ForgeControlRequest::DagNodeSealCandidate { .. }
         | ForgeControlRequest::DagNodeComplete { .. }
+        | ForgeControlRequest::LookupSealedDagNodeCandidateForExecution { .. }
+        | ForgeControlRequest::PrepareSealedNodeProjectCommandVerification { .. }
         | ForgeControlRequest::DagNodeUpdate { .. }
         | ForgeControlRequest::DagSettle { .. }) => dispatch_dag_request(control, request),
         request @ (ForgeControlRequest::SwarmWorkspaceProvision { .. }
@@ -7122,6 +7260,7 @@ fn dispatch_goal_request(control: &ForgeControl, request: ForgeControlRequest) {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn dispatch_dag_request(control: &ForgeControl, request: ForgeControlRequest) {
     match request {
         ForgeControlRequest::DagGetCurrent {
@@ -7161,10 +7300,58 @@ fn dispatch_dag_request(control: &ForgeControl, request: ForgeControlRequest) {
                 .and_then(|admitted_at| control.dag_node_start(&request, admitted_at));
             let _ignored = response.send(result);
         }
+        ForgeControlRequest::DagNodeSealCandidate { request, response } => {
+            let result = runtime_timestamp_millis()
+                .and_then(|admitted_at| control.dag_node_seal_candidate(&request, admitted_at));
+            let _ignored = response.send(result);
+        }
         ForgeControlRequest::DagNodeComplete { request, response } => {
             let result = runtime_timestamp_millis()
                 .and_then(|admitted_at| control.dag_node_complete(&request, admitted_at));
             let _ignored = response.send(result);
+        }
+        ForgeControlRequest::LookupSealedDagNodeCandidateForExecution {
+            scope,
+            activity_id,
+            node_attribution,
+            execution_id,
+            cancellation,
+            response,
+        } => {
+            let result = runtime_timestamp_millis().and_then(|bound_at| {
+                control.lookup_sealed_dag_node_candidate_for_execution(
+                    &scope,
+                    activity_id,
+                    node_attribution,
+                    execution_id,
+                    bound_at,
+                    &cancellation,
+                )
+            });
+            let _ignored = response.send(result);
+        }
+        ForgeControlRequest::PrepareSealedNodeProjectCommandVerification {
+            scope,
+            activity,
+            execution_id,
+            candidate_input,
+            cancellation,
+            response,
+        } => {
+            let _ignored = response.send(control.prepare_sealed_node_project_command_verification(
+                &scope,
+                activity,
+                execution_id,
+                *candidate_input,
+                &cancellation,
+            ));
+        }
+        ForgeControlRequest::DagNodeCompletionReceiptGet { request, response } => {
+            let _ignored = response.send(control.dag_node_completion_receipt_get(&request));
+        }
+        ForgeControlRequest::DagNodeCompletionReceiptRefsListCurrent { request, response } => {
+            let _ignored =
+                response.send(control.dag_node_completion_receipt_refs_list_current(&request));
         }
         ForgeControlRequest::DagNodeUpdate { request, response } => {
             let result = runtime_timestamp_millis()
@@ -8058,9 +8245,16 @@ where
             request @ (ForgeControlRequest::DagGetCurrent { .. }
             | ForgeControlRequest::DagGetRevision { .. }
             | ForgeControlRequest::DagNodeWorkspace { .. }
+            | ForgeControlRequest::DagNodeCompletionReceiptGet { .. }
+            | ForgeControlRequest::DagNodeCompletionReceiptRefsListCurrent { .. }
             | ForgeControlRequest::DagNodeAssignmentSnapshot { .. }
             | ForgeControlRequest::DagNodeStart { .. }
+            | ForgeControlRequest::DagNodeSealCandidate { .. }
             | ForgeControlRequest::DagNodeComplete { .. }
+            | ForgeControlRequest::LookupSealedDagNodeCandidateForExecution { .. }
+            | ForgeControlRequest::PrepareSealedNodeProjectCommandVerification {
+                ..
+            }
             | ForgeControlRequest::DagNodeUpdate { .. }
             | ForgeControlRequest::DagSettle { .. }) => reject_queued_dag(request),
             request @ (ForgeControlRequest::SwarmWorkspaceProvision { .. }
@@ -8568,12 +8762,27 @@ fn reject_queued_dag(request: ForgeControlRequest) {
         ForgeControlRequest::DagNodeWorkspace { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
+        ForgeControlRequest::DagNodeCompletionReceiptGet { response, .. } => {
+            let _ignored = response.send(worker_shutting_down());
+        }
+        ForgeControlRequest::DagNodeCompletionReceiptRefsListCurrent { response, .. } => {
+            let _ignored = response.send(worker_shutting_down());
+        }
         ForgeControlRequest::DagNodeAssignmentSnapshot { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::DagNodeStart { response, .. }
         | ForgeControlRequest::DagNodeComplete { response, .. }
         | ForgeControlRequest::DagNodeUpdate { response, .. } => {
+            let _ignored = response.send(worker_shutting_down());
+        }
+        ForgeControlRequest::DagNodeSealCandidate { response, .. } => {
+            let _ignored = response.send(worker_shutting_down());
+        }
+        ForgeControlRequest::LookupSealedDagNodeCandidateForExecution { response, .. } => {
+            let _ignored = response.send(worker_shutting_down());
+        }
+        ForgeControlRequest::PrepareSealedNodeProjectCommandVerification { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::DagSettle { response, .. } => {

@@ -162,7 +162,7 @@ pub(super) fn execute_observe(
     )
 }
 
-fn record_json(record: &ExecutionEvidenceRecord) -> Value {
+pub(super) fn record_json(record: &ExecutionEvidenceRecord) -> Value {
     let header = record.header();
     json!({"execution_id":header.id().into_uuid(),"workspace_id":header.workspace_id().into_uuid(),
         "activity_id":header.activity_id().into_uuid(),"mode":match header.mode() {

@@ -114,6 +114,7 @@ The capability endpoint reports the current command surface:
 | `goal.review`, `goal.mutation_readback` | Inspect completion checks or the exact historical Goal mutation receipt. |
 | `dag.plan_commit`, `dag.plan_readback` | Commit a full bounded DAG draft or observe the existing planning ledger. |
 | `node.assignment_read` | Read exact Goal/DAG/node metadata, its active assignment and current DAG head in one SQLite snapshot. |
+| `dag.node_receipt.get` | Read version-1 request-bound node completion, exact Forge execution/Verification evidence, the host manifest delta, and a separately scoped Goal/DAG settlement observation. |
 | `agent.assignment_offer_seal`, `agent.assignment_offer_seal_get` | Seal future admission for one exact Activity/Assignment key and read back the seal plus the current global Assignment row. |
 | `node.start`, `node.complete` | Apply the existing authority-checked node transitions. |
 | `command.list` | Read the sealed command catalog and fingerprint. |
@@ -151,6 +152,14 @@ The capability endpoint reports the current command surface:
 | `file.apply_patch` | Apply one bounded Add, Update or Delete through the existing source authority. |
 | `source_tree.apply`, `source_tree.readback` | Apply a bounded journaled tree mutation group and observe its historical result. |
 | `file.mutation_readback` | Observe the recorded outcome and Diff identity of one historical file mutation. |
+
+`node.complete` may include `execution_id` and `provider_snapshot_id`. The first is a Forge execution identity and is accepted only when its durable provenance matches the exact Workspace, Activity, Goal revision, DAG revision, node and active node revision and the execution is terminal. The second is a canonical non-nil UUID supplied by Orchestration as correlation only; Forge does not attest a provider model or resolve this ID to a provider attempt. Both values and the original command envelope `request_id` are bound into the durable receipt. Exact replay with a different identity conflicts.
+
+`dag.node_receipt.get` requires `schema_version: 1`, the exact completion request ID, node generation and `expected_goal_created_at_ms` lifetime selector, the same `scope` locator used by other Forge commands, and explicit `execution_id` / `provider_snapshot_id` keys whose values are UUIDs or `null`. The Goal creation timestamp distinguishes a deleted/recreated Goal whose numeric revisions repeat. A missing receipt returns `receipt.kind: "absent"` and unknown evidence; Forge does not synthesize receipts for earlier completed nodes. A found receipt reports `pending` or `sealed`. Provider snapshot data is tagged `caller_correlation` with `trust: "unverified"` and is not model evidence.
+
+A sealed handoff compares the persisted node-workspace input and output manifests and reports their commit/tree fingerprints, file counts, and up to 256 exact changed/deleted paths with before/after content BLAKE3 and mode. Paths are base64-encoded UTF-8 manifest paths; counts and truncation flags cover the full delta. The input manifest is an observed node-workspace preimage, not live authorization to apply those changes. `live_application_binding` and node acceptance remain unknown unless a separately durable source proves them. Exact terminal state, exit code and VerificationRun are read from the bound execution record; SHA-256 stdout digest is reported only for complete durable captured output, or explicitly as a captured prefix when Forge's execution limit truncated it. Gaps and truncated output pages produce an unknown digest.
+
+`goal_settlement` is a separate Goal/DAG-scoped observation with `attempt_proof: false`. An Applied sink settlement does not by itself prove that an exact node attempt or node acceptance gate was applied to the canonical Workspace.
 
 All ten delegated Agent lifecycle payloads carry `scope`, `issuer_id` and
 `destination_id`. The authenticated service issuer and configured destination

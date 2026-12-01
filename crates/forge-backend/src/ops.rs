@@ -11,8 +11,10 @@ use serde_json::json;
 use uuid::Uuid;
 
 use forge_control::{
-    DagNodeCompleteRequest, DagNodeStartRequest, DagSettleRequest, ForgeControlClient,
-    ProjectCommandListRequest, ResolvedWorkspaceScope,
+    DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
+    DagNodeCompletionReceiptRefsListCurrentRequest, DagNodeSealCandidateRequest,
+    DagNodeStartRequest, DagSettleRequest, ForgeControlClient, ProjectCommandListRequest,
+    ResolvedWorkspaceScope,
 };
 use forge_domain::{
     ActivityId, DagNodeId, DagNodeRevision, DagRevisionNumber, ExecutionGrantRevision, ExecutionId,
@@ -34,6 +36,8 @@ mod assignment_offer_seal;
 mod assignments;
 pub mod binding_lifecycle;
 mod binding_rejection;
+mod dag_node_receipt;
+mod dag_node_receipt_refs;
 mod dag_plan;
 mod diff_inventory;
 pub mod effect_facts;
@@ -172,8 +176,11 @@ define_command_ops! {
     AgentAssignmentOfferSeal => "agent.assignment_offer_seal",
     AgentAssignmentOfferSealGet => "agent.assignment_offer_seal_get",
     NodeStart => "node.start",
+    NodeSealCandidate => "node.seal_candidate",
     NodeComplete => "node.complete",
     NodeWorkspace => "node.workspace",
+    DagNodeReceiptGet => "dag.node_receipt.get",
+    DagNodeReceiptRefsListCurrent => "dag.node_receipt_refs.list_current",
     DagSettle => "dag.settle",
     SwarmWorkspaceProvision => "swarm.workspace_provision",
     SwarmWorkspaceGet => "swarm.workspace_get",
@@ -275,6 +282,7 @@ impl CommandOp {
                 | Self::AgentAssignmentOfferSeal
                 | Self::AgentAssignmentOfferSealGet
                 | Self::NodeStart
+                | Self::NodeSealCandidate
                 | Self::NodeComplete
                 | Self::DagSettle
                 | Self::SwarmWorkspaceProvision
@@ -570,6 +578,10 @@ pub enum Command {
         request_id: Uuid,
         request: DagNodeStartRequest,
     },
+    NodeSealCandidate {
+        request_id: Uuid,
+        request: DagNodeSealCandidateRequest,
+    },
     NodeComplete {
         request_id: Uuid,
         request: DagNodeCompleteRequest,
@@ -580,6 +592,14 @@ pub enum Command {
         goal_id: GoalId,
         dag_revision: DagRevisionNumber,
         node_id: DagNodeId,
+    },
+    DagNodeReceiptGet {
+        request_id: Uuid,
+        request: DagNodeCompletionReceiptGetRequest,
+    },
+    DagNodeReceiptRefsListCurrent {
+        request_id: Uuid,
+        request: DagNodeCompletionReceiptRefsListCurrentRequest,
     },
     DagSettle {
         request_id: Uuid,
@@ -859,6 +879,7 @@ impl Command {
         )
     }
 
+    #[allow(clippy::too_many_lines)]
     pub const fn request_id(&self) -> Uuid {
         match self {
             Self::ActivityStartedLeaseResume { request_id, .. }
@@ -899,8 +920,11 @@ impl Command {
             | Self::AgentAssignmentOfferSeal { request_id, .. }
             | Self::AgentAssignmentOfferSealGet { request_id, .. }
             | Self::NodeStart { request_id, .. }
+            | Self::NodeSealCandidate { request_id, .. }
             | Self::NodeComplete { request_id, .. }
             | Self::NodeWorkspace { request_id, .. }
+            | Self::DagNodeReceiptGet { request_id, .. }
+            | Self::DagNodeReceiptRefsListCurrent { request_id, .. }
             | Self::DagSettle { request_id, .. }
             | Self::Swarm { request_id, .. }
             | Self::CommandList { request_id, .. }
@@ -1175,8 +1199,11 @@ impl Command {
             Self::AgentAssignmentOfferSeal { .. } => CommandOp::AgentAssignmentOfferSeal,
             Self::AgentAssignmentOfferSealGet { .. } => CommandOp::AgentAssignmentOfferSealGet,
             Self::NodeStart { .. } => CommandOp::NodeStart,
+            Self::NodeSealCandidate { .. } => CommandOp::NodeSealCandidate,
             Self::NodeComplete { .. } => CommandOp::NodeComplete,
             Self::NodeWorkspace { .. } => CommandOp::NodeWorkspace,
+            Self::DagNodeReceiptGet { .. } => CommandOp::DagNodeReceiptGet,
+            Self::DagNodeReceiptRefsListCurrent { .. } => CommandOp::DagNodeReceiptRefsListCurrent,
             Self::DagSettle { .. } => CommandOp::DagSettle,
             Self::Swarm { request, .. } => request.op(),
             Self::CommandList { .. } => CommandOp::CommandList,
@@ -1451,8 +1478,17 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
             request: Box::new(assignment_offer_seal::parse(payload)?),
         }),
         CommandOp::NodeStart => parse_node_start(request_id, payload),
+        CommandOp::NodeSealCandidate => parse_node_seal_candidate(request_id, payload),
         CommandOp::NodeComplete => parse_node_complete(request_id, payload),
         CommandOp::NodeWorkspace => parse_node_workspace(request_id, payload),
+        CommandOp::DagNodeReceiptGet => Ok(Command::DagNodeReceiptGet {
+            request_id,
+            request: dag_node_receipt::parse(request_id, payload)?,
+        }),
+        CommandOp::DagNodeReceiptRefsListCurrent => Ok(Command::DagNodeReceiptRefsListCurrent {
+            request_id,
+            request: dag_node_receipt_refs::parse(request_id, payload)?,
+        }),
         CommandOp::DagSettle => parse_dag_settle(request_id, payload),
         CommandOp::SwarmWorkspaceProvision
         | CommandOp::SwarmWorkspaceGet
@@ -1846,6 +1882,48 @@ fn parse_node_start(request_id: Uuid, payload: &serde_json::Value) -> ParseResul
     })
 }
 
+fn parse_node_seal_candidate(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        scope: ScopeDto,
+        activity_id: Uuid,
+        actor: SessionActorDto,
+        goal_id: Uuid,
+        expected_goal_revision: i64,
+        expected_dag_revision: i64,
+        node_id: Uuid,
+        expected_node_revision: i64,
+        provider_snapshot_id: Option<String>,
+        observed_at_ms: i64,
+    }
+    let body: Body = parse_body(payload, "node.seal_candidate payload is invalid")?;
+    if request_id.is_nil() || body.actor.workspace_id != body.scope.workspace_id {
+        return Err(ForgeError::invalid_input(
+            "actor Workspace does not match command scope",
+        ));
+    }
+    let provider_snapshot_id =
+        dag_node_receipt::decode_provider_snapshot_id(body.provider_snapshot_id)?;
+    Ok(Command::NodeSealCandidate {
+        request_id,
+        request: DagNodeSealCandidateRequest {
+            request_id,
+            scope: decode_scope(&body.scope)?,
+            activity_id: ActivityId::from_uuid(body.activity_id),
+            session_id: forge_domain::AgentSessionId::from_uuid(body.actor.session_id),
+            principal: decode_principal(&body.actor.principal)?,
+            goal_id: GoalId::from_uuid(body.goal_id),
+            expected_goal_revision: decode_goal_revision(body.expected_goal_revision)?,
+            expected_dag_revision: decode_dag_revision(body.expected_dag_revision)?,
+            node_id: DagNodeId::from_uuid(body.node_id),
+            expected_revision: decode_node_revision(body.expected_node_revision)?,
+            provider_snapshot_id,
+            observed_at: decode_timestamp(body.observed_at_ms)?,
+        },
+    })
+}
+
 fn parse_node_complete(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -1858,17 +1936,27 @@ fn parse_node_complete(request_id: Uuid, payload: &serde_json::Value) -> ParseRe
         expected_dag_revision: i64,
         node_id: Uuid,
         expected_node_revision: i64,
+        execution_id: Option<Uuid>,
+        provider_snapshot_id: Option<String>,
         observed_at_ms: i64,
     }
     let body: Body = parse_body(payload, "node.complete payload is invalid")?;
-    if body.actor.workspace_id != body.scope.workspace_id {
+    if request_id.is_nil()
+        || body.actor.workspace_id != body.scope.workspace_id
+        || body
+            .execution_id
+            .is_some_and(|execution_id| execution_id.is_nil())
+    {
         return Err(ForgeError::invalid_input(
             "actor Workspace does not match command scope",
         ));
     }
+    let provider_snapshot_id =
+        dag_node_receipt::decode_provider_snapshot_id(body.provider_snapshot_id)?;
     Ok(Command::NodeComplete {
         request_id,
         request: DagNodeCompleteRequest {
+            request_id,
             scope: decode_scope(&body.scope)?,
             activity_id: ActivityId::from_uuid(body.activity_id),
             session_id: forge_domain::AgentSessionId::from_uuid(body.actor.session_id),
@@ -1878,6 +1966,8 @@ fn parse_node_complete(request_id: Uuid, payload: &serde_json::Value) -> ParseRe
             expected_dag_revision: decode_dag_revision(body.expected_dag_revision)?,
             node_id: DagNodeId::from_uuid(body.node_id),
             expected_revision: decode_node_revision(body.expected_node_revision)?,
+            execution_id: body.execution_id.map(ExecutionId::from_uuid),
+            provider_snapshot_id,
             observed_at: decode_timestamp(body.observed_at_ms)?,
         },
     })
@@ -2295,6 +2385,7 @@ fn execute_on_bridge_inner(
             assignment_offer_seal::execute_get(client, request)
         }
         Command::NodeStart { request, .. } => execute_node_start(client, request),
+        Command::NodeSealCandidate { request, .. } => execute_node_seal_candidate(client, request),
         Command::NodeComplete { request, .. } => execute_node_complete(client, request),
         Command::NodeWorkspace {
             scope,
@@ -2303,6 +2394,10 @@ fn execute_on_bridge_inner(
             node_id,
             ..
         } => execute_node_workspace(client, scope, *goal_id, *dag_revision, *node_id),
+        Command::DagNodeReceiptGet { request, .. } => dag_node_receipt::execute(client, request),
+        Command::DagNodeReceiptRefsListCurrent { request, .. } => {
+            dag_node_receipt_refs::execute(client, request)
+        }
         Command::DagSettle { request, .. } => execute_dag_settle(client, request),
         Command::Swarm { request, .. } => swarm::execute(client, request),
         Command::CommandList { request, .. } => execute_command_list(client, request),
@@ -2709,6 +2804,39 @@ fn execute_node_start(
         )
         .map_err(|error| forge_error_of_client(&error))?;
     Ok(node_lifecycle_json(&node, receipt.as_ref()))
+}
+
+fn execute_node_seal_candidate(
+    client: &ForgeControlClient,
+    request: &DagNodeSealCandidateRequest,
+) -> Result<serde_json::Value, ForgeError> {
+    let record = client
+        .dag_node_seal_candidate(request.clone())
+        .map_err(|error| forge_error_of_client(&error))?;
+    let acceptance_state = match record.acceptance_state() {
+        forge_persistence::DagNodeCandidateAcceptanceState::PendingVerification => "pending",
+        forge_persistence::DagNodeCandidateAcceptanceState::Verified => "verified",
+        forge_persistence::DagNodeCandidateAcceptanceState::Rejected => "rejected",
+    };
+    Ok(json!({
+        "candidate_request_id": record.candidate_request_id(),
+        "goal_id": record.goal_id().into_uuid(),
+        "dag_revision": record.dag_revision().get(),
+        "node_id": record.node_id().into_uuid(),
+        "expected_node_revision": record.expected_node_revision().get(),
+        "provider_snapshot_id": record.provider_snapshot_id(),
+        "input_commit_oid": record.input_commit_oid(),
+        "input_tree_blake3": record.input_tree_blake3(),
+        "input_file_count": record.input_file_count(),
+        "candidate_commit_oid": record.candidate_commit_oid(),
+        "candidate_tree_blake3": record.candidate_tree_blake3(),
+        "candidate_file_count": record.candidate_file_count(),
+        "sealed_at_ms": record.sealed_at().get(),
+        "write_scope_confined": record.write_scope_confined(),
+        "violation_path": record.violation_path(),
+        "acceptance_state": acceptance_state,
+        "acceptance_reason": record.acceptance_reason(),
+    }))
 }
 
 fn execute_node_complete(

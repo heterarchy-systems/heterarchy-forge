@@ -28,6 +28,8 @@ mod command;
 mod continuation;
 mod coordinator;
 mod dag;
+mod dag_node_candidate;
+mod dag_node_receipt_refs;
 mod dag_plan_readback;
 mod diff;
 mod doctor;
@@ -158,7 +160,15 @@ pub use coordinator::{
     CoordinatorTransferRequest,
 };
 pub use dag::{
-    DagNodeCompleteRequest, DagNodeStartRequest, DagNodeUpdateRequest, DagSettleRequest,
+    DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest, DagNodeCompletionReceiptSnapshot,
+    DagNodeReceiptHeader, DagNodeStartRequest, DagNodeUpdateRequest, DagSettleRequest,
+};
+pub use dag_node_candidate::{
+    DagNodeAcceptanceSnapshot, DagNodeCandidateLookup, DagNodeSealCandidateRequest,
+    SealedDagNodeCandidate, SealedDagNodeCandidateInput,
+};
+pub use dag_node_receipt_refs::{
+    DagNodeCompletionReceiptRefsListCurrentRequest, DagNodeCompletionReceiptRefsListCurrentSnapshot,
 };
 pub use diff::{
     DiffDoctorRequest, DiffDoctorResult, DiffListRequest, DiffListResult, DiffReadRequest,

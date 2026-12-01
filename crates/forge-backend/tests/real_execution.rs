@@ -17,6 +17,12 @@ mod api_lifecycle_reads;
 mod approval_pending;
 #[path = "real_execution/binding_lifecycle.rs"]
 mod binding_lifecycle;
+#[path = "real_execution/dag_node_receipt.rs"]
+mod dag_node_receipt;
+#[path = "real_execution/dag_node_receipt_refs.rs"]
+mod dag_node_receipt_refs;
+#[path = "real_execution/dag_node_verification_e2e.rs"]
+mod dag_node_verification_e2e;
 #[path = "real_execution/effect_fact_reads.rs"]
 mod effect_fact_reads;
 #[path = "real_execution/evaluation_evidence.rs"]

@@ -21,6 +21,7 @@ use forge_workspace::{
 };
 use thiserror::Error;
 
+use crate::SealedDagNodeCandidateInput;
 use crate::error::{ControlError, ControlErrorCode};
 use crate::filesystem::{FileActivityScope, FileReadRequest};
 use crate::service::{ForgeControl, ResolvedWorkspaceScope};
@@ -484,6 +485,69 @@ impl ForgeControl {
         })
     }
 
+    pub(crate) fn prepare_sealed_node_project_command_verification(
+        &self,
+        expected_scope: &ResolvedWorkspaceScope,
+        activity: FileActivityScope,
+        execution_id: ExecutionId,
+        candidate_input: SealedDagNodeCandidateInput,
+        cancellation: &AtomicBool,
+    ) -> Result<PreparedProjectCommandVerification, ControlError> {
+        let (candidate, input, candidate_scope, candidate_activity_id) =
+            candidate_input.into_parts();
+        if candidate_scope != *expected_scope
+            || candidate_activity_id != activity.activity_id
+            || candidate.workspace_id() != expected_scope.workspace_id()
+            || candidate.workspace_revision() != expected_scope.workspace_revision()
+            || candidate.activity_id() != activity.activity_id
+            || candidate.execution_id() != execution_id
+            || candidate.declaration_version() != 1
+            || input.id() != VerificationInputId::from_uuid(execution_id.into_uuid())
+        {
+            return Err(ControlError::new(ControlErrorCode::InvalidInput));
+        }
+        let (scope, layout, store) = self.open_effect_workspace(expected_scope)?;
+        self.ensure_non_overlapping_effect_scope(&scope, layout.workspace_root())?;
+        crate::filesystem::authorize_activity(&store, activity)?;
+        if !self.committed_scope_matches_with_store(&scope, &store) {
+            return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
+        }
+        input
+            .validate_node_workspace_manifest(
+                candidate.candidate_tree_blake3(),
+                candidate.candidate_file_count(),
+            )
+            .map_err(map_verification_input_error)?;
+
+        let command_id = ProjectCommandId::new(candidate.gate_command_id().as_str().to_owned())
+            .map_err(|_| ControlError::new(ControlErrorCode::InvalidInput))?;
+        let capability = PackageVExecutableCapability::prepare_current()
+            .map_err(map_package_v_executable_error)?;
+        let makefile_path = WorkspaceRelativePath::new(PathBuf::from("Makefile"))
+            .map_err(|error| ControlError::with_source(ControlErrorCode::Internal, error))?;
+        let makefile = match input.read_file(&makefile_path, MAX_FILE_READ_BYTES, cancellation) {
+            Ok(bytes) => bytes,
+            Err(VerificationInputError::FileUnavailable) => {
+                return Err(ControlError::new(ControlErrorCode::CommandCatalogChanged));
+            }
+            Err(error) => return Err(map_verification_input_error(error)),
+        };
+        let snapshot = ProjectCommandListResult::from_makefile_bytes_with_capability(
+            candidate_scope,
+            activity.activity_id,
+            &makefile,
+            &capability,
+        )?;
+        if !snapshot.matches_fingerprint(*candidate.catalog_fingerprint()) {
+            return Err(ControlError::new(ControlErrorCode::CommandCatalogChanged));
+        }
+        let execution = snapshot.resolve_execution(&command_id, execution_id)?;
+        if execution.class() != ProjectCommandClass::Verify {
+            return Err(ControlError::new(ControlErrorCode::InvalidInput));
+        }
+        Ok(PreparedProjectCommandVerification { execution, input })
+    }
+
     pub(crate) fn prepare_workspace_verification_input(
         &self,
         expected_scope: &crate::ResolvedWorkspaceScope,
@@ -508,7 +572,7 @@ impl ForgeControl {
     }
 }
 
-fn map_verification_input_error(error: VerificationInputError) -> ControlError {
+pub(crate) fn map_verification_input_error(error: VerificationInputError) -> ControlError {
     let code = match error {
         publication @ VerificationInputError::PublicationUnconfirmed { .. } => {
             return ControlError::committed_with_source(publication);

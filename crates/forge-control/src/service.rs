@@ -1250,15 +1250,9 @@ impl ForgeControl {
                 ControlErrorCode::WorkspaceRevisionConflict,
             ));
         }
-        let mut activities = Vec::with_capacity(activity_ids.len());
-        for activity_id in activity_ids {
-            if let Some(activity) = store
-                .get_activity(*activity_id)
-                .map_err(map_activity_store_error)?
-            {
-                activities.push(activity);
-            }
-        }
+        let activities = store
+            .get_activities_by_ids(activity_ids)
+            .map_err(map_activity_store_error)?;
         if !self.committed_scope_matches_with_store(scope, &store) {
             return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
         }
@@ -4719,20 +4713,24 @@ mod integration_tests {
                 observed_at: ts,
             })
         };
-        let complete_node = |nid, rev, ts| {
-            client.dag_node_complete(crate::DagNodeCompleteRequest {
-                scope: scope.clone(),
-                activity_id,
-                session_id: actor.session_id(),
-                principal: actor.principal(),
-                goal_id: goal.id(),
-                expected_goal_revision: goal.revision(),
-                expected_dag_revision: dag_rev,
-                node_id: nid,
-                expected_revision: rev,
-                observed_at: ts,
-            })
-        };
+        let complete_node =
+            |nid: DagNodeId, rev: forge_domain::DagNodeRevision, ts: TimestampMillis| {
+                client.dag_node_complete(crate::DagNodeCompleteRequest {
+                    request_id: id(base_seed + nid.into_uuid().as_u128()),
+                    scope: scope.clone(),
+                    activity_id,
+                    session_id: actor.session_id(),
+                    principal: actor.principal(),
+                    goal_id: goal.id(),
+                    expected_goal_revision: goal.revision(),
+                    expected_dag_revision: dag_rev,
+                    node_id: nid,
+                    expected_revision: rev,
+                    execution_id: None,
+                    provider_snapshot_id: None,
+                    observed_at: ts,
+                })
+            };
 
         let active_a = start_node(
             node_a_id,
