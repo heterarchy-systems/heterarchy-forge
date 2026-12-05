@@ -29,7 +29,15 @@ use crate::service::{ForgeControl, ResolvedWorkspaceScope};
 /// Maximum encoded size of a project command identity.
 pub const MAX_PROJECT_COMMAND_ID_BYTES: usize = 128;
 
+/// Pinned `make` executable used for Forge-owned Rust CI project commands.
+///
+/// macOS uses the Command Line Tools binary directly, avoiding the xcrun shim.
+/// Linux uses the system `make` binary provisioned in the execution image.
+/// Neither platform resolves `make` through the caller's PATH.
+#[cfg(not(target_os = "linux"))]
 pub(crate) const RUST_CI_PROGRAM: &str = "/Library/Developer/CommandLineTools/usr/bin/make";
+#[cfg(target_os = "linux")]
+pub(crate) const RUST_CI_PROGRAM: &str = "/usr/bin/make";
 const PROJECT_COMMAND_TIMEOUT_MILLIS: u64 = 10 * 60 * 1_000;
 const PACKAGE_V_TIMEOUT_MILLIS: u64 = 5 * 60 * 1_000;
 const PACKAGE_V_OUTPUT_LIMIT: u64 = 64 * 1024;

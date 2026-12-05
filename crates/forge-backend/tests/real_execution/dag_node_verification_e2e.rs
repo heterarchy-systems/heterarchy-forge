@@ -68,11 +68,11 @@ fn install_rust_ci_capability(fixture: &mut Fixture) -> Result<(), Box<dyn std::
     let rustup = host.join(".rustup");
     fs::create_dir_all(cargo.join("bin"))?;
     fs::create_dir_all(cargo.join("registry"))?;
-    fs::create_dir_all(rustup.join("toolchains").join(format!(
-        "{}-{}-apple-darwin",
-        forge_execution::RUST_CI_PINNED_VERSION,
-        architecture.as_str()
-    )))?;
+    fs::create_dir_all(
+        rustup
+            .join("toolchains")
+            .join(architecture.pinned_toolchain_name()),
+    )?;
     fs::write(cargo.join("bin/rustup"), b"rustup")?;
     fs::write(rustup.join("settings.toml"), b"version = 12\n")?;
     let input = forge_execution::RustCiDiscoveryInput::new(

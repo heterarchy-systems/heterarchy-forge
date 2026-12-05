@@ -127,12 +127,12 @@ impl MetadataSnapshot {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_arch = "aarch64"))]
 fn stat_nlink(stat: &Stat) -> u64 {
     u64::from(stat.st_nlink)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_arch = "aarch64")))]
 fn stat_nlink(stat: &Stat) -> u64 {
     stat.st_nlink
 }

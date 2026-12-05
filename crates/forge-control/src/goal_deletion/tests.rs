@@ -470,20 +470,21 @@ fn prepare_cleanup_package_output(
     use forge_execution::{
         RustCiDiscoveryInput, RustCiHostArchitecture, RustCiToolchainCapability,
     };
+    let architecture = RustCiHostArchitecture::current().ok_or("unsupported Rust CI test host")?;
     let host = fixture.root.join("synthetic-toolchain");
-    for path in [
-        ".cargo/bin",
-        ".cargo/registry",
-        ".rustup/toolchains/1.98.0-aarch64-apple-darwin",
-    ] {
+    for path in [".cargo/bin", ".cargo/registry"] {
         fs::create_dir_all(host.join(path))?;
     }
+    fs::create_dir_all(
+        host.join(".rustup/toolchains")
+            .join(architecture.pinned_toolchain_name()),
+    )?;
     fs::write(host.join(".cargo/bin/rustup"), b"synthetic discovery only")?;
     fs::write(host.join(".rustup/settings.toml"), b"version = 12\n")?;
     let capability = RustCiToolchainCapability::prepare(&RustCiDiscoveryInput::new(
         fs::canonicalize(host)?,
         fixture.root.join("product-cache"),
-        RustCiHostArchitecture::Aarch64,
+        architecture,
         fixture.runtime_instance_id,
     )?)?;
     Ok(capability.ensure_generated_package_output(

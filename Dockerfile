@@ -21,9 +21,9 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY vendor ./vendor
 COPY xtask ./xtask
 COPY crates ./crates
-# Confinement backend + git for the native execution-suite run below.
+# Confinement backend + git/make for the native execution-suite run below.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bubblewrap git procps \
+    && apt-get install -y --no-install-recommends bubblewrap git make procps \
     && rm -rf /var/lib/apt/lists/*
 # The vendored policy crate resolves through [patch.crates-io] and must stay
 # in the build context; `--locked` proves the build reproduces Cargo.lock.
@@ -56,7 +56,7 @@ RUN --security=insecure HETERARCHY_FORGE_RUST_CI_SANDBOX=v1 \
 FROM debian:trixie-slim AS runtime
 ARG OCI_VERSION=dev
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl bubblewrap git \
+    && apt-get install -y --no-install-recommends ca-certificates curl bubblewrap git make \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system forge \
     && useradd --system --gid forge --home-dir /state --shell /usr/sbin/nologin forge \

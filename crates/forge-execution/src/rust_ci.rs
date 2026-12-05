@@ -85,7 +85,7 @@ const TOOLCHAINS_DIRECTORY_NAME: &str = "toolchains";
 const REGISTRY_DIRECTORY_NAME: &str = "registry";
 const MAX_RUST_CI_TRAVERSAL_DEPTH: usize = 128;
 
-/// Host architectures for which the pinned macOS toolchain is supported.
+/// Host architectures for which the pinned toolchain is supported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RustCiHostArchitecture {
     Aarch64,
@@ -100,6 +100,13 @@ impl RustCiHostArchitecture {
             Self::Aarch64 => "aarch64",
             Self::X86_64 => "x86_64",
         }
+    }
+
+    /// Return the exact pinned Rust toolchain directory name for this host
+    /// architecture and compiled target operating system.
+    #[must_use]
+    pub fn pinned_toolchain_name(self) -> String {
+        pinned_toolchain_name(self)
     }
 
     /// Return the architecture of the running host when it is supported by

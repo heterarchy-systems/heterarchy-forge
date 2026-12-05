@@ -2167,21 +2167,23 @@ mod tests {
     fn rust_ci_capability(
         root: &std::path::Path,
     ) -> Result<RustCiToolchainCapability, Box<dyn std::error::Error>> {
+        let architecture = RustCiHostArchitecture::current()
+            .ok_or("Rust CI fixtures require a supported host architecture")?;
         let root = std::fs::canonicalize(root)?;
         let host = root.join("rust-ci-host");
         std::fs::create_dir_all(host.join(".cargo/bin"))?;
         std::fs::create_dir_all(host.join(".cargo/registry"))?;
-        std::fs::create_dir_all(host.join(format!(
-            ".rustup/toolchains/{}-aarch64-apple-darwin",
-            crate::rust_ci::RUST_CI_PINNED_VERSION
-        )))?;
+        std::fs::create_dir_all(
+            host.join(".rustup/toolchains")
+                .join(architecture.pinned_toolchain_name()),
+        )?;
         std::fs::write(host.join(".cargo/bin/rustup"), b"rustup")?;
         std::fs::write(host.join(".rustup/settings.toml"), b"version = 12\n")?;
         let cache = root.join("rust-ci-cache");
         let input = RustCiDiscoveryInput::new(
             host,
             cache,
-            RustCiHostArchitecture::Aarch64,
+            architecture,
             forge_domain::RuntimeInstanceId::from_uuid(uuid::Uuid::from_u128(0x5101)),
         )?;
         Ok(RustCiToolchainCapability::prepare(&input)?)
