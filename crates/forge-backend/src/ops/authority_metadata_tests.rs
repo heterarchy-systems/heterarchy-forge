@@ -18,8 +18,6 @@ fn binding_lifecycle_receipts_require_current_session_authority() {
         CommandOp::AgentBindingActivationGet,
         CommandOp::AgentBindingReject,
         CommandOp::AgentBindingRejectionGet,
-        CommandOp::AgentSessionReconcile,
-        CommandOp::AgentSessionReconciliationGet,
         CommandOp::AgentDepartureReconcile,
         CommandOp::AgentDepartureReconciliationGet,
     ] {
@@ -35,13 +33,6 @@ fn binding_lifecycle_receipts_require_current_session_authority() {
     ] {
         assert!(!op.requires_session_authority(), "{}", op.as_str());
     }
-}
-
-#[test]
-fn unstarted_continuation_only_binds_the_authenticated_run() {
-    assert!(!CommandOp::ActivityUnstartedContinuationProbe.requires_session_authority());
-    assert!(CommandOp::ActivityUnstartedContinuationRun.requires_session_authority());
-    assert!(!CommandOp::ActivityUnstartedContinuationGet.requires_session_authority());
 }
 
 #[test]

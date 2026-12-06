@@ -280,13 +280,14 @@ pub(crate) fn seed_applied_file_diff(
     scope: &ResolvedWorkspaceScope,
     activity: crate::FileActivityScope,
     goal: Option<forge_domain::GoalWorkAttribution>,
-    write_authority: SourceWriteAuthority,
+    _write_authority: SourceWriteAuthority,
     change_set_id: forge_domain::ChangeSetId,
     mutation_id: forge_domain::FileMutationId,
     relative_path: WorkspaceRelativePath,
     content: &[u8],
 ) -> Result<forge_domain::FileMutationRecord, Box<dyn std::error::Error>> {
-    let (fresh_scope, layout, mut store) = control.open_effect_workspace(scope)?;
+    use std::os::unix::ffi::OsStrExt;
+    let (fresh_scope, layout, store) = control.open_effect_workspace(scope)?;
     let activity_row = crate::filesystem::authorize_activity(&store, activity)?;
     let filesystem = forge_workspace::ConfinedWorkspace::open(&layout)?;
     let diff_artifacts = filesystem.diff_artifact_store()?;
@@ -307,10 +308,10 @@ pub(crate) fn seed_applied_file_diff(
     };
     let post_source =
         forge_workspace::CapturedDiffSource::Text(String::from_utf8(content.to_vec())?);
-    let diff_kind = match kind {
-        forge_domain::FileMutationKind::Create => forge_domain::DiffChangeKind::Created,
-        forge_domain::FileMutationKind::Replace => forge_domain::DiffChangeKind::Modified,
-        forge_domain::FileMutationKind::Delete => forge_domain::DiffChangeKind::Deleted,
+    let (diff_kind, diff_kind_code) = match kind {
+        forge_domain::FileMutationKind::Create => (forge_domain::DiffChangeKind::Created, 0_i64),
+        forge_domain::FileMutationKind::Replace => (forge_domain::DiffChangeKind::Modified, 1_i64),
+        forge_domain::FileMutationKind::Delete => (forge_domain::DiffChangeKind::Deleted, 2_i64),
     };
     let rendered = forge_workspace::render_diff_evidence(
         &relative_path,
@@ -323,116 +324,109 @@ pub(crate) fn seed_applied_file_diff(
     };
     let diff_id = forge_domain::DiffId::for_change_set(change_set_id);
     let staged = diff_artifacts.stage(diff_id, &rendered_text)?;
-    let file_entry = forge_domain::DiffEntrySummary::new(
-        forge_domain::DiffEntrySubject::File,
-        relative_path.clone(),
-        None,
-        diff_kind,
-        rendered_text.additions(),
-        rendered_text.deletions(),
+    let target = layout.workspace_root().join(relative_path.as_path());
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&target, content)?;
+    let post_read = filesystem.read(&relative_path)?;
+    let published = diff_artifacts.publish(staged)?;
+    let expected = published.expectation();
+    let artifact_path = published.relative_path()?;
+
+    drop(store);
+    let connection = rusqlite::Connection::open(layout.database_path())?;
+    connection.pragma_update(None, "foreign_keys", true)?;
+    let ts = activity.observed_at.get();
+    connection.execute(
+        "INSERT INTO diff_evidence (
+            diff_id, changeset_id, workspace_id, activity_id, origin_kind, mutation_id,
+            state, render_kind, pending_relative_path, artifact_relative_path,
+            compressed_hash, uncompressed_hash, compressed_size, uncompressed_size,
+            renderer_version, redaction_policy_version, created_at_ms, updated_at_ms, revision
+         ) VALUES (
+            ?1, ?2, ?3, ?4, 0, ?5,
+            1, 0, NULL, ?6,
+            ?7, ?8, ?9, ?10,
+            1, 1, ?11, ?11, 2
+         )",
+        rusqlite::params![
+            diff_id.into_uuid().as_bytes().as_slice(),
+            change_set_id.into_uuid().as_bytes().as_slice(),
+            fresh_scope.workspace_id().into_uuid().as_bytes().as_slice(),
+            activity_row.id().into_uuid().as_bytes().as_slice(),
+            mutation_id.into_uuid().as_bytes().as_slice(),
+            artifact_path.as_path().as_os_str().as_bytes(),
+            expected.compressed_hash().as_bytes().as_slice(),
+            expected.uncompressed_hash().as_bytes().as_slice(),
+            i64::try_from(expected.compressed_size().get())?,
+            i64::try_from(expected.uncompressed_size().get())?,
+            ts,
+        ],
     )?;
-    let begin_diff = forge_domain::BeginDiffEvidence::new(
-        forge_domain::DiffAttribution::for_file_mutation(
-            diff_id,
-            fresh_scope.workspace_id(),
-            activity.activity_id,
-            change_set_id,
-            mutation_id,
-        ),
-        vec![file_entry],
-        forge_domain::DiffPayloadProjection::IntentText {
-            pending_relative_path: staged.pending_relative_path()?,
-            final_relative_path: staged.final_relative_path()?,
-            compressed_hash: staged.compressed_hash(),
-            uncompressed_hash: staged.uncompressed_hash(),
-            compressed_size: staged.compressed_size(),
-            uncompressed_size: staged.uncompressed_size(),
-        },
-        activity.observed_at,
-        forge_domain::DiffContractVersions::V1,
+    connection.execute(
+        "INSERT INTO diff_entries (
+            diff_id, ordinal, subject_kind, primary_path, secondary_path,
+            kind, additions, deletions
+         ) VALUES (?1, 0, 0, ?2, NULL, ?3, ?4, ?5)",
+        rusqlite::params![
+            diff_id.into_uuid().as_bytes().as_slice(),
+            relative_path.as_path().as_os_str().as_bytes(),
+            diff_kind_code,
+            i64::from(rendered_text.additions().get()),
+            i64::from(rendered_text.deletions().get()),
+        ],
     )?;
+    if let Some(attribution) = goal {
+        connection.execute(
+            "INSERT OR IGNORE INTO goal_evidence_refs (goal_id, evidence_kind, evidence_id, associated_at_ms)
+             VALUES (?1, 0, ?2, ?3)",
+            rusqlite::params![
+                attribution.goal().goal_id().into_uuid().as_bytes().as_slice(),
+                change_set_id.into_uuid().as_bytes().as_slice(),
+                ts,
+            ],
+        )?;
+        if let Some(node) = attribution.node() {
+            connection.execute(
+                "INSERT OR IGNORE INTO goal_dag_node_evidence_refs (
+                    goal_id, dag_revision, node_id, evidence_kind, evidence_id, associated_at_ms
+                 ) VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+                rusqlite::params![
+                    node.goal_id().into_uuid().as_bytes().as_slice(),
+                    node.dag_revision().get(),
+                    node.node_id().into_uuid().as_bytes().as_slice(),
+                    change_set_id.into_uuid().as_bytes().as_slice(),
+                    ts,
+                ],
+            )?;
+        }
+    }
+    drop(connection);
+
     let intended_hash =
         forge_domain::FileContentHash::from_bytes(*blake3::hash(content).as_bytes());
-    let identity = forge_domain::FileMutationIdentity::new(change_set_id, mutation_id);
-    let begin_cmd = forge_domain::BeginFileMutation::new(
-        identity,
-        forge_domain::FileMutationScope::new(
+    let change_set = forge_domain::RegisteredChangeSet::from_parts(
+        forge_domain::ChangeSetAttribution::new(
+            change_set_id,
             fresh_scope.workspace_id(),
             fresh_scope.workspace_revision(),
             activity_row.id(),
             activity.runtime_instance_id,
             activity_row.lease_revision(),
         ),
+        forge_domain::ChangeSetState::Applied,
+        forge_domain::ChangeSetTimestamps::new(activity.observed_at, activity.observed_at),
+        forge_domain::ChangeSetRevision::INITIAL.checked_next()?,
+        None,
+    );
+    let mutation = forge_domain::RegisteredFileMutation::from_parts(
+        forge_domain::FileMutationIdentity::new(change_set_id, mutation_id),
         forge_domain::FileMutationPlan::new(relative_path, kind, precondition),
         Some(intended_hash),
         pre_state,
-        activity.observed_at,
-    )?;
-    let begin =
-        store.begin_file_mutation_for_goal(&begin_cmd, &begin_diff, goal, write_authority)?;
-    let path = begin.record().mutation().path();
-    let starting_checkpoint = match forge_workspace::GitCheckpointStore::new(
-        layout.workspace_root(),
-        layout.checkpoints(),
-    ) {
-        Ok(git_store) => {
-            let attribution = forge_domain::CheckpointAttribution::new(
-                forge_domain::CheckpointId::from_uuid(Uuid::now_v7()),
-                change_set_id,
-                fresh_scope.workspace_id(),
-                fresh_scope.workspace_revision(),
-                activity.activity_id,
-            );
-            let starting =
-                git_store.begin_checkpoint(attribution, path.clone(), activity.observed_at)?;
-            let starting = store.begin_checkpoint_for_goal(&starting, goal)?;
-            Some((git_store, starting))
-        }
-        Err(forge_workspace::GitSafetyError::NotGitRepository) => None,
-        Err(error) => return Err(error.into()),
-    };
-    let target = layout.workspace_root().join(path.as_path());
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&target, content)?;
-    let post_read = filesystem.read(path)?;
-    let published = diff_artifacts.publish(staged)?;
-    let expected = published.expectation();
-    let complete_cmd = forge_domain::CompleteFileMutation::new(
-        identity,
-        begin.record().change_set().revision(),
-        begin.record().mutation().revision(),
-        post_read.state(),
-        activity.observed_at,
+        Some(post_read.state()),
+        forge_domain::FileMutationRevision::INITIAL.checked_next()?,
     );
-    let diff_revision = begin.diff().map_or(
-        forge_domain::DiffRevision::INITIAL,
-        forge_domain::RegisteredDiffEvidence::revision,
-    );
-    let complete_diff = forge_domain::CompleteDiffEvidence::new(
-        diff_id,
-        diff_revision,
-        forge_domain::DiffPayloadProjection::Ready {
-            relative_path: published.relative_path()?,
-            compressed_hash: expected.compressed_hash(),
-            uncompressed_hash: expected.uncompressed_hash(),
-            compressed_size: expected.compressed_size(),
-            uncompressed_size: expected.uncompressed_size(),
-        },
-        activity.observed_at,
-    )?;
-    let record = store.complete_file_mutation(
-        &complete_cmd,
-        &complete_diff,
-        forge_domain::ChangeSetProducer::new(
-            write_authority.agent_id(),
-            write_authority.session_id(),
-        ),
-    )?;
-    if let Some((git_store, starting)) = starting_checkpoint {
-        let completed = git_store.complete_checkpoint(&starting, activity.observed_at)?;
-        let _ready = store.complete_checkpoint(&completed, starting.revision())?;
-    }
-    Ok(record.file().clone())
+    Ok(forge_domain::FileMutationRecord::new(change_set, mutation))
 }

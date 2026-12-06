@@ -248,7 +248,6 @@ pub(super) const fn activity_operation_status_name(
         ActivityOperationStatus::Closed => "closed",
         ActivityOperationStatus::Released => "released",
         ActivityOperationStatus::AlreadyTerminal => "already_terminal",
-        ActivityOperationStatus::Reconciled => "reconciled",
         ActivityOperationStatus::CommittedButUnconfirmed => "committed_but_unconfirmed",
     }
 }

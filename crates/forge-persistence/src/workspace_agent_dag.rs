@@ -54,10 +54,6 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), AgentDagSto
     validate_objects(connection, &OBJECTS)
 }
 
-pub(crate) fn validate_schema_v29(connection: &Connection) -> Result<(), AgentDagStoreError> {
-    validate_objects(connection, &OBJECTS[..2])
-}
-
 fn validate_objects(
     connection: &Connection,
     objects: &[(&str, &'static str, &str)],
@@ -129,11 +125,6 @@ pub(crate) fn commit_plan(
         return Ok(AgentDagPlanCommitResult { receipt, revision });
     }
 
-    crate::workspace_work_cuts::guards::ensure_goal_open(
-        &transaction,
-        request.actor().workspace_id(),
-        request.goal().goal_id(),
-    )?;
     ensure_goal(
         &transaction,
         request.actor().workspace_id(),
@@ -587,8 +578,6 @@ fn normalize_sql(value: &str) -> String {
 
 #[derive(Debug, Error)]
 pub enum AgentDagStoreError {
-    #[error(transparent)]
-    WorkCut(#[from] Box<crate::WorkCutError>),
     #[error("historical plan receipt has no proven session identity")]
     UnresolvedSession,
     #[error(transparent)]
@@ -621,10 +610,4 @@ pub enum AgentDagStoreError {
     DamagedSchema(&'static str),
     #[error("Coordinator DAG plan record is corrupt: {0}")]
     CorruptRecord(&'static str),
-}
-
-impl From<crate::WorkCutError> for AgentDagStoreError {
-    fn from(error: crate::WorkCutError) -> Self {
-        Self::WorkCut(Box::new(error))
-    }
 }

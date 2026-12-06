@@ -15,12 +15,10 @@ use forge_control::{
     HomeTransferSourceCommand, HomeTransferSourceOperation, HomeTransferSourceResponse,
 };
 use forge_domain::{
-    HomeTransferReservationRetirementGrant, HomeTransferReservationRetirementRequest,
     HomeTransferSourceAction, HomeTransferSourceGrant, HomeTransferSourceRequest, TimestampMillis,
 };
 use forge_persistence::{
-    HomeTransferReservationRetirementRecord, HomeTransferSourceRecord,
-    HomeTransferSourceRecordParts, HomeTransferSourceState,
+    HomeTransferSourceRecord, HomeTransferSourceRecordParts, HomeTransferSourceState,
 };
 
 use crate::ops::CommandOp;
@@ -87,33 +85,6 @@ impl PreparedHomeTransferSourceCommand {
 
     pub const fn destination_id(&self) -> Uuid {
         self.destination_id
-    }
-
-    /// Build the exact read-only retirement lookup for a retained retirement
-    /// attempt using a freshly resolved Workspace scope. The caller supplies a
-    /// fresh transport request ID when preparing this command; this method
-    /// never sends or retries the mutation.
-    pub fn reservation_retirement_readback_command(
-        &self,
-        current_scope: &forge_control::ResolvedWorkspaceScope,
-    ) -> Option<HomeTransferSourceCommand> {
-        let HomeTransferSourceOperation::RetireUnusedReservation { request, .. } =
-            &self.command.operation
-        else {
-            return None;
-        };
-        if current_scope.workspace_id() != request.scope().workspace_id() {
-            return None;
-        }
-        Some(HomeTransferSourceCommand {
-            scope: current_scope.clone(),
-            service: self.command.service,
-            operation: HomeTransferSourceOperation::GetReservationRetirement {
-                preparation_id: request.preparation_id(),
-                reservation_request_id: request.reservation_request_id(),
-                request_digest: request.request_digest(),
-            },
-        })
     }
 }
 
@@ -421,21 +392,6 @@ fn validate_command(
                 return Err(ForgeHttpClientError::InvalidRequest);
             }
         }
-        HomeTransferSourceOperation::RetireUnusedReservation { request, grant } => {
-            validate_retirement(command, client, request, *grant)?;
-        }
-        HomeTransferSourceOperation::GetReservationRetirement {
-            preparation_id,
-            reservation_request_id,
-            request_digest,
-        } => {
-            if preparation_id.is_nil()
-                || reservation_request_id.is_nil()
-                || request_digest.as_bytes() == &[0; 32]
-            {
-                return Err(ForgeHttpClientError::InvalidRequest);
-            }
-        }
     }
     Ok(operation)
 }
@@ -459,32 +415,6 @@ fn validate_mutation(
         .validate_for(
             command.service.issuer,
             action,
-            request.request_digest(),
-            grant.issued_at(),
-        )
-        .map_err(|_| ForgeHttpClientError::InvalidRequest)
-}
-
-fn validate_retirement(
-    command: &HomeTransferSourceCommand,
-    client: &ForgeHttpClient,
-    request: &HomeTransferReservationRetirementRequest,
-    grant: HomeTransferReservationRetirementGrant,
-) -> Result<(), ForgeHttpClientError> {
-    let scope = request.scope();
-    if scope.workspace_id() != command.scope.workspace_id()
-        || scope.workspace_revision() != command.scope.workspace_revision()
-    {
-        return Err(ForgeHttpClientError::InvalidRequest);
-    }
-    if scope.backend_id() != client.expected_backend_id
-        || scope.destination_id() != client.destination_id
-    {
-        return Err(ForgeHttpClientError::DestinationMismatch);
-    }
-    grant
-        .validate_for(
-            command.service.issuer,
             request.request_digest(),
             grant.issued_at(),
         )
@@ -516,21 +446,6 @@ fn command_fields(command: &HomeTransferSourceCommand) -> Value {
                 request_digest.as_bytes()
             ));
         }
-        HomeTransferSourceOperation::RetireUnusedReservation { request, grant } => {
-            fields["request"] = crate::ops::home_transfers::wire::retirement_request_json(request);
-            fields["grant"] = crate::ops::home_transfers::wire::retirement_grant_json(*grant);
-        }
-        HomeTransferSourceOperation::GetReservationRetirement {
-            preparation_id,
-            reservation_request_id,
-            request_digest,
-        } => {
-            fields["preparation_id"] = json!(preparation_id);
-            fields["reservation_request_id"] = json!(reservation_request_id);
-            fields["request_digest"] = json!(crate::ops::home_transfers::wire::encode_digest(
-                request_digest.as_bytes()
-            ));
-        }
     }
     fields
 }
@@ -552,7 +467,6 @@ fn is_mutation(operation: &HomeTransferSourceOperation) -> bool {
         operation,
         HomeTransferSourceOperation::Prepare { .. }
             | HomeTransferSourceOperation::AbortUnstarted { .. }
-            | HomeTransferSourceOperation::RetireUnusedReservation { .. }
     )
 }
 
@@ -706,66 +620,7 @@ fn decode_home_source_response(
             }
             Ok(HomeTransferSourceResponse::Record(Some(record)))
         }
-        HomeTransferSourceOperation::RetireUnusedReservation { request, .. } => {
-            if record.is_null() {
-                return Err(ForgeHttpClientError::Protocol);
-            }
-            let record = decode_retirement_record(record)?;
-            validate_retirement_record_service(client, &prepared.command, &record)?;
-            if record.request() != request {
-                return Err(ForgeHttpClientError::Protocol);
-            }
-            Ok(HomeTransferSourceResponse::ReservationRetirementOutcome(
-                record,
-            ))
-        }
-        HomeTransferSourceOperation::GetReservationRetirement {
-            preparation_id,
-            reservation_request_id,
-            request_digest,
-        } => {
-            if record.is_null() {
-                return Ok(HomeTransferSourceResponse::ReservationRetirementRecord(
-                    None,
-                ));
-            }
-            let record = decode_retirement_record(record)?;
-            validate_retirement_record_service(client, &prepared.command, &record)?;
-            if record.request().preparation_id() != *preparation_id
-                || record.request().reservation_request_id() != *reservation_request_id
-                || record.request().request_digest() != *request_digest
-            {
-                return Err(ForgeHttpClientError::Protocol);
-            }
-            Ok(HomeTransferSourceResponse::ReservationRetirementRecord(
-                Some(record),
-            ))
-        }
     }
-}
-
-fn decode_retirement_record(
-    value: &Value,
-) -> Result<HomeTransferReservationRetirementRecord, ForgeHttpClientError> {
-    crate::ops::home_transfers::wire::decode_retirement_record_json(value)
-        .map_err(|_| ForgeHttpClientError::Protocol)
-}
-
-fn validate_retirement_record_service(
-    client: &ForgeHttpClient,
-    command: &HomeTransferSourceCommand,
-    record: &HomeTransferReservationRetirementRecord,
-) -> Result<(), ForgeHttpClientError> {
-    let request = record.request();
-    let scope = request.scope();
-    if record.issuer() != command.service.issuer
-        || scope.workspace_id() != command.scope.workspace_id()
-        || scope.backend_id() != client.expected_backend_id
-        || scope.destination_id() != client.destination_id
-    {
-        return Err(ForgeHttpClientError::Protocol);
-    }
-    Ok(())
 }
 
 fn validate_record_service(

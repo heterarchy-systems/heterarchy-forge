@@ -14,8 +14,7 @@ use uuid::Uuid;
 
 use crate::{
     AgentBindingActivateRequest, AgentBindingReserveRequest, AgentDepartureReconcileRequest,
-    AgentSessionReconcileRequest, ControlError, ControlErrorCode, ForgeControl,
-    ResolvedWorkspaceScope,
+    ControlError, ControlErrorCode, ForgeControl, ResolvedWorkspaceScope,
 };
 
 const FREEZE_REFERENCE_MAX_REVISION: u64 = i64::MAX as u64;
@@ -68,15 +67,6 @@ pub struct AgentBindingActivateReferenceRequest {
     pub session_id: AgentSessionId,
     pub principal: AuthenticatedPrincipal,
     pub observed_at: TimestampMillis,
-}
-
-/// Reference based request to reconcile one Agent session for an exact
-/// delegated destination.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentSessionReconcileDestinationRequest {
-    pub request: AgentSessionReconcileRequest,
-    pub destination_id: Uuid,
 }
 
 /// Reference based request to reconcile one Agent departure for an exact
@@ -146,27 +136,6 @@ impl ForgeControl {
             session_id: request.session_id,
             principal: request.principal,
             observed_at: request.observed_at,
-        })
-    }
-
-    /// Confirm the current destination delegation before invoking the existing
-    /// native session reconciliation owner. The native owner resolves it again
-    /// inside its own authority boundary.
-    pub fn reconcile_agent_session_destination(
-        &self,
-        request: &AgentSessionReconcileDestinationRequest,
-    ) -> Result<forge_persistence::AgentSessionReconciliation, ControlError> {
-        validate_destination(request.destination_id)?;
-        let command = request.request.reconciliation.command();
-        let _session = self.agent_session_resolve(crate::AgentSessionResolveRequest {
-            session_id: command.session_id(),
-            principal: command.principal(),
-        })?;
-        let (scope, _delegation) =
-            resolve_delegation_destination(self, &request.request.scope, request.destination_id)?;
-        self.reconcile_agent_session(&AgentSessionReconcileRequest {
-            scope,
-            reconciliation: request.request.reconciliation,
         })
     }
 

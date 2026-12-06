@@ -125,7 +125,6 @@ fn inventory_resolves_v68_workspace_read_only_before_normal_open_migrates_to_cur
     let database_path = layout.database_path().clone();
     let old = Connection::open(&database_path)?;
     old.pragma_update(None, "journal_mode", "DELETE")?;
-    old.execute_batch("DROP TABLE quiescent_activity_lease_resume_receipts")?;
     crate::legacy_agent_fixture::remove_empty_evaluation_schema(&old)?;
     old.pragma_update(None, "user_version", 68_i64)?;
     drop(old);
@@ -153,14 +152,14 @@ fn inventory_resolves_v68_workspace_read_only_before_normal_open_migrates_to_cur
     let read_only = Connection::open(&database_path)?;
     let version_before_open: i64 =
         read_only.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let q_table_before_open: bool = read_only.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='quiescent_activity_lease_resume_receipts')",
+    let eval_table_before_open: bool = read_only.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_evaluation_source_state')",
         [],
         |row| row.get(0),
     )?;
     assert_eq!(version_before_open, 68);
     assert!(
-        !q_table_before_open,
+        !eval_table_before_open,
         "inventory and resolve must remain read-only"
     );
     drop(read_only);
@@ -180,8 +179,8 @@ fn inventory_resolves_v68_workspace_read_only_before_normal_open_migrates_to_cur
     let current = Connection::open(&database_path)?;
     let version_after_open: i64 =
         current.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let q_table_after_open: bool = current.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='quiescent_activity_lease_resume_receipts')",
+    let eval_table_after_open: bool = current.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_evaluation_source_state')",
         [],
         |row| row.get(0),
     )?;
@@ -190,7 +189,7 @@ fn inventory_resolves_v68_workspace_read_only_before_normal_open_migrates_to_cur
         forge_persistence::CURRENT_WORKSPACE_SCHEMA_VERSION
     );
     assert!(
-        q_table_after_open,
+        eval_table_after_open,
         "normal open owns the v68 to current schema migration"
     );
     drop(current);

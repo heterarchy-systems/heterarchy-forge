@@ -16,9 +16,7 @@ use std::{fmt, net::SocketAddr, sync::Arc, time::Duration};
 use forge_control::{
     AgentOperationsExportRequest, AgentOperationsFreezeReadRequest,
     AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest, EffectFactOutboxReadRequest,
-    ResolvedWorkspaceScope, WorkspaceRootRecoveryCommitRequest,
-    WorkspaceRootRecoveryPrepareRequest, WorkspaceRootRecoveryProbeRequest,
-    WorkspaceRootRecoveryReadbackRequest,
+    ResolvedWorkspaceScope,
 };
 use forge_domain::ForgeBackendId;
 use http_body_util::{BodyExt, Full, Limited};
@@ -41,8 +39,6 @@ use crate::ops::CommandOp;
 #[path = "client/evaluation_evidence.rs"]
 mod evaluation_evidence;
 mod home_transfer;
-#[path = "client/root_recovery.rs"]
-mod root_recovery;
 #[path = "client/swarm.rs"]
 mod swarm;
 
@@ -125,8 +121,6 @@ pub enum ForgeHttpClientError {
 pub enum ForgeHttpMutationRequest {
     Freeze(AgentOperationsFreezeRequest),
     Release(AgentOperationsFreezeReleaseRequest),
-    WorkspaceRootRecoveryPrepare(Box<WorkspaceRootRecoveryPrepareRequest>),
-    WorkspaceRootRecoveryCommit(Box<WorkspaceRootRecoveryCommitRequest>),
 }
 
 /// Mutation-specific outcome preserving the original intent across transport
@@ -564,194 +558,6 @@ impl ForgeHttpClient {
             })
     }
 
-    /// Observe one selected Workspace root and its durable identity without
-    /// preparing a schema or changing the binding.
-    pub async fn workspace_root_recovery_probe(
-        &self,
-        request: &WorkspaceRootRecoveryProbeRequest,
-    ) -> Result<crate::WorkspaceRootRecoveryProbeWire, ForgeHttpClientError> {
-        let _permit = self
-            .migration_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ForgeHttpClientError::Capacity)?;
-        let request_id = Uuid::now_v7();
-        let mut payload = json!({
-            "locator": request.locator().encode(),
-            "expected_workspace_id": request
-                .expected_workspace_id()
-                .map(forge_domain::WorkspaceId::into_uuid),
-        });
-        if let Some(mode) =
-            crate::ops::workspace_root_recovery::authority_mode_json(request.authority_mode(), true)
-        {
-            payload["authority_mode"] = mode;
-        }
-        let body =
-            root_recovery_request_body(CommandOp::WorkspaceRootRecoveryProbe, payload, request_id)?;
-        let result = tokio::time::timeout(
-            self.timeout,
-            self.exchange_command(CommandOp::WorkspaceRootRecoveryProbe, body),
-        )
-        .await
-        .map_err(|_| ForgeHttpClientError::Timeout)??;
-        let value = decode_command_response(result, request_id)?;
-        let response = serde_json::from_value(value).map_err(|_| ForgeHttpClientError::Protocol)?;
-        root_recovery::validate_probe(&response, request)?;
-        Ok(response)
-    }
-
-    /// Explicitly prepare the additive root-recovery schema upgrade. A lost
-    /// reply is retained as an unknown mutation outcome; callers must probe or
-    /// read back before deciding whether to continue.
-    pub async fn workspace_root_recovery_prepare(
-        &self,
-        request: &WorkspaceRootRecoveryPrepareRequest,
-    ) -> Result<crate::WorkspaceRootRecoveryProbeWire, ForgeHttpMutationError> {
-        let intent =
-            ForgeHttpMutationRequest::WorkspaceRootRecoveryPrepare(Box::new(request.clone()));
-        let _permit = self
-            .migration_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ForgeHttpMutationError::Rejected(ForgeHttpClientError::Capacity))?;
-        let request_id = Uuid::now_v7();
-        let mut payload = json!({
-            "locator": request.locator().encode(),
-            "expected_workspace": crate::ops::workspace_root_recovery::workspace_json(request.expected_workspace()),
-            "observed": crate::ops::workspace_root_recovery::observation_json_for_mode(request.observation(), request.authority_mode()),
-            "operator_confirmed": request.operator_confirmed(),
-        });
-        if let Some(mode) =
-            crate::ops::workspace_root_recovery::authority_mode_json(request.authority_mode(), true)
-        {
-            payload["authority_mode"] = mode;
-        }
-        let body = root_recovery_request_body(
-            CommandOp::WorkspaceRootRecoveryPrepare,
-            payload,
-            request_id,
-        )
-        .map_err(ForgeHttpMutationError::Rejected)?;
-        let value = self
-            .mutation_exchange(
-                CommandOp::WorkspaceRootRecoveryPrepare,
-                body,
-                request_id,
-                intent.clone(),
-            )
-            .await?;
-        let response =
-            serde_json::from_value(value).map_err(|_| ForgeHttpMutationError::UnknownOutcome {
-                request: intent.clone(),
-                cause: ForgeHttpClientError::Protocol,
-            })?;
-        root_recovery::validate_prepare(&response, request).map_err(|cause| {
-            ForgeHttpMutationError::UnknownOutcome {
-                request: intent,
-                cause,
-            }
-        })?;
-        Ok(response)
-    }
-
-    /// Commit one exact, owner-confirmed root-binding recovery intent.
-    pub async fn workspace_root_recovery_commit(
-        &self,
-        request: &WorkspaceRootRecoveryCommitRequest,
-    ) -> Result<crate::WorkspaceRootRecoveryCommitWire, ForgeHttpMutationError> {
-        let intent =
-            ForgeHttpMutationRequest::WorkspaceRootRecoveryCommit(Box::new(request.clone()));
-        let _permit = self
-            .migration_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ForgeHttpMutationError::Rejected(ForgeHttpClientError::Capacity))?;
-        let recovery = request.intent();
-        let request_id = recovery.request_id();
-        let mut payload = json!({
-            "locator": request.locator().encode(),
-            "request_id": recovery.request_id(),
-            "location_revision": recovery.location_revision().get(),
-            "expected_workspace": crate::ops::workspace_root_recovery::workspace_json(recovery.expected()),
-            "observed": crate::ops::workspace_root_recovery::observation_json_for_mode(recovery.observed(), recovery.authority_mode()),
-            "observed_at_ms": recovery.observed_at().get(),
-            "operator_confirmed": request.operator_confirmed(),
-        });
-        if let Some(mode) = crate::ops::workspace_root_recovery::authority_mode_json(
-            recovery.authority_mode(),
-            true,
-        ) {
-            payload["authority_mode"] = mode;
-        }
-        let body =
-            root_recovery_request_body(CommandOp::WorkspaceRootRecoveryCommit, payload, request_id)
-                .map_err(ForgeHttpMutationError::Rejected)?;
-        let value = self
-            .mutation_exchange(
-                CommandOp::WorkspaceRootRecoveryCommit,
-                body,
-                request_id,
-                intent.clone(),
-            )
-            .await?;
-        let response =
-            serde_json::from_value(value).map_err(|_| ForgeHttpMutationError::UnknownOutcome {
-                request: intent.clone(),
-                cause: ForgeHttpClientError::Protocol,
-            })?;
-        root_recovery::validate_commit(&response, request).map_err(|cause| {
-            ForgeHttpMutationError::UnknownOutcome {
-                request: intent,
-                cause,
-            }
-        })?;
-        Ok(response)
-    }
-
-    /// Read the historical root-recovery receipt. This does not claim that
-    /// the selected Location is currently ready for normal Workspace use.
-    pub async fn workspace_root_recovery_readback(
-        &self,
-        request: &WorkspaceRootRecoveryReadbackRequest,
-    ) -> Result<crate::WorkspaceRootRecoveryReadbackWire, ForgeHttpClientError> {
-        let _permit = self
-            .migration_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ForgeHttpClientError::Capacity)?;
-        let request_id = request.request_id();
-        let intent = request.intent().map_or(
-            Value::Null,
-            crate::ops::workspace_root_recovery::intent_json,
-        );
-        let mut payload = json!({
-            "locator": request.locator().encode(),
-            "request_id": request.request_id(),
-            "intent": intent,
-        });
-        if let Some(mode) =
-            crate::ops::workspace_root_recovery::authority_mode_json(request.authority_mode(), true)
-        {
-            payload["authority_mode"] = mode;
-        }
-        let body = root_recovery_request_body(
-            CommandOp::WorkspaceRootRecoveryReadback,
-            payload,
-            request_id,
-        )?;
-        let result = tokio::time::timeout(
-            self.timeout,
-            self.exchange_command(CommandOp::WorkspaceRootRecoveryReadback, body),
-        )
-        .await
-        .map_err(|_| ForgeHttpClientError::Timeout)??;
-        let value = decode_command_response(result, request_id)?;
-        let response = serde_json::from_value(value).map_err(|_| ForgeHttpClientError::Protocol)?;
-        root_recovery::validate_readback(&response, request)?;
-        Ok(response)
-    }
-
     async fn exchange(
         &self,
         body: Vec<u8>,
@@ -931,24 +737,6 @@ fn migration_request_body(
         "request_id": request_id,
         "op": op.as_str(),
         "payload": Value::Object(payload),
-    });
-    bounded_request_body(&envelope)
-}
-
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "The payload is assembled into an owned bounded HTTP envelope."
-)]
-fn root_recovery_request_body(
-    op: CommandOp,
-    payload: Value,
-    request_id: Uuid,
-) -> Result<Vec<u8>, ForgeHttpClientError> {
-    let envelope = json!({
-        "forge_api": FORGE_API_VERSION,
-        "request_id": request_id,
-        "op": op.as_str(),
-        "payload": payload,
     });
     bounded_request_body(&envelope)
 }
@@ -2694,16 +2482,6 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&migration_body)?,
             r#"{"forge_api":1,"op":"agent.operations.freeze_get","payload":{"destination_id":"00000000-0000-0000-0000-000000000104","migration_id":"00000000-0000-0000-0000-000000000103","scope":{"workspace_id":"00000000-0000-0000-0000-000000000101","workspace_revision":1}},"request_id":"00000000-0000-0000-0000-00000000010b"}"#
-        );
-
-        let root_recovery_body = root_recovery_request_body(
-            CommandOp::WorkspaceRootRecoveryProbe,
-            json!({"locator": "locator-v1", "expected_workspace_id": null}),
-            request_id,
-        )?;
-        assert_eq!(
-            std::str::from_utf8(&root_recovery_body)?,
-            r#"{"forge_api":1,"op":"workspace.root_recovery.probe","payload":{"expected_workspace_id":null,"locator":"locator-v1"},"request_id":"00000000-0000-0000-0000-00000000010b"}"#
         );
 
         let effect_fact_request = request(0)?;

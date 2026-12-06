@@ -182,12 +182,6 @@ pub(crate) fn insert_revision_in_transaction(
         }
         return Err(DagStoreError::IdentityConflict);
     }
-    let workspace_id = revision_workspace_id(transaction, revision.goal_id())?;
-    crate::workspace_work_cuts::guards::ensure_goal_open(
-        transaction,
-        workspace_id,
-        revision.goal_id(),
-    )?;
     validate_goal_for_revision(transaction, revision)?;
     let current_head = validate_revision_preconditions(
         transaction,
@@ -593,13 +587,6 @@ fn start_node_in_transaction(
         request.scope.expected_dag_revision,
     )?
     .ok_or(DagStoreError::HeadMissing)?;
-    crate::workspace_work_cuts::guards::ensure_node_open(
-        transaction,
-        request.scope.workspace_id,
-        request.scope.goal_id,
-        request.scope.expected_dag_revision,
-        request.node_id,
-    )?;
     ensure_declared_upstreams_verified_in_transaction(transaction, &current, request.node_id)?;
     let updated = current.revision().start_node(
         current.nodes(),
@@ -1934,8 +1921,6 @@ impl DagNodeTransition {
 #[derive(Debug, Error)]
 pub enum DagStoreError {
     #[error(transparent)]
-    WorkCut(#[from] Box<crate::WorkCutError>),
-    #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     SemanticEvents(#[from] crate::SemanticEventError),
@@ -2001,12 +1986,6 @@ pub enum DagStoreError {
     LineageMissing(DagNodeId),
     #[error("Goal evidence is missing before DAG node association")]
     GoalEvidenceMissing,
-}
-
-impl From<crate::WorkCutError> for DagStoreError {
-    fn from(error: crate::WorkCutError) -> Self {
-        Self::WorkCut(Box::new(error))
-    }
 }
 
 #[cfg(test)]

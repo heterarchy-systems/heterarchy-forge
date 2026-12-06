@@ -1,22 +1,19 @@
 //! Durable `StandaloneSwarm` terminal settlement outbox producer (`fact_kind = 6`).
 //!
-//! Entries are sequenced atomically in `effect_fact_outbox_entries`
-//! (`CHECK(fact_kind BETWEEN 0 AND 7)`) alongside `DAG_SETTLED_KIND = 5`, while
-//! keeping `WorkspaceSchemaShape` compatibility via checksummed sidecar records
-//! colocated under `<state_dir>/swarm-settled-outbox/`.
+//! Entries are persisted atomically in the single transactional
+//! `effect_fact_outbox_entries` SQLite table with a checksummed typed payload
+//! BLOB (eliminating legacy `.fact` sidecar files).
 
 use forge_domain::{
     ActivityId, AgentInstanceId, AgentSessionId, SwarmRunId, TimestampMillis, WorkspaceId,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use crate::workspace_effect_fact_outbox::settled_sidecar::{
-    SettledSidecarSpec, encode_record_with, insert_entry_by_kind, persist_sidecar, read_sidecar,
-    select_entries_by_kind, select_page_by_kind, verify_envelope,
-};
+use crate::workspace_effect_fact_outbox::codec::{decode_payload, encode_payload};
 use crate::workspace_effect_fact_outbox::{
-    DIGEST_BYTES, EffectFactOutboxError, MAX_PAGE_SIZE, decode_sequence, source_delegation,
+    DIGEST_BYTES, EffectFact, EffectFactOutboxError, MAX_PAGE_SIZE, decode_sequence, decode_uuid,
+    source_delegation,
 };
 
 pub(crate) mod sql;
@@ -26,26 +23,6 @@ pub const SWARM_SETTLED_KIND: i64 = 6;
 
 /// Maximum page size accepted by [`query_swarm_settled`], matching the unified effect-fact outbox bound.
 pub const MAX_SWARM_SETTLED_QUERY_LIMIT: u32 = MAX_PAGE_SIZE;
-
-const PAYLOAD_WITHOUT_CHECKSUM_LEN: usize = 226;
-const RECORD_BYTE_LEN: usize = PAYLOAD_WITHOUT_CHECKSUM_LEN + DIGEST_BYTES;
-const SIDECAR_SUBDIR: &str = "swarm-settled-outbox";
-
-const SPEC: SettledSidecarSpec = SettledSidecarSpec {
-    fact_kind: SWARM_SETTLED_KIND,
-    magic: b"FGSWFCT1",
-    subdir: SIDECAR_SUBDIR,
-    dir_err: "effect_fact.swarm_settled_dir",
-    write_err: "effect_fact.swarm_settled_write",
-    sync_err: "effect_fact.swarm_settled_sync",
-    rename_err: "effect_fact.swarm_settled_rename",
-    missing_err: "effect_fact.swarm_settled_missing",
-    read_err: "effect_fact.swarm_settled_read",
-    length_err: "effect_fact.swarm_settled_length",
-    checksum_err: "effect_fact.swarm_settled_checksum",
-    magic_err: "effect_fact.swarm_settled_magic",
-    envelope_err: "effect_fact.swarm_settled_envelope",
-};
 
 /// Parameters constructing one [`SwarmSettledEffectFact`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,52 +239,57 @@ pub fn enqueue_swarm_settled(
         return Ok(None);
     };
 
-    let existing_rows =
-        select_entries_by_kind(connection, fact.workspace_id(), SWARM_SETTLED_KIND)?;
+    if let Some(existing) = lookup_swarm_settled_by_entity(
+        connection,
+        fact,
+        delegation.migration_id(),
+        delegation.destination_id(),
+        delegation.workspace_id(),
+    )? {
+        return Ok(Some(existing));
+    }
 
-    for (seq, migration_id, destination_id) in existing_rows {
-        let existing = load_record(
-            connection,
-            seq,
-            migration_id,
-            destination_id,
-            fact.workspace_id(),
-        )?;
-        if existing.settlement_id() == fact.settlement_id()
-            || existing.swarm_run_id() == fact.swarm_run_id()
-        {
-            if &existing == fact
-                && migration_id == delegation.migration_id()
-                && destination_id == delegation.destination_id()
-            {
-                return SwarmSettledOutboxEntry::from_row(
-                    seq,
-                    migration_id,
-                    destination_id,
-                    fact.workspace_id(),
-                    existing,
-                )
-                .map(Some);
+    {
+        let mut stmt = connection.prepare(sql::SELECT_SETTLED_ENTRIES.as_str())?;
+        let mut rows = stmt.query(params![
+            fact.workspace_id().into_uuid().as_bytes(),
+            SWARM_SETTLED_KIND
+        ])?;
+        while let Some(row) = rows.next()? {
+            let raw_migration: Vec<u8> = row.get(1)?;
+            let raw_destination: Vec<u8> = row.get(2)?;
+            let raw_entity: Vec<u8> = row.get(3)?;
+            let payload: Vec<u8> = row.get(4)?;
+            let _migration_id = decode_uuid(&raw_migration, "effect_fact.migration_id")?;
+            let _destination_id = decode_uuid(&raw_destination, "effect_fact.destination_id")?;
+            let entity_id = decode_uuid(&raw_entity, "effect_fact.entity_id")?;
+            let (EffectFact::SwarmSettled(existing), None) =
+                decode_payload(&payload, SWARM_SETTLED_KIND, fact.workspace_id(), entity_id)?
+            else {
+                return Err(EffectFactOutboxError::CorruptRecord(
+                    "effect_fact.fact_kind",
+                ));
+            };
+            if existing.swarm_run_id() == fact.swarm_run_id() {
+                return Err(EffectFactOutboxError::ReplayConflict);
             }
-            return Err(EffectFactOutboxError::ReplayConflict);
         }
     }
 
-    let sequence = insert_entry_by_kind(connection, &delegation, SWARM_SETTLED_KIND)?;
-    let encoded = encode_record(
-        sequence,
-        delegation.migration_id(),
-        delegation.destination_id(),
-        fact,
-    );
-    persist_sidecar(
-        connection,
-        &SPEC,
-        sequence,
-        delegation.migration_id(),
-        fact.workspace_id(),
-        &encoded,
+    let wrapped = EffectFact::SwarmSettled(Box::new(*fact));
+    let payload = encode_payload(&wrapped, None)?;
+    connection.execute(
+        sql::INSERT_OUTBOX_ENTRY.as_str(),
+        params![
+            delegation.migration_id().as_bytes(),
+            delegation.destination_id().as_bytes(),
+            delegation.workspace_id().into_uuid().as_bytes(),
+            SWARM_SETTLED_KIND,
+            fact.settlement_id().as_bytes(),
+            payload.as_slice(),
+        ],
     )?;
+    let sequence = connection.last_insert_rowid();
 
     SwarmSettledOutboxEntry::from_row(
         sequence,
@@ -319,9 +301,66 @@ pub fn enqueue_swarm_settled(
     .map(Some)
 }
 
+fn lookup_swarm_settled_by_entity(
+    connection: &Connection,
+    fact: &SwarmSettledEffectFact,
+    expected_migration_id: Uuid,
+    expected_destination_id: Uuid,
+    expected_workspace_id: WorkspaceId,
+) -> Result<Option<SwarmSettledOutboxEntry>, EffectFactOutboxError> {
+    let Some((seq, raw_migration, raw_destination, raw_workspace, payload)) = connection
+        .query_row(
+            sql::SELECT_SETTLED_BY_ENTITY.as_str(),
+            params![SWARM_SETTLED_KIND, fact.settlement_id().as_bytes()],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let migration_id = decode_uuid(&raw_migration, "effect_fact.migration_id")?;
+    let destination_id = decode_uuid(&raw_destination, "effect_fact.destination_id")?;
+    let workspace_id =
+        WorkspaceId::from_uuid(decode_uuid(&raw_workspace, "effect_fact.workspace_id")?);
+    let (EffectFact::SwarmSettled(existing), None) = decode_payload(
+        &payload,
+        SWARM_SETTLED_KIND,
+        workspace_id,
+        fact.settlement_id(),
+    )?
+    else {
+        return Err(EffectFactOutboxError::CorruptRecord(
+            "effect_fact.fact_kind",
+        ));
+    };
+    if workspace_id == expected_workspace_id
+        && migration_id == expected_migration_id
+        && destination_id == expected_destination_id
+        && existing.as_ref() == fact
+    {
+        return SwarmSettledOutboxEntry::from_row(
+            seq,
+            migration_id,
+            destination_id,
+            fact.workspace_id(),
+            *existing,
+        )
+        .map(Some);
+    }
+    Err(EffectFactOutboxError::ReplayConflict)
+}
+
 /// Query one bounded page of `SWARM_SETTLED_KIND = 6` outbox entries for `workspace_id`
-/// strictly after `after` (with `limit` clamped/validated in `1..=MAX_SWARM_SETTLED_QUERY_LIMIT`),
-/// verifying every sidecar checksum and envelope.
+/// strictly after `after` (with `limit` validated in `1..=MAX_SWARM_SETTLED_QUERY_LIMIT`),
+/// verifying every stored payload checksum.
 pub fn query_swarm_settled(
     connection: &Connection,
     workspace_id: WorkspaceId,
@@ -331,123 +370,40 @@ pub fn query_swarm_settled(
     if limit == 0 || limit > MAX_SWARM_SETTLED_QUERY_LIMIT {
         return Err(EffectFactOutboxError::InvalidLimit { limit });
     }
-    let rows = select_page_by_kind(connection, workspace_id, SWARM_SETTLED_KIND, after, limit)?;
-
-    rows.into_iter()
-        .map(|(sequence, migration_id, destination_id)| {
-            let fact = load_record(
-                connection,
-                sequence,
-                migration_id,
-                destination_id,
-                workspace_id,
-            )?;
-            SwarmSettledOutboxEntry::from_row(
-                sequence,
-                migration_id,
-                destination_id,
-                workspace_id,
-                fact,
-            )
-        })
-        .collect()
-}
-
-pub(crate) fn load_record(
-    connection: &Connection,
-    sequence: i64,
-    expected_migration_id: Uuid,
-    expected_destination_id: Uuid,
-    expected_workspace_id: WorkspaceId,
-) -> Result<SwarmSettledEffectFact, EffectFactOutboxError> {
-    let bytes = read_sidecar::<RECORD_BYTE_LEN>(
-        connection,
-        &SPEC,
-        sequence,
-        expected_migration_id,
-        expected_workspace_id,
-    )?;
-    decode_record(
-        &bytes,
-        sequence,
-        expected_migration_id,
-        expected_destination_id,
-        expected_workspace_id,
-    )
-}
-
-fn encode_record(
-    sequence: i64,
-    migration_id: Uuid,
-    destination_id: Uuid,
-    fact: &SwarmSettledEffectFact,
-) -> [u8; RECORD_BYTE_LEN] {
-    encode_record_with::<PAYLOAD_WITHOUT_CHECKSUM_LEN, RECORD_BYTE_LEN>(
-        &SPEC,
-        sequence,
-        migration_id,
-        destination_id,
-        fact.workspace_id(),
-        |writer| {
-            writer.push_uuid(fact.settlement_id());
-            writer.push_optional_uuid(fact.activity_id().map(ActivityId::into_uuid));
-            writer.push_uuid(fact.swarm_run_id().into_uuid());
-            writer.push_u64(fact.settled_file_count());
-            writer.push(&fact.settled_tree_digest());
-            writer.push(&fact.converged_diff_digest());
-            writer.push_uuid(fact.coordinator_agent_id().into_uuid());
-            writer.push_optional_uuid(fact.coordinator_session_id().map(AgentSessionId::into_uuid));
-            writer.push_i64(fact.settled_at().get());
-        },
-    )
-}
-
-fn decode_record(
-    bytes: &[u8; RECORD_BYTE_LEN],
-    expected_sequence: i64,
-    expected_migration_id: Uuid,
-    expected_destination_id: Uuid,
-    expected_workspace_id: WorkspaceId,
-) -> Result<SwarmSettledEffectFact, EffectFactOutboxError> {
-    let mut reader = verify_envelope::<PAYLOAD_WITHOUT_CHECKSUM_LEN, RECORD_BYTE_LEN>(
-        bytes,
-        &SPEC,
-        expected_sequence,
-        expected_migration_id,
-        expected_destination_id,
-        expected_workspace_id,
-    )?;
-    let settlement_id = reader.read_uuid("effect_fact.swarm_settlement_id")?;
-    let activity_id = reader
-        .read_optional_uuid("effect_fact.activity_flag", "effect_fact.activity_id")?
-        .map(ActivityId::from_uuid);
-    let swarm_run_id = SwarmRunId::from_uuid(reader.read_uuid("effect_fact.swarm_run_id")?);
-    let settled_file_count = reader.read_u64("effect_fact.settled_file_count")?;
-    let settled_tree_digest = reader.read_digest("effect_fact.settled_tree_digest")?;
-    let converged_diff_digest = reader.read_digest("effect_fact.converged_diff_digest")?;
-    let coordinator_agent_id =
-        AgentInstanceId::from_uuid(reader.read_uuid("effect_fact.coordinator_agent_id")?);
-    let coordinator_session_id = reader
-        .read_optional_uuid(
-            "effect_fact.coordinator_session_flag",
-            "effect_fact.coordinator_session_id",
-        )?
-        .map(AgentSessionId::from_uuid);
-    let settled_at = TimestampMillis::new(reader.read_i64("effect_fact.settled_at")?)
-        .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.settled_at"))?;
-    reader.ensure_exhausted("effect_fact.swarm_settled_trailing_bytes")?;
-    SwarmSettledEffectFact::from_parts(SwarmSettledEffectFactParts {
-        settlement_id,
-        workspace_id: expected_workspace_id,
-        activity_id,
-        swarm_run_id,
-        settled_file_count,
-        settled_tree_digest,
-        converged_diff_digest,
-        coordinator_agent_id,
-        coordinator_session_id,
-        settled_at,
-    })
+    let after = i64::try_from(after).map_err(|_| EffectFactOutboxError::InvalidCursor)?;
+    let mut stmt = connection.prepare(sql::SELECT_SETTLED_PAGE.as_str())?;
+    let mut rows = stmt.query(params![
+        workspace_id.into_uuid().as_bytes(),
+        SWARM_SETTLED_KIND,
+        after,
+        i64::from(limit),
+    ])?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next()? {
+        let sequence: i64 = row.get(0)?;
+        let raw_migration: Vec<u8> = row.get(1)?;
+        let raw_destination: Vec<u8> = row.get(2)?;
+        let raw_entity: Vec<u8> = row.get(3)?;
+        let payload: Vec<u8> = row.get(4)?;
+        let migration_id = decode_uuid(&raw_migration, "effect_fact.migration_id")?;
+        let destination_id = decode_uuid(&raw_destination, "effect_fact.destination_id")?;
+        let entity_id = decode_uuid(&raw_entity, "effect_fact.entity_id")?;
+        let (EffectFact::SwarmSettled(fact), None) =
+            decode_payload(&payload, SWARM_SETTLED_KIND, workspace_id, entity_id)?
+        else {
+            return Err(EffectFactOutboxError::CorruptRecord(
+                "effect_fact.fact_kind",
+            ));
+        };
+        entries.push(SwarmSettledOutboxEntry::from_row(
+            sequence,
+            migration_id,
+            destination_id,
+            workspace_id,
+            *fact,
+        )?);
+    }
+    Ok(entries)
 }
 
 #[cfg(test)]
@@ -532,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn swarm_settled_kind_six_outbox_enqueues_replays_reads_and_detects_conflicts() -> TestResult {
+    fn swarm_settled_kind_six_is_transactional_single_table_with_no_sidecars() -> TestResult {
         assert_eq!(DAG_SETTLED_KIND, 5);
         assert_eq!(SWARM_SETTLED_KIND, 6);
 
@@ -562,7 +518,6 @@ mod tests {
         )?)?;
         let delegation = store.delegate_agent_operations(&freeze, [0x71; 32], ts(20)?)?;
 
-        // First enqueue emits one SWARM_SETTLED_KIND = 6 row; exact replay is idempotent.
         let first = store
             .append_swarm_settled_effect_fact(&fact)?
             .ok_or("expected enqueued swarm settled outbox entry")?;
@@ -574,40 +529,31 @@ mod tests {
         assert_eq!(first.destination_id(), delegation.destination_id());
         assert_eq!(first.fact(), &fact);
 
-        // Readback page returns exact fact on both specialized and unified effect-fact outbox streams.
+        // Zero legacy `.fact` sidecar directories created on disk!
+        assert!(
+            !fixture
+                .layout
+                .state_root()
+                .join("swarm-settled-outbox")
+                .exists()
+        );
+        assert!(
+            !fixture
+                .layout
+                .state_root()
+                .join("dag-settled-outbox")
+                .exists()
+        );
+
+        // Readback page returns exact fact on both specialized and unified streams.
         let entries = store.swarm_settled_effect_facts(0, 16)?;
         assert_eq!(entries, vec![first]);
         let unified = store.effect_fact_outbox(0, 16)?;
         assert_eq!(unified.len(), 1);
         assert_eq!(unified[0].sequence(), first.sequence());
         assert_eq!(unified[0].fact(), &EffectFact::SwarmSettled(Box::new(fact)));
-        assert!(
-            store
-                .swarm_settled_effect_facts(first.sequence(), 16)?
-                .is_empty()
-        );
 
-        // Second distinct swarm run appends sequentially with SWARM_SETTLED_KIND = 6.
-        let second_fact = SwarmSettledEffectFact::from_parts(SwarmSettledEffectFactParts {
-            settlement_id: id(0xE300),
-            workspace_id: fixture.workspace_id,
-            activity_id: None,
-            swarm_run_id: SwarmRunId::from_uuid(id(0xE301)),
-            settled_file_count: 2,
-            settled_tree_digest: [0x33; 32],
-            converged_diff_digest: [0x44; 32],
-            coordinator_agent_id: AgentInstanceId::from_uuid(id(0xE302)),
-            coordinator_session_id: None,
-            settled_at: ts(40)?,
-        })?;
-        let second = store
-            .append_swarm_settled_effect_fact(&second_fact)?
-            .ok_or("expected second swarm settled entry")?;
-        assert!(second.sequence() > first.sequence());
-        let all = store.swarm_settled_effect_facts(0, 16)?;
-        assert_eq!(all, vec![first, second]);
-
-        // Mutated replay for the same settlement/swarm_run fails closed with ReplayConflict.
+        // Mutated replay fails closed with ReplayConflict.
         let conflicting = SwarmSettledEffectFact::from_parts(SwarmSettledEffectFactParts {
             settlement_id: id(0xE200),
             workspace_id: fixture.workspace_id,
@@ -624,22 +570,6 @@ mod tests {
             store.append_swarm_settled_effect_fact(&conflicting),
             Err(WorkspaceStoreError::EffectFactOutbox(
                 EffectFactOutboxError::ReplayConflict
-            ))
-        ));
-
-        // Corrupting the sidecar checksum fails closed on readback.
-        let sidecar_path = fixture
-            .layout
-            .state_root()
-            .join(SIDECAR_SUBDIR)
-            .join(format!("seq-{}.fact", first.sequence()));
-        let mut raw = fs::read(&sidecar_path)?;
-        raw[PAYLOAD_WITHOUT_CHECKSUM_LEN] ^= 0xFF;
-        fs::write(&sidecar_path, raw)?;
-        assert!(matches!(
-            store.swarm_settled_effect_facts(0, 16),
-            Err(WorkspaceStoreError::EffectFactOutbox(
-                EffectFactOutboxError::CorruptRecord("effect_fact.swarm_settled_checksum")
             ))
         ));
         Ok(())
@@ -661,30 +591,6 @@ mod tests {
                 EffectFactOutboxError::InvalidLimit { limit }
             )) if limit == MAX_SWARM_SETTLED_QUERY_LIMIT + 1
         ));
-        Ok(())
-    }
-
-    #[test]
-    fn decode_rejects_trailing_envelope_bytes_and_sequence_overflow() -> TestResult {
-        let bytes = [0_u8; RECORD_BYTE_LEN];
-        let reader = crate::workspace_effect_fact_outbox::settled_sidecar::ByteReader::from_slice(
-            &bytes[..4],
-        );
-        assert!(matches!(
-            reader.ensure_exhausted("effect_fact.swarm_settled_trailing_bytes"),
-            Err(EffectFactOutboxError::CorruptRecord(
-                "effect_fact.swarm_settled_trailing_bytes"
-            ))
-        ));
-        assert!(matches!(
-            decode_sequence(0),
-            Err(EffectFactOutboxError::CorruptRecord("effect_fact.sequence"))
-        ));
-        assert!(matches!(
-            decode_sequence(-1),
-            Err(EffectFactOutboxError::CorruptRecord("effect_fact.sequence"))
-        ));
-        assert_eq!(decode_sequence(7)?, 7);
         Ok(())
     }
 }

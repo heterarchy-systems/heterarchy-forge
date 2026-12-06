@@ -3,11 +3,8 @@ use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
-use forge_domain::TreeChangeSetIntent;
 use forge_domain::{
-    AbandonDiffEvidence, ActivityId, BeginDiffEvidence, BeginDiffPurge, BeginFileMutation,
-    ChangeSetId, CompleteDiffEvidence, CompleteDiffPurge, DiffArtifactInventoryName,
+    ActivityId, BeginDiffPurge, ChangeSetId, CompleteDiffPurge, DiffArtifactInventoryName,
     DiffArtifactRelativePath, DiffAttribution, DiffByteCount, DiffChangeKind, DiffContractVersions,
     DiffEntrySubject, DiffEntrySummary, DiffEvidenceState, DiffEvidenceTimestamps, DiffId,
     DiffLineCount, DiffListLimit, DiffOrigin, DiffPayloadHash, DiffPayloadProjection,
@@ -20,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, params, 
 use thiserror::Error;
 use uuid::Uuid;
 
-pub(crate) const EXPECTED_DIFF_EVIDENCE_TABLE_SQL: &str = "CREATE TABLE diff_evidence (diff_id BLOB PRIMARY KEY NOT NULL CHECK(length(diff_id) = 16), changeset_id BLOB NOT NULL UNIQUE REFERENCES change_sets(changeset_id), workspace_id BLOB NOT NULL REFERENCES workspace(workspace_id), activity_id BLOB NOT NULL REFERENCES activities(activity_id), origin_kind INTEGER NOT NULL CHECK(origin_kind IN (0, 1)), mutation_id BLOB UNIQUE REFERENCES file_mutations(mutation_id) CHECK(mutation_id IS NULL OR length(mutation_id) = 16), state INTEGER NOT NULL CHECK(state IN (0, 1, 2, 3, 4, 5)), render_kind INTEGER NOT NULL CHECK(render_kind IN (0, 1, 2, 3)), pending_relative_path BLOB CHECK(pending_relative_path IS NULL OR length(pending_relative_path) BETWEEN 1 AND 4096), artifact_relative_path BLOB CHECK(artifact_relative_path IS NULL OR length(artifact_relative_path) BETWEEN 1 AND 4096), compressed_hash BLOB CHECK(compressed_hash IS NULL OR length(compressed_hash) = 32), uncompressed_hash BLOB CHECK(uncompressed_hash IS NULL OR length(uncompressed_hash) = 32), compressed_size INTEGER CHECK(compressed_size IS NULL OR compressed_size >= 0), uncompressed_size INTEGER CHECK(uncompressed_size IS NULL OR uncompressed_size >= 0), renderer_version INTEGER NOT NULL CHECK(renderer_version >= 1), redaction_policy_version INTEGER NOT NULL CHECK(redaction_policy_version >= 1), created_at_ms INTEGER NOT NULL CHECK(created_at_ms >= 0), updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms >= 0), revision INTEGER NOT NULL CHECK(revision >= 1), CHECK((origin_kind = 0 AND mutation_id IS NOT NULL) OR (origin_kind = 1 AND mutation_id IS NULL)), CHECK((state = 0 AND render_kind = 0 AND pending_relative_path IS NOT NULL AND artifact_relative_path IS NOT NULL AND compressed_hash IS NOT NULL AND uncompressed_hash IS NOT NULL AND compressed_size IS NOT NULL AND uncompressed_size IS NOT NULL) OR (state = 0 AND render_kind IN (1, 2, 3) AND pending_relative_path IS NULL AND artifact_relative_path IS NULL AND compressed_hash IS NULL AND uncompressed_hash IS NULL AND compressed_size IS NULL AND uncompressed_size IS NULL) OR (state IN (1, 4) AND render_kind = 0 AND pending_relative_path IS NULL AND artifact_relative_path IS NOT NULL AND compressed_hash IS NOT NULL AND uncompressed_hash IS NOT NULL AND compressed_size IS NOT NULL AND uncompressed_size IS NOT NULL) OR (state = 2 AND render_kind IN (1, 2, 3) AND pending_relative_path IS NULL AND artifact_relative_path IS NULL AND compressed_hash IS NULL AND uncompressed_hash IS NULL AND compressed_size IS NULL AND uncompressed_size IS NULL) OR (state IN (3, 5) AND pending_relative_path IS NULL AND artifact_relative_path IS NULL AND compressed_hash IS NULL AND uncompressed_hash IS NULL AND compressed_size IS NULL AND uncompressed_size IS NULL)))";
+pub(crate) const EXPECTED_DIFF_EVIDENCE_TABLE_SQL: &str = "CREATE TABLE diff_evidence (diff_id BLOB PRIMARY KEY NOT NULL CHECK(length(diff_id) = 16), changeset_id BLOB NOT NULL UNIQUE CHECK(length(changeset_id) = 16), workspace_id BLOB NOT NULL REFERENCES workspace(workspace_id), activity_id BLOB NOT NULL REFERENCES activities(activity_id), origin_kind INTEGER NOT NULL CHECK(origin_kind IN (0, 1)), mutation_id BLOB UNIQUE CHECK(mutation_id IS NULL OR length(mutation_id) = 16), state INTEGER NOT NULL CHECK(state IN (0, 1, 2, 3, 4, 5)), render_kind INTEGER NOT NULL CHECK(render_kind IN (0, 1, 2, 3)), pending_relative_path BLOB CHECK(pending_relative_path IS NULL OR length(pending_relative_path) BETWEEN 1 AND 4096), artifact_relative_path BLOB CHECK(artifact_relative_path IS NULL OR length(artifact_relative_path) BETWEEN 1 AND 4096), compressed_hash BLOB CHECK(compressed_hash IS NULL OR length(compressed_hash) = 32), uncompressed_hash BLOB CHECK(uncompressed_hash IS NULL OR length(uncompressed_hash) = 32), compressed_size INTEGER CHECK(compressed_size IS NULL OR compressed_size >= 0), uncompressed_size INTEGER CHECK(uncompressed_size IS NULL OR uncompressed_size >= 0), renderer_version INTEGER NOT NULL CHECK(renderer_version >= 1), redaction_policy_version INTEGER NOT NULL CHECK(redaction_policy_version >= 1), created_at_ms INTEGER NOT NULL CHECK(created_at_ms >= 0), updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms >= 0), revision INTEGER NOT NULL CHECK(revision >= 1), CHECK((origin_kind = 0 AND mutation_id IS NOT NULL) OR (origin_kind = 1 AND mutation_id IS NULL)), CHECK((state = 0 AND render_kind = 0 AND pending_relative_path IS NOT NULL AND artifact_relative_path IS NOT NULL AND compressed_hash IS NOT NULL AND uncompressed_hash IS NOT NULL AND compressed_size IS NOT NULL AND uncompressed_size IS NOT NULL) OR (state = 0 AND render_kind IN (1, 2, 3) AND pending_relative_path IS NULL AND artifact_relative_path IS NULL AND compressed_hash IS NULL AND uncompressed_hash IS NULL AND compressed_size IS NULL AND uncompressed_size IS NULL) OR (state IN (1, 4) AND render_kind = 0 AND pending_relative_path IS NULL AND artifact_relative_path IS NOT NULL AND compressed_hash IS NOT NULL AND uncompressed_hash IS NOT NULL AND compressed_size IS NOT NULL AND uncompressed_size IS NOT NULL) OR (state = 2 AND render_kind IN (1, 2, 3) AND pending_relative_path IS NULL AND artifact_relative_path IS NULL AND compressed_hash IS NULL AND uncompressed_hash IS NULL AND compressed_size IS NULL AND uncompressed_size IS NULL) OR (state IN (3, 5) AND pending_relative_path IS NULL AND artifact_relative_path IS NULL AND compressed_hash IS NULL AND uncompressed_hash IS NULL AND compressed_size IS NULL AND uncompressed_size IS NULL)))";
 pub(crate) const EXPECTED_DIFF_ENTRIES_TABLE_SQL: &str = "CREATE TABLE diff_entries (diff_id BLOB NOT NULL REFERENCES diff_evidence(diff_id), ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 255), subject_kind INTEGER NOT NULL CHECK(subject_kind IN (0, 1)), primary_path BLOB NOT NULL CHECK(length(primary_path) BETWEEN 1 AND 4096), secondary_path BLOB CHECK(secondary_path IS NULL OR length(secondary_path) BETWEEN 1 AND 4096), kind INTEGER NOT NULL CHECK(kind IN (0, 1, 2, 3)), additions INTEGER NOT NULL CHECK(additions >= 0), deletions INTEGER NOT NULL CHECK(deletions >= 0), PRIMARY KEY(diff_id, ordinal), CHECK((kind = 3 AND secondary_path IS NOT NULL) OR (kind IN (0, 1, 2) AND secondary_path IS NULL)))";
 pub(crate) const EXPECTED_DIFF_ACTIVITY_INDEX_SQL: &str = "CREATE INDEX diff_evidence_activity_created_idx ON diff_evidence(activity_id, created_at_ms DESC, diff_id DESC)";
 pub(crate) const EXPECTED_DIFF_STATE_INDEX_SQL: &str =
@@ -154,15 +151,66 @@ const HEADER_QUERY: &str = "SELECT
         e.state, e.render_kind, e.pending_relative_path, e.artifact_relative_path,
         e.compressed_hash, e.uncompressed_hash, e.compressed_size, e.uncompressed_size,
         e.renderer_version, e.redaction_policy_version, e.created_at_ms, e.updated_at_ms,
-        e.revision,
-        c.changeset_id IS NOT NULL AND e.workspace_id = c.workspace_id,
-        COALESCE(e.activity_id = c.activity_id, 0),
-        CASE WHEN e.origin_kind = 0 THEN m.mutation_id IS NOT NULL AND e.changeset_id = m.changeset_id
-             ELSE e.mutation_id IS NULL END,
-        COALESCE(c.state, -1)
-    FROM diff_evidence AS e
-    LEFT JOIN change_sets AS c ON c.changeset_id = e.changeset_id
-    LEFT JOIN file_mutations AS m ON m.mutation_id = e.mutation_id";
+        e.revision
+    FROM diff_evidence AS e";
+
+const DIFF_EVIDENCE_COPY_COLUMNS_SQL: &str = "diff_id, changeset_id, workspace_id, activity_id, origin_kind, mutation_id, state, render_kind, pending_relative_path, artifact_relative_path, compressed_hash, uncompressed_hash, compressed_size, uncompressed_size, renderer_version, redaction_policy_version, created_at_ms, updated_at_ms, revision";
+
+/// Rebuild `diff_evidence` when migrating from legacy schemas whose DDL still
+/// carried `REFERENCES change_sets(changeset_id)` / `REFERENCES file_mutations(mutation_id)`.
+/// Caller must run inside the migration transaction with `foreign_keys = OFF` and
+/// `legacy_alter_table = ON`.
+pub(crate) fn migrate_v78_drop_changeset_fks(
+    transaction: &Transaction<'_>,
+) -> Result<(), DiffStoreError> {
+    const STAGING: &str = "diff_evidence_v78_migration";
+    let existing_sql: Option<String> = transaction
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'diff_evidence'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(existing_sql) = existing_sql else {
+        create_schema(transaction)?;
+        return Ok(());
+    };
+    let quoted_expected = EXPECTED_DIFF_EVIDENCE_TABLE_SQL.replacen(
+        "CREATE TABLE diff_evidence (",
+        "CREATE TABLE \"diff_evidence\" (",
+        1,
+    );
+    if normalized_sql(&existing_sql) == normalized_sql(EXPECTED_DIFF_EVIDENCE_TABLE_SQL)
+        || normalized_sql(&existing_sql) == normalized_sql(&quoted_expected)
+    {
+        let has_retention: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'diff_evidence_retention_idx')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_retention {
+            create_retention_index(transaction)?;
+        }
+        return Ok(());
+    }
+    let create_sql = EXPECTED_DIFF_EVIDENCE_TABLE_SQL.replacen(
+        "CREATE TABLE diff_evidence (",
+        "CREATE TABLE diff_evidence_v78_migration (",
+        1,
+    );
+    transaction.execute_batch(&create_sql)?;
+    let copy_sql = format!(
+        "INSERT INTO {STAGING} ({DIFF_EVIDENCE_COPY_COLUMNS_SQL}) \
+         SELECT {DIFF_EVIDENCE_COPY_COLUMNS_SQL} FROM diff_evidence"
+    );
+    transaction.execute(&copy_sql, [])?;
+    transaction.execute_batch("DROP TABLE diff_evidence")?;
+    transaction.execute_batch(&format!("ALTER TABLE {STAGING} RENAME TO diff_evidence"))?;
+    transaction.execute_batch(EXPECTED_DIFF_ACTIVITY_INDEX_SQL)?;
+    transaction.execute_batch(EXPECTED_DIFF_STATE_INDEX_SQL)?;
+    create_retention_index(transaction)?;
+    Ok(())
+}
 
 pub(crate) fn create_schema(connection: &Connection) -> Result<(), DiffStoreError> {
     create_diff_core_schema(connection)?;
@@ -288,211 +336,8 @@ pub(crate) fn validate_diff_core_schema(connection: &Connection) -> Result<(), D
         "diff_evidence_state_updated_idx",
         &["state", "updated_at_ms", "diff_id"],
     )?;
-    validate_foreign_keys(connection, "diff_evidence", 4)?;
+    validate_foreign_keys(connection, "diff_evidence", 2)?;
     validate_foreign_keys(connection, "diff_entries", 1)
-}
-
-pub(crate) fn begin(
-    transaction: &Transaction<'_>,
-    file_command: &BeginFileMutation,
-    command: &BeginDiffEvidence,
-) -> Result<RegisteredDiffEvidence, DiffStoreError> {
-    validate_file_begin_linkage(file_command, command)?;
-    insert_begin(transaction, command)
-}
-
-#[cfg(test)]
-pub(crate) fn begin_tree(
-    transaction: &Transaction<'_>,
-    tree_intent: &TreeChangeSetIntent,
-    command: &BeginDiffEvidence,
-) -> Result<RegisteredDiffEvidence, DiffStoreError> {
-    validate_tree_begin_linkage(tree_intent, command)?;
-    insert_begin(transaction, command)
-}
-
-#[cfg(test)]
-pub(crate) fn inspect_tree(
-    connection: &Connection,
-    tree_intent: &TreeChangeSetIntent,
-    command: &BeginDiffEvidence,
-) -> Result<Option<RegisteredDiffEvidence>, DiffStoreError> {
-    validate_tree_begin_linkage(tree_intent, command)?;
-    let existing = get_by_change_set(connection, tree_intent.attribution().id())?;
-    match existing {
-        Some(record) if record_matches_begin(&record, command) => Ok(Some(record)),
-        Some(_) => Err(DiffStoreError::IdentityConflict),
-        None => Ok(None),
-    }
-}
-
-fn insert_begin(
-    transaction: &Transaction<'_>,
-    command: &BeginDiffEvidence,
-) -> Result<RegisteredDiffEvidence, DiffStoreError> {
-    let attribution = command.attribution();
-    if crate::workspace_goal_deletion::artifact_identity_is_pending(
-        transaction,
-        crate::workspace_goal_deletion::GoalDeletionArtifactIdentity::Diff(attribution.id()),
-    )? {
-        return Err(DiffStoreError::IdentityConflict);
-    }
-    if let Some(existing) = get_by_change_set(transaction, attribution.change_set_id())? {
-        return if record_matches_begin(&existing, command) {
-            Ok(existing)
-        } else {
-            Err(DiffStoreError::IdentityConflict)
-        };
-    }
-    if get_by_id(transaction, attribution.id())?.is_some() {
-        return Err(DiffStoreError::IdentityConflict);
-    }
-
-    let encoded = encode_payload(command.payload())?;
-    let diff_id = attribution.id().into_uuid().into_bytes();
-    let change_set_id = attribution.change_set_id().into_uuid().into_bytes();
-    let workspace_id = attribution.workspace_id().into_uuid().into_bytes();
-    let activity_id = attribution.activity_id().into_uuid().into_bytes();
-    let (origin_kind, mutation_id) = match attribution.origin() {
-        DiffOrigin::FileMutation(id) => (0_i64, Some(id.into_uuid().into_bytes())),
-        DiffOrigin::TreeChangeSet => (1_i64, None),
-    };
-    transaction.execute(
-        "INSERT INTO diff_evidence (
-            diff_id, changeset_id, workspace_id, activity_id, origin_kind, mutation_id,
-            state, render_kind, pending_relative_path, artifact_relative_path,
-            compressed_hash, uncompressed_hash, compressed_size, uncompressed_size,
-            renderer_version, redaction_policy_version, created_at_ms, updated_at_ms, revision
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17, ?18)",
-        params![
-            diff_id.as_slice(),
-            change_set_id.as_slice(),
-            workspace_id.as_slice(),
-            activity_id.as_slice(),
-            origin_kind,
-            mutation_id.as_ref().map(<[u8; 16]>::as_slice),
-            encoded.state,
-            encoded.render_kind,
-            encoded.pending_path.as_deref(),
-            encoded.artifact_path.as_deref(),
-            encoded.compressed_hash.as_deref(),
-            encoded.uncompressed_hash.as_deref(),
-            encoded.compressed_size,
-            encoded.uncompressed_size,
-            i64::from(command.versions().renderer().get()),
-            i64::from(command.versions().redaction_policy().get()),
-            command.observed_at().get(),
-            DiffRevision::INITIAL.get(),
-        ],
-    )?;
-    for (ordinal, entry) in command.entries().iter().enumerate() {
-        let ordinal = i64::try_from(ordinal).map_err(|_| DiffStoreError::SizeOverflow)?;
-        transaction.execute(
-            "INSERT INTO diff_entries (
-                diff_id, ordinal, subject_kind, primary_path, secondary_path, kind, additions, deletions
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                diff_id.as_slice(),
-                ordinal,
-                encode_entry_subject(entry.subject()),
-                entry.primary_path().as_path().as_os_str().as_bytes(),
-                entry.secondary_path().map(|path| path.as_path().as_os_str().as_bytes()),
-                encode_change_kind(entry.kind()),
-                i64::from(entry.additions().get()),
-                i64::from(entry.deletions().get()),
-            ],
-        )?;
-    }
-    get_by_id(transaction, attribution.id())?.ok_or(DiffStoreError::RecordMissing)
-}
-
-pub(crate) fn complete(
-    transaction: &Transaction<'_>,
-    command: &CompleteDiffEvidence,
-) -> Result<(), DiffStoreError> {
-    let current = get_by_id(transaction, command.id())?.ok_or(DiffStoreError::RecordMissing)?;
-    if current.state() != DiffEvidenceState::Intent {
-        return Err(DiffStoreError::Terminal);
-    }
-    if current.revision() != command.expected_revision() {
-        return Err(DiffStoreError::RevisionConflict);
-    }
-    if command.observed_at().get() < current.created_at().get() {
-        return Err(DiffStoreError::TimestampOrder);
-    }
-    if !valid_completion(current.payload(), command.payload()) {
-        return Err(DiffStoreError::InvalidTransition);
-    }
-    let next_revision = current
-        .revision()
-        .checked_next()
-        .map_err(|_| DiffStoreError::RevisionOverflow)?;
-    let encoded = encode_payload(command.payload())?;
-    let diff_id = command.id().into_uuid().into_bytes();
-    let changed = transaction.execute(
-        "UPDATE diff_evidence
-         SET state = ?1, render_kind = ?2, pending_relative_path = ?3,
-             artifact_relative_path = ?4, compressed_hash = ?5, uncompressed_hash = ?6,
-             compressed_size = ?7, uncompressed_size = ?8, updated_at_ms = ?9, revision = ?10
-         WHERE diff_id = ?11 AND state = 0 AND revision = ?12",
-        params![
-            encoded.state,
-            encoded.render_kind,
-            encoded.pending_path.as_deref(),
-            encoded.artifact_path.as_deref(),
-            encoded.compressed_hash.as_deref(),
-            encoded.uncompressed_hash.as_deref(),
-            encoded.compressed_size,
-            encoded.uncompressed_size,
-            command.observed_at().get(),
-            next_revision.get(),
-            diff_id.as_slice(),
-            command.expected_revision().get(),
-        ],
-    )?;
-    if changed != 1 {
-        return Err(DiffStoreError::RevisionConflict);
-    }
-    Ok(())
-}
-
-pub(crate) fn abandon(
-    transaction: &Transaction<'_>,
-    command: AbandonDiffEvidence,
-) -> Result<(), DiffStoreError> {
-    let current = get_by_id(transaction, command.id())?.ok_or(DiffStoreError::RecordMissing)?;
-    if current.state() != DiffEvidenceState::Intent {
-        return Err(DiffStoreError::Terminal);
-    }
-    if current.revision() != command.expected_revision() {
-        return Err(DiffStoreError::RevisionConflict);
-    }
-    if command.observed_at().get() < current.created_at().get() {
-        return Err(DiffStoreError::TimestampOrder);
-    }
-    let next_revision = current
-        .revision()
-        .checked_next()
-        .map_err(|_| DiffStoreError::RevisionOverflow)?;
-    let diff_id = command.id().into_uuid().into_bytes();
-    let changed = transaction.execute(
-        "UPDATE diff_evidence
-         SET state = 3, pending_relative_path = NULL, artifact_relative_path = NULL,
-             compressed_hash = NULL, uncompressed_hash = NULL,
-             compressed_size = NULL, uncompressed_size = NULL,
-             updated_at_ms = ?1, revision = ?2
-         WHERE diff_id = ?3 AND state = 0 AND revision = ?4",
-        params![
-            command.observed_at().get(),
-            next_revision.get(),
-            diff_id.as_slice(),
-            command.expected_revision().get(),
-        ],
-    )?;
-    if changed != 1 {
-        return Err(DiffStoreError::RevisionConflict);
-    }
-    Ok(())
 }
 
 pub(crate) fn get_by_id(
@@ -501,14 +346,6 @@ pub(crate) fn get_by_id(
 ) -> Result<Option<RegisteredDiffEvidence>, DiffStoreError> {
     let id = id.into_uuid().into_bytes();
     query_one(connection, "WHERE e.diff_id = ?1", id.as_slice())
-}
-
-pub(crate) fn get_by_change_set(
-    connection: &Connection,
-    id: ChangeSetId,
-) -> Result<Option<RegisteredDiffEvidence>, DiffStoreError> {
-    let id = id.into_uuid().into_bytes();
-    query_one(connection, "WHERE e.changeset_id = ?1", id.as_slice())
 }
 
 pub(crate) fn list_by_activity(
@@ -551,13 +388,8 @@ fn validate_doctor_relationships(connection: &Connection) -> Result<(), DiffStor
         "SELECT EXISTS(
             SELECT 1
             FROM diff_evidence AS e
-            LEFT JOIN change_sets AS c ON c.changeset_id = e.changeset_id
-            LEFT JOIN file_mutations AS m ON m.mutation_id = e.mutation_id
-            WHERE c.changeset_id IS NULL
-               OR NOT EXISTS (SELECT 1 FROM diff_entries AS d WHERE d.diff_id = e.diff_id)
-               OR e.workspace_id != c.workspace_id
-               OR e.activity_id != c.activity_id
-               OR (e.origin_kind = 0 AND (m.mutation_id IS NULL OR e.changeset_id != m.changeset_id))
+            WHERE NOT EXISTS (SELECT 1 FROM diff_entries AS d WHERE d.diff_id = e.diff_id)
+               OR (e.origin_kind = 0 AND e.mutation_id IS NULL)
                OR (e.origin_kind = 1 AND e.mutation_id IS NOT NULL)
         )",
         [],
@@ -988,11 +820,7 @@ fn decode_header_inner(row: &Row<'_>) -> Result<DecodedDiffHeader, DiffStoreErro
         decode_uuid("diff.activity_id", &row.get::<_, Vec<u8>>(11)?).map(ActivityId::from_uuid)?;
     let change_set_id = decode_uuid("diff.changeset_id", &row.get::<_, Vec<u8>>(12)?)
         .map(ChangeSetId::from_uuid)?;
-    if id != DiffId::for_change_set(change_set_id)
-        || row.get::<_, i64>(28)? != 1
-        || row.get::<_, i64>(29)? != 1
-        || row.get::<_, i64>(30)? != 1
-    {
+    if id != DiffId::for_change_set(change_set_id) {
         return Err(DiffStoreError::CorruptRecord("diff.attribution"));
     }
     let origin = match (row.get::<_, i64>(13)?, row.get::<_, Option<Vec<u8>>>(14)?) {
@@ -1028,7 +856,6 @@ fn decode_header_inner(row: &Row<'_>) -> Result<DecodedDiffHeader, DiffStoreErro
             uncompressed_size: row.get(22)?,
         },
     )?;
-    validate_change_set_state(state, row.get(31)?)?;
     let renderer_version = decode_u32("diff.renderer_version", row.get(23)?).and_then(|value| {
         DiffRendererVersion::new(value)
             .map_err(|_| DiffStoreError::CorruptRecord("diff.renderer_version"))
@@ -1150,195 +977,7 @@ fn decode_entry_row(
         .map_err(|_| DiffStoreError::CorruptRecord("diff.entry.shape"))
 }
 
-fn validate_file_begin_linkage(
-    file_command: &BeginFileMutation,
-    command: &BeginDiffEvidence,
-) -> Result<(), DiffStoreError> {
-    let attribution = command.attribution();
-    let expected_kind = match file_command.kind() {
-        forge_domain::FileMutationKind::Create => DiffChangeKind::Created,
-        forge_domain::FileMutationKind::Replace => DiffChangeKind::Modified,
-        forge_domain::FileMutationKind::Delete => DiffChangeKind::Deleted,
-    };
-    let expected_origin = DiffOrigin::FileMutation(file_command.mutation_id());
-    let [entry] = command.entries() else {
-        return Err(DiffStoreError::AttributionMismatch);
-    };
-    if attribution.id() != DiffId::for_change_set(file_command.change_set_id())
-        || attribution.change_set_id() != file_command.change_set_id()
-        || attribution.origin() != expected_origin
-        || attribution.workspace_id() != file_command.workspace_id()
-        || attribution.activity_id() != file_command.activity_id()
-        || entry.subject() != DiffEntrySubject::File
-        || entry.primary_path() != file_command.path()
-        || entry.secondary_path().is_some()
-        || entry.kind() != expected_kind
-        || command.observed_at() != file_command.observed_at()
-    {
-        return Err(DiffStoreError::AttributionMismatch);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
-fn validate_tree_begin_linkage(
-    tree_intent: &TreeChangeSetIntent,
-    command: &BeginDiffEvidence,
-) -> Result<(), DiffStoreError> {
-    let attribution = command.attribution();
-    let change_set = tree_intent.attribution();
-    if attribution.id() != DiffId::for_change_set(change_set.id())
-        || attribution.change_set_id() != change_set.id()
-        || attribution.origin() != DiffOrigin::TreeChangeSet
-        || attribution.workspace_id() != change_set.workspace_id()
-        || attribution.activity_id() != change_set.activity_id()
-        || command.observed_at() != tree_intent.observed_at()
-        || command.entries() != tree_intent.diff_entries()
-        || !valid_tree_begin_payload(command.versions(), command.payload(), command.entries())
-    {
-        return Err(DiffStoreError::AttributionMismatch);
-    }
-    Ok(())
-}
-
-/// Tree Diff text is truthful only when every entry is a file modification,
-/// because one aggregate text artifact cannot describe directory, move, or
-/// delete effects. V1 keeps the historical structured summary contract for
-/// arbitrary validated tree plans. V2 adds text and its explicit oversized
-/// fallback for patch-only plans.
-#[cfg(test)]
-fn valid_tree_begin_payload(
-    versions: DiffContractVersions,
-    payload: &DiffPayloadProjection,
-    entries: &[DiffEntrySummary],
-) -> bool {
-    match (versions, payload) {
-        (
-            DiffContractVersions::V1,
-            DiffPayloadProjection::IntentSummary {
-                render_kind: DiffRenderKind::Structured,
-            },
-        ) => true,
-        (
-            DiffContractVersions::V2,
-            DiffPayloadProjection::IntentText { .. }
-            | DiffPayloadProjection::IntentSummary {
-                render_kind: DiffRenderKind::Oversized,
-            },
-        ) => entries.iter().all(is_patch_only_file_modified_entry),
-        _ => false,
-    }
-}
-
-#[cfg(test)]
-const fn is_patch_only_file_modified_entry(entry: &DiffEntrySummary) -> bool {
-    matches!(entry.subject(), DiffEntrySubject::File)
-        && entry.secondary_path().is_none()
-        && matches!(entry.kind(), DiffChangeKind::Modified)
-}
-
-fn record_matches_begin(record: &RegisteredDiffEvidence, command: &BeginDiffEvidence) -> bool {
-    record.id() == command.attribution().id()
-        && record.workspace_id() == command.attribution().workspace_id()
-        && record.activity_id() == command.attribution().activity_id()
-        && record.change_set_id() == command.attribution().change_set_id()
-        && record.origin() == command.attribution().origin()
-        && record.entries() == command.entries()
-        && record.renderer_version() == command.versions().renderer()
-        && record.redaction_policy_version() == command.versions().redaction_policy()
-        && payload_matches_begin(record.payload(), command.payload())
-}
-
-fn payload_matches_begin(current: &DiffPayloadProjection, intent: &DiffPayloadProjection) -> bool {
-    if current == intent {
-        return true;
-    }
-    match (current, intent) {
-        (
-            DiffPayloadProjection::Ready {
-                relative_path,
-                compressed_hash,
-                uncompressed_hash,
-                compressed_size,
-                uncompressed_size,
-            }
-            | DiffPayloadProjection::PurgePending {
-                relative_path,
-                compressed_hash,
-                uncompressed_hash,
-                compressed_size,
-                uncompressed_size,
-            },
-            DiffPayloadProjection::IntentText {
-                final_relative_path,
-                compressed_hash: intended_compressed_hash,
-                uncompressed_hash: intended_uncompressed_hash,
-                compressed_size: intended_compressed_size,
-                uncompressed_size: intended_uncompressed_size,
-                ..
-            },
-        ) => {
-            relative_path == final_relative_path
-                && compressed_hash == intended_compressed_hash
-                && uncompressed_hash == intended_uncompressed_hash
-                && compressed_size == intended_compressed_size
-                && uncompressed_size == intended_uncompressed_size
-        }
-        (
-            DiffPayloadProjection::SummaryOnly { render_kind }
-            | DiffPayloadProjection::Abandoned { render_kind }
-            | DiffPayloadProjection::Tombstoned { render_kind },
-            DiffPayloadProjection::IntentSummary {
-                render_kind: intended,
-            },
-        ) => render_kind == intended,
-        (
-            DiffPayloadProjection::Abandoned { render_kind },
-            DiffPayloadProjection::IntentText { .. },
-        )
-        | (
-            DiffPayloadProjection::Tombstoned { render_kind },
-            DiffPayloadProjection::IntentText { .. },
-        ) => *render_kind == DiffRenderKind::Text,
-        _ => false,
-    }
-}
-
-fn valid_completion(intent: &DiffPayloadProjection, terminal: &DiffPayloadProjection) -> bool {
-    match (intent, terminal) {
-        (
-            DiffPayloadProjection::IntentText {
-                final_relative_path,
-                compressed_hash,
-                uncompressed_hash,
-                compressed_size,
-                uncompressed_size,
-                ..
-            },
-            DiffPayloadProjection::Ready {
-                relative_path,
-                compressed_hash: terminal_compressed_hash,
-                uncompressed_hash: terminal_uncompressed_hash,
-                compressed_size: terminal_compressed_size,
-                uncompressed_size: terminal_uncompressed_size,
-            },
-        ) => {
-            final_relative_path == relative_path
-                && compressed_hash == terminal_compressed_hash
-                && uncompressed_hash == terminal_uncompressed_hash
-                && compressed_size == terminal_compressed_size
-                && uncompressed_size == terminal_uncompressed_size
-        }
-        (
-            DiffPayloadProjection::IntentSummary { render_kind },
-            DiffPayloadProjection::SummaryOnly {
-                render_kind: terminal,
-            },
-        ) => render_kind == terminal,
-        _ => false,
-    }
-}
-
 #[derive(Debug)]
 struct EncodedPayload {
     state: i64,
@@ -1351,6 +990,7 @@ struct EncodedPayload {
     uncompressed_size: Option<i64>,
 }
 
+#[cfg(test)]
 fn encode_payload(value: &DiffPayloadProjection) -> Result<EncodedPayload, DiffStoreError> {
     let empty = || EncodedPayload {
         state: encode_state(value.state()),
@@ -1410,10 +1050,12 @@ fn encode_payload(value: &DiffPayloadProjection) -> Result<EncodedPayload, DiffS
     }
 }
 
+#[cfg(test)]
 fn path_bytes(path: &DiffArtifactRelativePath) -> Vec<u8> {
     path.as_path().as_os_str().as_bytes().to_vec()
 }
 
+#[cfg(test)]
 fn size_to_i64(value: DiffByteCount) -> Result<i64, DiffStoreError> {
     i64::try_from(value.get()).map_err(|_| DiffStoreError::SizeOverflow)
 }
@@ -1668,6 +1310,7 @@ fn validate_optional_bounded_length(
     }
 }
 
+#[cfg(test)]
 const fn encode_state(value: DiffEvidenceState) -> i64 {
     match value {
         DiffEvidenceState::Intent => 0,
@@ -1691,6 +1334,7 @@ const fn decode_state(value: i64) -> Result<DiffEvidenceState, DiffStoreError> {
     }
 }
 
+#[cfg(test)]
 const fn encode_render_kind(value: DiffRenderKind) -> i64 {
     match value {
         DiffRenderKind::Text => 0,
@@ -1710,22 +1354,6 @@ const fn decode_render_kind(value: i64) -> Result<DiffRenderKind, DiffStoreError
     }
 }
 
-const fn encode_entry_subject(value: DiffEntrySubject) -> i64 {
-    match value {
-        DiffEntrySubject::File => 0,
-        DiffEntrySubject::Directory => 1,
-    }
-}
-
-const fn encode_change_kind(value: DiffChangeKind) -> i64 {
-    match value {
-        DiffChangeKind::Created => 0,
-        DiffChangeKind::Modified => 1,
-        DiffChangeKind::Deleted => 2,
-        DiffChangeKind::Moved => 3,
-    }
-}
-
 const fn decode_change_kind(value: i64) -> Result<DiffChangeKind, DiffStoreError> {
     match value {
         0 => Ok(DiffChangeKind::Created),
@@ -1733,28 +1361,6 @@ const fn decode_change_kind(value: i64) -> Result<DiffChangeKind, DiffStoreError
         2 => Ok(DiffChangeKind::Deleted),
         3 => Ok(DiffChangeKind::Moved),
         _ => Err(DiffStoreError::CorruptRecord("diff.entry.kind")),
-    }
-}
-
-fn validate_change_set_state(
-    diff_state: DiffEvidenceState,
-    change_set_state: i64,
-) -> Result<(), DiffStoreError> {
-    if matches!(
-        (diff_state, change_set_state),
-        (DiffEvidenceState::Intent, 0)
-            | (DiffEvidenceState::Abandoned, 2)
-            | (
-                DiffEvidenceState::Ready
-                    | DiffEvidenceState::SummaryOnly
-                    | DiffEvidenceState::PurgePending
-                    | DiffEvidenceState::Tombstoned,
-                1
-            )
-    ) {
-        Ok(())
-    } else {
-        Err(DiffStoreError::CorruptRecord("diff.changeset_state"))
     }
 }
 
@@ -1808,7 +1414,18 @@ fn validate_schema_sql(
         )
         .optional()?;
     let sql = sql.ok_or(DiffStoreError::CorruptRecord(name))?;
-    if normalized_sql(&sql) == normalized_sql(expected) {
+    let quoted = (object_type == "table").then(|| {
+        expected.replacen(
+            &format!("CREATE TABLE {name} ("),
+            &format!("CREATE TABLE \"{name}\" ("),
+            1,
+        )
+    });
+    if normalized_sql(&sql) == normalized_sql(expected)
+        || quoted
+            .as_deref()
+            .is_some_and(|expected_quoted| normalized_sql(&sql) == normalized_sql(expected_quoted))
+    {
         Ok(())
     } else {
         Err(DiffStoreError::CorruptRecord(name))
@@ -1866,20 +1483,14 @@ fn validate_foreign_keys(
 pub enum DiffStoreError {
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
-    #[error("Diff identity conflicts with an existing record")]
-    IdentityConflict,
     #[error("Diff record is missing")]
     RecordMissing,
-    #[error("Diff Evidence is terminal")]
-    Terminal,
     #[error("Diff Evidence revision is stale")]
     RevisionConflict,
     #[error("Diff Evidence revision overflowed")]
     RevisionOverflow,
     #[error("Diff Evidence timestamp precedes its durable intent")]
     TimestampOrder,
-    #[error("Diff Evidence attribution does not match its ChangeSet")]
-    AttributionMismatch,
     #[error("Diff Evidence payload transition is invalid")]
     InvalidTransition,
     #[error("Diff Evidence is protected by a durable Goal association")]
@@ -1895,11 +1506,7 @@ mod tests {
     use std::path::PathBuf;
 
     use forge_domain::{
-        ActivityLeaseRevision, ChangeSetAttribution, ChangeSetState, DiffArtifactRelativePath,
-        DiffAttribution, DiffByteCount, DiffChangeKind, DiffEntrySubject, DiffEvidenceState,
-        DiffPayloadHash, DiffRenderKind, FileContentHash, RuntimeInstanceId, TimestampMillis,
-        TreeChangeSetIntent, TreeChangeSetPlan, TreeMutationId, TreeMutationPlan,
-        WorkspaceRelativePath, WorkspaceRevision,
+        DiffArtifactRelativePath, DiffByteCount, DiffEvidenceState, DiffPayloadHash, DiffRenderKind,
     };
     use rusqlite::params;
     use uuid::Uuid;
@@ -1910,451 +1517,13 @@ mod tests {
         Ok(DiffArtifactRelativePath::new(PathBuf::from(value))?)
     }
 
-    fn tree_attribution(seed: u128) -> ChangeSetAttribution {
-        ChangeSetAttribution::new(
-            ChangeSetId::from_uuid(Uuid::from_u128(seed)),
-            WorkspaceId::from_uuid(Uuid::from_u128(0x100)),
-            WorkspaceRevision::INITIAL,
-            ActivityId::from_uuid(Uuid::from_u128(0x200)),
-            RuntimeInstanceId::from_uuid(Uuid::from_u128(seed + 1)),
-            ActivityLeaseRevision::INITIAL,
-        )
-    }
-
-    fn tree_plan(paths: &[&str]) -> Result<TreeChangeSetPlan, Box<dyn std::error::Error>> {
-        let mutations = paths
-            .iter()
-            .map(|value| {
-                Ok(TreeMutationPlan::update_file(
-                    WorkspaceRelativePath::new(PathBuf::from(value))?,
-                    FileContentHash::from_bytes([1; FileContentHash::BYTE_LEN]),
-                    FileContentHash::from_bytes([2; FileContentHash::BYTE_LEN]),
-                ))
-            })
-            .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
-        Ok(TreeChangeSetPlan::new(mutations)?)
-    }
-
-    fn tree_intent(
-        seed: u128,
-        paths: &[&str],
-    ) -> Result<TreeChangeSetIntent, Box<dyn std::error::Error>> {
-        let plan = tree_plan(paths)?;
-        let mutation_ids = (0..plan.mutations().len())
-            .map(|offset| TreeMutationId::from_uuid(Uuid::from_u128(seed + offset as u128 + 10)))
-            .collect();
-        Ok(TreeChangeSetIntent::from_plan(
-            tree_attribution(seed),
-            mutation_ids,
-            &plan,
-            TimestampMillis::new(1)?,
-        )?)
-    }
-
-    fn patch_intent_with_counts(
-        seed: u128,
-        additions: u32,
-        deletions: u32,
-    ) -> Result<TreeChangeSetIntent, Box<dyn std::error::Error>> {
-        let plan = tree_plan(&["src/lib.rs"])?;
-        let mutation_id = TreeMutationId::from_uuid(Uuid::from_u128(seed + 10));
-        let entry = DiffEntrySummary::new(
-            DiffEntrySubject::File,
-            WorkspaceRelativePath::new(PathBuf::from("src/lib.rs"))?,
-            None,
-            DiffChangeKind::Modified,
-            DiffLineCount::new(additions),
-            DiffLineCount::new(deletions),
-        )?;
-        Ok(TreeChangeSetIntent::from_plan_with_diff_entries(
-            tree_attribution(seed),
-            vec![mutation_id],
-            &plan,
-            TimestampMillis::new(1)?,
-            vec![entry],
-        )?)
-    }
-
-    fn tree_connection(
-        attribution: ChangeSetAttribution,
-    ) -> Result<Connection, Box<dyn std::error::Error>> {
-        let connection = doctor_connection()?;
-        connection.execute(
-            "INSERT INTO change_sets(
-                changeset_id, workspace_id, activity_id, state,
-                created_at_ms, updated_at_ms, revision
-             ) VALUES (?1, ?2, ?3, 0, 1, 1, 1)",
-            params![
-                attribution.id().into_uuid().as_bytes(),
-                attribution.workspace_id().into_uuid().as_bytes(),
-                attribution.activity_id().into_uuid().as_bytes(),
-            ],
-        )?;
-        Ok(connection)
-    }
-
-    fn mark_change_set_applied(
-        connection: &Connection,
-        id: ChangeSetId,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let changed = connection.execute(
-            "UPDATE change_sets SET state = 1, updated_at_ms = 2, revision = 2
-             WHERE changeset_id = ?1",
-            params![id.into_uuid().as_bytes()],
-        )?;
-        if changed != 1 {
-            return Err("tree ChangeSet fixture did not transition to Applied".into());
-        }
-        Ok(())
-    }
-
-    fn tree_command(
-        intent: &TreeChangeSetIntent,
-        versions: DiffContractVersions,
-        payload: DiffPayloadProjection,
-        entries: Vec<DiffEntrySummary>,
-    ) -> Result<BeginDiffEvidence, Box<dyn std::error::Error>> {
-        let attribution = intent.attribution();
-        let diff_attribution = DiffAttribution::for_tree_change_set(
-            DiffId::for_change_set(attribution.id()),
-            attribution.workspace_id(),
-            attribution.activity_id(),
-            attribution.id(),
-        );
-        tree_command_with_attribution(
-            diff_attribution,
-            intent.observed_at(),
-            versions,
-            payload,
-            entries,
-        )
-    }
-
-    fn tree_command_with_attribution(
-        attribution: DiffAttribution,
-        observed_at: TimestampMillis,
-        versions: DiffContractVersions,
-        payload: DiffPayloadProjection,
-        entries: Vec<DiffEntrySummary>,
-    ) -> Result<BeginDiffEvidence, Box<dyn std::error::Error>> {
-        Ok(BeginDiffEvidence::new(
-            attribution,
-            entries,
-            payload,
-            observed_at,
-            versions,
-        )?)
-    }
-
-    fn assert_tree_begin_rejected(
-        connection: &mut Connection,
-        intent: &TreeChangeSetIntent,
-        command: &BeginDiffEvidence,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let transaction = connection.transaction()?;
-        assert!(matches!(
-            begin_tree(&transaction, intent, command),
-            Err(DiffStoreError::AttributionMismatch)
-        ));
-        transaction.rollback()?;
-        Ok(())
-    }
-
-    fn text_payload(diff_id: DiffId) -> Result<DiffPayloadProjection, Box<dyn std::error::Error>> {
-        Ok(DiffPayloadProjection::IntentText {
-            pending_relative_path: artifact(&format!("diffs/.diff-{diff_id}.pending"))?,
-            final_relative_path: artifact(&format!("diffs/diff_{diff_id}.diff.zst"))?,
-            compressed_hash: DiffPayloadHash::from_bytes([3; HASH_BYTES]),
-            uncompressed_hash: DiffPayloadHash::from_bytes([4; HASH_BYTES]),
-            compressed_size: DiffByteCount::new(3),
-            uncompressed_size: DiffByteCount::new(4),
-        })
-    }
-
-    fn ready_payload(diff_id: DiffId) -> Result<DiffPayloadProjection, Box<dyn std::error::Error>> {
-        Ok(DiffPayloadProjection::Ready {
-            relative_path: artifact(&format!("diffs/diff_{diff_id}.diff.zst"))?,
-            compressed_hash: DiffPayloadHash::from_bytes([3; HASH_BYTES]),
-            uncompressed_hash: DiffPayloadHash::from_bytes([4; HASH_BYTES]),
-            compressed_size: DiffByteCount::new(3),
-            uncompressed_size: DiffByteCount::new(4),
-        })
-    }
-
-    #[test]
-    fn tree_v2_text_begin_complete_and_reopen_preserves_counted_entries()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let intent = patch_intent_with_counts(0x700, 8, 3)?;
-        let attribution = intent.attribution();
-        let mut connection = tree_connection(attribution)?;
-        let diff_id = DiffId::for_change_set(attribution.id());
-        let begin_command = tree_command(
-            &intent,
-            DiffContractVersions::V2,
-            text_payload(diff_id)?,
-            intent.diff_entries().to_vec(),
-        )?;
-
-        let transaction = connection.transaction()?;
-        let started = begin_tree(&transaction, &intent, &begin_command)?;
-        assert_eq!(started.state(), DiffEvidenceState::Intent);
-        assert_eq!(started.entries(), intent.diff_entries());
-        transaction.commit()?;
-
-        let reopened_intent = get_by_change_set(&connection, attribution.id())?
-            .ok_or("tree Diff intent was not durable")?;
-        assert_eq!(reopened_intent.entries(), intent.diff_entries());
-        assert_eq!(reopened_intent.renderer_version(), DiffRendererVersion::V2);
-        assert_eq!(
-            reopened_intent.redaction_policy_version(),
-            DiffRedactionPolicyVersion::V2
-        );
-        assert!(matches!(
-            reopened_intent.payload(),
-            DiffPayloadProjection::IntentText { .. }
-        ));
-
-        let completion = CompleteDiffEvidence::new(
-            diff_id,
-            DiffRevision::INITIAL,
-            ready_payload(diff_id)?,
-            TimestampMillis::new(2)?,
-        )?;
-        let transaction = connection.transaction()?;
-        complete(&transaction, &completion)?;
-        transaction.commit()?;
-        mark_change_set_applied(&connection, attribution.id())?;
-
-        let reopened_ready = get_by_change_set(&connection, attribution.id())?
-            .ok_or("completed tree Diff was not readable after reopen")?;
-        assert_eq!(reopened_ready.state(), DiffEvidenceState::Ready);
-        assert_eq!(reopened_ready.entries(), intent.diff_entries());
-        assert!(matches!(
-            reopened_ready.payload(),
-            DiffPayloadProjection::Ready { .. }
-        ));
-        assert!(inspect_tree(&connection, &intent, &begin_command)?.is_some());
-        Ok(())
-    }
-
-    #[test]
-    fn tree_v1_structured_and_v2_oversized_summaries_keep_truthful_contract()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let structured_intent = tree_intent(0x710, &["created.txt", "src/lib.rs"])?;
-        let structured_attribution = structured_intent.attribution();
-        let mut structured_connection = tree_connection(structured_attribution)?;
-        let structured_begin = tree_command(
-            &structured_intent,
-            DiffContractVersions::V1,
-            DiffPayloadProjection::IntentSummary {
-                render_kind: DiffRenderKind::Structured,
-            },
-            structured_intent.diff_entries().to_vec(),
-        )?;
-        let transaction = structured_connection.transaction()?;
-        let structured_started = begin_tree(&transaction, &structured_intent, &structured_begin)?;
-        assert_eq!(structured_started.state(), DiffEvidenceState::Intent);
-        assert_eq!(
-            structured_started.entries(),
-            structured_intent.diff_entries()
-        );
-        transaction.commit()?;
-        let structured_completion = CompleteDiffEvidence::new(
-            DiffId::for_change_set(structured_attribution.id()),
-            DiffRevision::INITIAL,
-            DiffPayloadProjection::SummaryOnly {
-                render_kind: DiffRenderKind::Structured,
-            },
-            TimestampMillis::new(2)?,
-        )?;
-        let transaction = structured_connection.transaction()?;
-        complete(&transaction, &structured_completion)?;
-        transaction.commit()?;
-        mark_change_set_applied(&structured_connection, structured_attribution.id())?;
-        let structured = get_by_change_set(&structured_connection, structured_attribution.id())?
-            .ok_or("V1 structured tree Diff was not readable")?;
-        assert_eq!(structured.state(), DiffEvidenceState::SummaryOnly);
-        assert_eq!(
-            structured.payload().render_kind(),
-            DiffRenderKind::Structured
-        );
-
-        let oversized_intent = patch_intent_with_counts(0x720, 0, 0)?;
-        let oversized_attribution = oversized_intent.attribution();
-        let mut oversized_connection = tree_connection(oversized_attribution)?;
-        let oversized_begin = tree_command(
-            &oversized_intent,
-            DiffContractVersions::V2,
-            DiffPayloadProjection::IntentSummary {
-                render_kind: DiffRenderKind::Oversized,
-            },
-            oversized_intent.diff_entries().to_vec(),
-        )?;
-        let transaction = oversized_connection.transaction()?;
-        let oversized_started = begin_tree(&transaction, &oversized_intent, &oversized_begin)?;
-        assert_eq!(oversized_started.state(), DiffEvidenceState::Intent);
-        assert_eq!(oversized_started.entries(), oversized_intent.diff_entries());
-        transaction.commit()?;
-        let oversized_completion = CompleteDiffEvidence::new(
-            DiffId::for_change_set(oversized_attribution.id()),
-            DiffRevision::INITIAL,
-            DiffPayloadProjection::SummaryOnly {
-                render_kind: DiffRenderKind::Oversized,
-            },
-            TimestampMillis::new(2)?,
-        )?;
-        let transaction = oversized_connection.transaction()?;
-        complete(&transaction, &oversized_completion)?;
-        transaction.commit()?;
-        mark_change_set_applied(&oversized_connection, oversized_attribution.id())?;
-        let oversized = get_by_change_set(&oversized_connection, oversized_attribution.id())?
-            .ok_or("V2 oversized tree Diff was not readable")?;
-        assert_eq!(oversized.state(), DiffEvidenceState::SummaryOnly);
-        assert_eq!(oversized.payload().render_kind(), DiffRenderKind::Oversized);
-        Ok(())
-    }
-
-    #[test]
-    fn tree_begin_rejects_count_order_and_path_mismatch() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let intent = tree_intent(0x730, &["src/a.rs", "src/b.rs"])?;
-        let attribution = intent.attribution();
-
-        let mut wrong_count = intent.diff_entries().to_vec();
-        wrong_count[0] = DiffEntrySummary::new(
-            DiffEntrySubject::File,
-            WorkspaceRelativePath::new(PathBuf::from("src/a.rs"))?,
-            None,
-            DiffChangeKind::Modified,
-            DiffLineCount::new(1),
-            DiffLineCount::new(0),
-        )?;
-        let wrong_count_command = tree_command(
-            &intent,
-            DiffContractVersions::V1,
-            DiffPayloadProjection::IntentSummary {
-                render_kind: DiffRenderKind::Structured,
-            },
-            wrong_count,
-        )?;
-        let mut connection = tree_connection(attribution)?;
-        assert_tree_begin_rejected(&mut connection, &intent, &wrong_count_command)?;
-
-        let mut reversed = intent.diff_entries().to_vec();
-        reversed.reverse();
-        let reversed_command = tree_command(
-            &intent,
-            DiffContractVersions::V1,
-            DiffPayloadProjection::IntentSummary {
-                render_kind: DiffRenderKind::Structured,
-            },
-            reversed,
-        )?;
-        assert_tree_begin_rejected(&mut connection, &intent, &reversed_command)?;
-
-        let mut wrong_path = intent.diff_entries().to_vec();
-        wrong_path[0] = DiffEntrySummary::new(
-            DiffEntrySubject::File,
-            WorkspaceRelativePath::new(PathBuf::from("src/other.rs"))?,
-            None,
-            DiffChangeKind::Modified,
-            DiffLineCount::new(0),
-            DiffLineCount::new(0),
-        )?;
-        let wrong_path_command = tree_command(
-            &intent,
-            DiffContractVersions::V1,
-            DiffPayloadProjection::IntentSummary {
-                render_kind: DiffRenderKind::Structured,
-            },
-            wrong_path,
-        )?;
-        assert_tree_begin_rejected(&mut connection, &intent, &wrong_path_command)?;
-        Ok(())
-    }
-
-    #[test]
-    fn tree_begin_rejects_unsafe_payloads_and_mixed_text() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let intent = tree_intent(0x735, &["src/a.rs", "src/b.rs"])?;
-        let attribution = intent.attribution();
-        let mut connection = tree_connection(attribution)?;
-        let unsafe_payloads = [
-            (
-                DiffContractVersions::V1,
-                DiffPayloadProjection::IntentText {
-                    pending_relative_path: artifact("diffs/.diff-unsafe.pending")?,
-                    final_relative_path: artifact("diffs/diff_unsafe.diff.zst")?,
-                    compressed_hash: DiffPayloadHash::from_bytes([3; HASH_BYTES]),
-                    uncompressed_hash: DiffPayloadHash::from_bytes([4; HASH_BYTES]),
-                    compressed_size: DiffByteCount::new(3),
-                    uncompressed_size: DiffByteCount::new(4),
-                },
-            ),
-            (
-                DiffContractVersions::V1,
-                DiffPayloadProjection::IntentSummary {
-                    render_kind: DiffRenderKind::Oversized,
-                },
-            ),
-            (
-                DiffContractVersions::V2,
-                DiffPayloadProjection::IntentSummary {
-                    render_kind: DiffRenderKind::Structured,
-                },
-            ),
-            (
-                DiffContractVersions::V2,
-                DiffPayloadProjection::IntentSummary {
-                    render_kind: DiffRenderKind::Binary,
-                },
-            ),
-        ];
-        for (versions, payload) in unsafe_payloads {
-            let command = tree_command(&intent, versions, payload, intent.diff_entries().to_vec())?;
-            assert_tree_begin_rejected(&mut connection, &intent, &command)?;
-        }
-
-        let mixed_plan = TreeChangeSetPlan::new(vec![
-            TreeMutationPlan::create_directory(WorkspaceRelativePath::new(PathBuf::from(
-                "generated",
-            ))?),
-            TreeMutationPlan::update_file(
-                WorkspaceRelativePath::new(PathBuf::from("src/lib.rs"))?,
-                FileContentHash::from_bytes([1; FileContentHash::BYTE_LEN]),
-                FileContentHash::from_bytes([2; FileContentHash::BYTE_LEN]),
-            ),
-        ])?;
-        let mixed_intent = TreeChangeSetIntent::from_plan(
-            tree_attribution(0x740),
-            vec![
-                TreeMutationId::from_uuid(Uuid::from_u128(0x750)),
-                TreeMutationId::from_uuid(Uuid::from_u128(0x751)),
-            ],
-            &mixed_plan,
-            TimestampMillis::new(1)?,
-        )?;
-        let mixed_attribution = mixed_intent.attribution();
-        let mut mixed_connection = tree_connection(mixed_attribution)?;
-        let mixed_command = tree_command(
-            &mixed_intent,
-            DiffContractVersions::V2,
-            text_payload(DiffId::for_change_set(mixed_attribution.id()))?,
-            mixed_intent.diff_entries().to_vec(),
-        )?;
-        assert_tree_begin_rejected(&mut mixed_connection, &mixed_intent, &mixed_command)?;
-        Ok(())
-    }
-
     #[test]
     fn schema_constants_match_created_sql_and_shape() -> Result<(), Box<dyn std::error::Error>> {
         let connection = Connection::open_in_memory()?;
         connection.execute_batch(
             "PRAGMA foreign_keys = ON;
              CREATE TABLE workspace(workspace_id BLOB UNIQUE);
-             CREATE TABLE activities(activity_id BLOB PRIMARY KEY);
-             CREATE TABLE change_sets(changeset_id BLOB PRIMARY KEY);
-             CREATE TABLE file_mutations(mutation_id BLOB PRIMARY KEY);",
+             CREATE TABLE activities(activity_id BLOB PRIMARY KEY);",
         )?;
         create_schema(&connection)?;
         crate::workspace_goal_deletion::create_schema(&connection)?;
@@ -2436,8 +1605,8 @@ mod tests {
         for payload in payloads {
             let encoded = encode_payload(&payload)?;
             let decoded = decode_payload(
-                payload.state(),
-                payload.render_kind(),
+                decode_state(encoded.state)?,
+                decode_render_kind(encoded.render_kind)?,
                 RawPayloadFields {
                     pending_path: encoded.pending_path,
                     artifact_path: encoded.artifact_path,
@@ -2457,21 +1626,7 @@ mod tests {
         connection.execute_batch(
             "PRAGMA foreign_keys = ON;
              CREATE TABLE workspace (workspace_id BLOB PRIMARY KEY);
-             CREATE TABLE activities (activity_id BLOB PRIMARY KEY);
-             CREATE TABLE change_sets (
-                 changeset_id BLOB PRIMARY KEY,
-                 workspace_id BLOB NOT NULL,
-                 activity_id BLOB NOT NULL,
-                 state INTEGER NOT NULL,
-                 created_at_ms INTEGER NOT NULL,
-                 updated_at_ms INTEGER NOT NULL,
-                 revision INTEGER NOT NULL
-             );
-             CREATE TABLE file_mutations (
-                 mutation_id BLOB PRIMARY KEY,
-                 changeset_id BLOB NOT NULL UNIQUE,
-                 relative_path BLOB NOT NULL
-             );",
+             CREATE TABLE activities (activity_id BLOB PRIMARY KEY);",
         )?;
         create_schema(&connection)?;
         crate::workspace_goal_deletion::create_schema(&connection)?;
@@ -2486,41 +1641,10 @@ mod tests {
         Ok(connection)
     }
 
-    fn insert_change_set(
-        connection: &Connection,
-        seed: u128,
-        state: ChangeSetState,
-    ) -> Result<(Uuid, Uuid), Box<dyn std::error::Error>> {
+    fn insert_change_set(seed: u128) -> (Uuid, Uuid) {
         let change_set_id = Uuid::from_u128(seed);
         let mutation_id = Uuid::from_u128(seed.saturating_add(0x10_000));
-        let encoded_state = match state {
-            ChangeSetState::Starting => 0,
-            ChangeSetState::Applied => 1,
-            ChangeSetState::Failed => 2,
-        };
-        connection.execute(
-            "INSERT INTO change_sets(
-                changeset_id, workspace_id, activity_id, state,
-                created_at_ms, updated_at_ms, revision
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?5, 1)",
-            params![
-                change_set_id.as_bytes(),
-                Uuid::from_u128(0x100).as_bytes(),
-                Uuid::from_u128(0x200).as_bytes(),
-                encoded_state,
-                i64::try_from(seed)?
-            ],
-        )?;
-        connection.execute(
-            "INSERT INTO file_mutations(mutation_id, changeset_id, relative_path)
-             VALUES (?1, ?2, ?3)",
-            params![
-                mutation_id.as_bytes(),
-                change_set_id.as_bytes(),
-                format!("src/file-{seed}.rs").as_bytes()
-            ],
-        )?;
-        Ok((change_set_id, mutation_id))
+        (change_set_id, mutation_id)
     }
 
     fn insert_current_diff(
@@ -2529,15 +1653,7 @@ mod tests {
         state: DiffEvidenceState,
         render_kind: DiffRenderKind,
     ) -> Result<DiffId, Box<dyn std::error::Error>> {
-        let change_set_state = match state {
-            DiffEvidenceState::Intent => ChangeSetState::Starting,
-            DiffEvidenceState::Abandoned => ChangeSetState::Failed,
-            DiffEvidenceState::Ready
-            | DiffEvidenceState::SummaryOnly
-            | DiffEvidenceState::PurgePending
-            | DiffEvidenceState::Tombstoned => ChangeSetState::Applied,
-        };
-        let (change_set_id, mutation_id) = insert_change_set(connection, seed, change_set_state)?;
+        let (change_set_id, mutation_id) = insert_change_set(seed);
         let diff_id = DiffId::for_change_set(ChangeSetId::from_uuid(change_set_id));
         let marker = u8::try_from(seed % 251)?;
         let hash = vec![marker; HASH_BYTES];
@@ -2782,20 +1898,6 @@ mod tests {
         let other_cs = Uuid::from_u128(seed);
         let other_diff = DiffId::for_change_set(ChangeSetId::from_uuid(other_cs));
         let other_mut = Uuid::from_u128(seed + 0x10_000);
-        connection.execute(
-            "INSERT INTO change_sets(changeset_id, workspace_id, activity_id, state, created_at_ms, updated_at_ms, revision)
-             VALUES (?1, ?2, ?3, 1, ?4, ?4, 1)",
-            params![
-                other_cs.as_bytes(),
-                Uuid::from_u128(0x100).as_bytes(),
-                other_activity.as_bytes(),
-                i64::try_from(seed)?
-            ],
-        )?;
-        connection.execute(
-            "INSERT INTO file_mutations(mutation_id, changeset_id, relative_path) VALUES (?1, ?2, ?3)",
-            params![other_mut.as_bytes(), other_cs.as_bytes(), b"src/other.rs".as_slice()],
-        )?;
         connection.execute(
             "INSERT INTO diff_evidence(
                 diff_id, changeset_id, workspace_id, activity_id, origin_kind, mutation_id,

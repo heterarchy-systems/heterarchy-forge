@@ -155,17 +155,6 @@ impl ApprovalCleanupPermit {
         Ok(())
     }
 
-    pub(crate) fn validate_workspace_stop(
-        &self,
-        owner: ApprovalCleanupOwner,
-    ) -> Result<(), ControlError> {
-        self.ensure_owner(owner)?;
-        if !ApprovalCleanupSelector::Workspace.is_subset_of(self.selector) {
-            return Err(ControlError::new(ControlErrorCode::ApprovalConflict));
-        }
-        Ok(())
-    }
-
     pub(crate) fn ensure_owner(&self, owner: ApprovalCleanupOwner) -> Result<(), ControlError> {
         (self.owner == owner)
             .then_some(())

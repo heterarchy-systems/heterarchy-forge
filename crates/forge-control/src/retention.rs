@@ -350,18 +350,7 @@ fn classify_artifact(
                 DiffArtifactOwnershipStatus::Owned
             }
             Some(_) => DiffArtifactOwnershipStatus::Conflicting,
-            None => {
-                let change_set_id = forge_domain::ChangeSetId::from_uuid(id.into_uuid());
-                if store
-                    .get_file_mutation(change_set_id)
-                    .map_err(map_activity_store_error)?
-                    .is_some()
-                {
-                    DiffArtifactOwnershipStatus::Conflicting
-                } else {
-                    DiffArtifactOwnershipStatus::Orphan
-                }
-            }
+            None => DiffArtifactOwnershipStatus::Orphan,
         },
     };
     Ok(DiffArtifactDiagnosticEntry {

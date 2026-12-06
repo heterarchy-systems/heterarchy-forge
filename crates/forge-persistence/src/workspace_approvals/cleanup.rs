@@ -12,8 +12,6 @@ use super::{
     GRANT_QUERY, decode_auto_scope, decode_timestamp,
 };
 
-pub(crate) mod stop_receipts;
-
 const MAX_CLEANUP_PAGE_ROWS: usize = 256;
 const MAX_CLEANUP_TOTAL_ROWS: usize = 768;
 

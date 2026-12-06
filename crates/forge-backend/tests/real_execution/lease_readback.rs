@@ -342,24 +342,27 @@ pub(super) async fn assert_http_lease_and_mutation_readback(
     Ok(diff_id)
 }
 
-fn stage_historical_diff(
+fn seed_historical_diff(
     fixture: &Fixture,
-    diff_artifacts: &forge_workspace::DiffArtifactStore,
-    relative_path: &forge_domain::WorkspaceRelativePath,
+    _write_authority: forge_domain::SourceWriteAuthority,
     change_set_id: forge_domain::ChangeSetId,
     mutation_id: FileMutationId,
-    content: &[u8],
-    observed_at: forge_domain::TimestampMillis,
-) -> Result<
-    (
-        forge_domain::DiffId,
-        forge_workspace::StagedDiffArtifact,
-        forge_domain::BeginDiffEvidence,
-    ),
-    Box<dyn std::error::Error>,
-> {
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::ffi::OsStrExt;
+    let observed_at = timestamp_now()?;
+    let relative_path = forge_domain::WorkspaceRelativePath::new(MUTATION_PATH.into())?;
+    let content = b"historical source outcome\r\n";
+    let layout = forge_workspace::WorkspaceStateLayout::inspect_existing(&fixture.workspace_root)?
+        .ok_or("workspace state layout missing")?;
+    let store = forge_persistence::WorkspaceStore::open_existing(&layout)?;
+    let activity_row = store
+        .get_activity(fixture.activity_id)?
+        .ok_or("activity missing")?;
+    drop(store);
+    let filesystem = forge_workspace::ConfinedWorkspace::open(&layout)?;
+    let diff_artifacts = filesystem.diff_artifact_store()?;
     let rendered = forge_workspace::render_diff_evidence(
-        relative_path,
+        &relative_path,
         forge_domain::DiffChangeKind::Created,
         &forge_workspace::CapturedDiffSource::Absent,
         &forge_workspace::CapturedDiffSource::Text(String::from_utf8(content.to_vec())?),
@@ -369,116 +372,56 @@ fn stage_historical_diff(
     };
     let diff_id = forge_domain::DiffId::for_change_set(change_set_id);
     let staged = diff_artifacts.stage(diff_id, &rendered_text)?;
-    let file_entry = forge_domain::DiffEntrySummary::new(
-        forge_domain::DiffEntrySubject::File,
-        relative_path.clone(),
-        None,
-        forge_domain::DiffChangeKind::Created,
-        rendered_text.additions(),
-        rendered_text.deletions(),
-    )?;
-    let begin_diff = forge_domain::BeginDiffEvidence::new(
-        forge_domain::DiffAttribution::for_file_mutation(
-            diff_id,
-            fixture.scope.workspace_id(),
-            fixture.activity_id,
-            change_set_id,
-            mutation_id,
-        ),
-        vec![file_entry],
-        forge_domain::DiffPayloadProjection::IntentText {
-            pending_relative_path: staged.pending_relative_path()?,
-            final_relative_path: staged.final_relative_path()?,
-            compressed_hash: staged.compressed_hash(),
-            uncompressed_hash: staged.uncompressed_hash(),
-            compressed_size: staged.compressed_size(),
-            uncompressed_size: staged.uncompressed_size(),
-        },
-        observed_at,
-        forge_domain::DiffContractVersions::V1,
-    )?;
-    Ok((diff_id, staged, begin_diff))
-}
-
-fn seed_historical_diff(
-    fixture: &Fixture,
-    write_authority: forge_domain::SourceWriteAuthority,
-    change_set_id: forge_domain::ChangeSetId,
-    mutation_id: FileMutationId,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let observed_at = timestamp_now()?;
-    let relative_path = forge_domain::WorkspaceRelativePath::new(MUTATION_PATH.into())?;
-    let content = b"historical source outcome\r\n";
-    let layout = forge_workspace::WorkspaceStateLayout::inspect_existing(&fixture.workspace_root)?
-        .ok_or("workspace state layout missing")?;
-    let mut store = forge_persistence::WorkspaceStore::open_existing(&layout)?;
-    let activity_row = store
-        .get_activity(fixture.activity_id)?
-        .ok_or("activity missing")?;
-    let filesystem = forge_workspace::ConfinedWorkspace::open(&layout)?;
-    let diff_artifacts = filesystem.diff_artifact_store()?;
-    let (diff_id, staged, begin_diff) = stage_historical_diff(
-        fixture,
-        &diff_artifacts,
-        &relative_path,
-        change_set_id,
-        mutation_id,
-        content,
-        observed_at,
-    )?;
     std::fs::write(fixture.workspace_root.join(MUTATION_PATH), content)?;
-    let post_read = filesystem.read(&relative_path)?;
-    let intended_hash = post_read.hash();
-    let identity = forge_domain::FileMutationIdentity::new(change_set_id, mutation_id);
-    let begin_cmd = forge_domain::BeginFileMutation::new(
-        identity,
-        forge_domain::FileMutationScope::new(
-            fixture.scope.workspace_id(),
-            fixture.scope.workspace_revision(),
-            activity_row.id(),
-            fixture.runtime_instance_id,
-            activity_row.lease_revision(),
-        ),
-        forge_domain::FileMutationPlan::new(
-            relative_path,
-            forge_domain::FileMutationKind::Create,
-            forge_domain::FilePrecondition::Absent,
-        ),
-        Some(intended_hash),
-        forge_domain::FilePathState::Absent,
-        observed_at,
-    )?;
-    let begin =
-        store.begin_file_mutation_for_goal(&begin_cmd, &begin_diff, None, write_authority)?;
     let published = diff_artifacts.publish(staged)?;
     let expected = published.expectation();
-    let complete_cmd = forge_domain::CompleteFileMutation::new(
-        identity,
-        begin.record().change_set().revision(),
-        begin.record().mutation().revision(),
-        post_read.state(),
-        observed_at,
-    );
-    let diff_revision = begin.diff().map_or(
-        forge_domain::DiffRevision::INITIAL,
-        forge_domain::RegisteredDiffEvidence::revision,
-    );
-    let complete_diff = forge_domain::CompleteDiffEvidence::new(
-        diff_id,
-        diff_revision,
-        forge_domain::DiffPayloadProjection::Ready {
-            relative_path: published.relative_path()?,
-            compressed_hash: expected.compressed_hash(),
-            uncompressed_hash: expected.uncompressed_hash(),
-            compressed_size: expected.compressed_size(),
-            uncompressed_size: expected.uncompressed_size(),
-        },
-        observed_at,
+    let artifact_path = published.relative_path()?;
+
+    let connection = rusqlite::Connection::open(layout.database_path())?;
+    connection.pragma_update(None, "foreign_keys", true)?;
+    let ts = observed_at.get();
+    connection.execute(
+        "INSERT INTO diff_evidence (
+            diff_id, changeset_id, workspace_id, activity_id, origin_kind, mutation_id,
+            state, render_kind, pending_relative_path, artifact_relative_path,
+            compressed_hash, uncompressed_hash, compressed_size, uncompressed_size,
+            renderer_version, redaction_policy_version, created_at_ms, updated_at_ms, revision
+         ) VALUES (
+            ?1, ?2, ?3, ?4, 0, ?5,
+            1, 0, NULL, ?6,
+            ?7, ?8, ?9, ?10,
+            1, 1, ?11, ?11, 2
+         )",
+        rusqlite::params![
+            diff_id.into_uuid().as_bytes().as_slice(),
+            change_set_id.into_uuid().as_bytes().as_slice(),
+            fixture
+                .scope
+                .workspace_id()
+                .into_uuid()
+                .as_bytes()
+                .as_slice(),
+            activity_row.id().into_uuid().as_bytes().as_slice(),
+            mutation_id.into_uuid().as_bytes().as_slice(),
+            artifact_path.as_path().as_os_str().as_bytes(),
+            expected.compressed_hash().as_bytes().as_slice(),
+            expected.uncompressed_hash().as_bytes().as_slice(),
+            i64::try_from(expected.compressed_size().get())?,
+            i64::try_from(expected.uncompressed_size().get())?,
+            ts,
+        ],
     )?;
-    let producer = forge_domain::ChangeSetProducer::new(
-        write_authority.agent_id(),
-        write_authority.session_id(),
-    );
-    let _record = store.complete_file_mutation(&complete_cmd, &complete_diff, producer)?;
+    connection.execute(
+        "INSERT INTO diff_entries (
+            diff_id, ordinal, subject_kind, primary_path, secondary_path,
+            kind, additions, deletions
+         ) VALUES (?1, 0, 0, ?2, NULL, 0, ?3, ?4)",
+        rusqlite::params![
+            diff_id.into_uuid().as_bytes().as_slice(),
+            relative_path.as_path().as_os_str().as_bytes(),
+            i64::from(rendered_text.additions().get()),
+            i64::from(rendered_text.deletions().get()),
+        ],
+    )?;
     Ok(())
 }

@@ -1,7 +1,6 @@
 //! Actual native preflight rejection and durable original-envelope evidence.
 
 use super::*;
-use crate::execution_coordinator::current_timestamp_millis;
 use crate::execution_journal::JournalTerminalCommand;
 use crate::worker::ForgeControlRequest;
 use forge_domain::{NativeClosureLaunch, NativeClosureProcess, NativeClosureRuntime};
@@ -287,65 +286,6 @@ fn closed_rejection_proof_query_keeps_running_and_original_pending_start()
     // The already closed native owner cannot produce current closure authority.
     // Preserve and report the expected teardown failure; do not synthesize one.
     assert!(runtime.teardown().is_err());
-    finish_other(other)?;
-    fixture.finish()?;
-    Ok(())
-}
-
-#[test]
-fn captured_running_pre_spawn_rejection_settles_stop_with_actual_fact() -> Result<(), Box<dyn Error>>
-{
-    use crate::approval_cleanup::{ApprovalCleanupOwner, ApprovalCleanupSelector};
-    use forge_persistence::{ExecutionStopRequest, ExecutionStopStatus, ExecutionStopTargetStatus};
-
-    let fixture = WaitFixture::new()?;
-    let other = WaitWorkspace::new(NEXT_WAIT_FIXTURE.fetch_add(1, Ordering::Relaxed))?;
-    let (mut runtime, _client) = runtime_and_client(&fixture)?;
-    let owner = ApprovalCleanupOwner::new();
-    let permit = fixture.workspace.client.mint_approval_cleanup_permit(
-        owner,
-        fixture.workspace.scope.clone(),
-        ApprovalCleanupSelector::Workspace,
-    )?;
-    let request = ExecutionStopRequest::new(
-        id(0xAD601),
-        fixture.workspace.scope.workspace_id(),
-        id(0xAD602),
-        RuntimeInstanceId::from_uuid(id(0xAD603)),
-        [0xAD; 32],
-        current_timestamp_millis()?,
-    );
-    let context = fixture
-        .workspace
-        .client
-        .prepare_owned_execution_stop_context(permit.clone(), owner, request)?;
-    let capture = fixture
-        .workspace
-        .client
-        .apply_owned_execution_stop_context(context)?;
-    assert_eq!(capture.execution().record().targets().len(), 1);
-    assert_eq!(
-        capture.execution().record().targets()[0].expected_state(),
-        ExecutionState::Running
-    );
-    let (_identity, error) = native_root_rejection(&mut runtime, &fixture, &other)?;
-    assert!(runtime.process_supervisor_start_result(Err(error)).is_err());
-    runtime.progress_pending_start();
-    assert!(runtime.pending_start.is_none());
-    assert_rejection_snapshot(&closure_snapshot(&fixture)?, fixture.running_revision)?;
-    let stopped = runtime.stop_owned_workspace_durable(permit, owner, request)?;
-    assert_eq!(stopped.record().status(), ExecutionStopStatus::Completed);
-    assert_eq!(
-        stopped.record().targets()[0].status(),
-        ExecutionStopTargetStatus::Closed
-    );
-    assert!(
-        stopped
-            .native_quiescence()
-            .map_err(|error| format!("quiescence: {error}"))?
-            .is_some()
-    );
-    stop_runtime(&mut runtime)?;
     finish_other(other)?;
     fixture.finish()?;
     Ok(())

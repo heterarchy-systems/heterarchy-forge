@@ -103,8 +103,6 @@ pub enum AgentBindingRejectionStoreError {
     Activation(#[from] AgentBindingActivationError),
     #[error(transparent)]
     Agent(#[from] crate::workspace_agents::AgentStoreError),
-    #[error(transparent)]
-    Retirement(#[from] Box<crate::HomeTransferStoreError>),
     #[error("Agent binding rejection schema object is damaged: {0}")]
     DamagedSchema(&'static str),
     #[error("Agent binding rejection is not eligible: {0}")]
@@ -218,17 +216,6 @@ fn ensure_fresh_rejection_eligible(
     connection: &Connection,
     request: &AgentBindingRejectionStoreRequest,
 ) -> Result<(), AgentBindingRejectionStoreError> {
-    if crate::workspace_home_transfers::retirements::get_for_reservation(
-        connection,
-        request.request.request_id(),
-    )
-    .map_err(|error| AgentBindingRejectionStoreError::Retirement(Box::new(error)))?
-    .is_some()
-    {
-        return Err(AgentBindingRejectionStoreError::Conflict(
-            "reservation retired",
-        ));
-    }
     let current = workspace_agent_delegation::get(connection, request.request.workspace_id())?
         .ok_or(AgentBindingRejectionStoreError::Conflict(
             "delegation missing",
@@ -277,17 +264,6 @@ pub(crate) fn get(
     };
     validate_receipt(connection, &receipt)?;
     Ok(Some(receipt))
-}
-
-pub(crate) fn is_valid_settlement(
-    connection: &Connection,
-    request_id: Uuid,
-) -> Result<bool, AgentBindingRejectionStoreError> {
-    let Some(receipt) = load(connection, request_id)? else {
-        return Ok(false);
-    };
-    validate_receipt(connection, &receipt)?;
-    Ok(true)
 }
 
 fn validate_receipt(

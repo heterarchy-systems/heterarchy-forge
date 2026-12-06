@@ -12,10 +12,10 @@ use std::path::PathBuf;
 use forge_domain::{
     AcquireWriterLease, ActivityId, ActivityLeaseRevision, AgentInstanceId, AgentSessionId,
     AuthenticatedPrincipal, MAX_WORKSPACE_RELATIVE_PATH_BYTES, MAX_WRITER_LEASE_SCOPE_ENTRIES,
-    ReleaseWriterLease, RenewWriterLease, SourceWriteAuthority, TimestampMillis, WorkspaceId,
-    WorkspaceRelativePath, WorkspaceRelativePathError, WriterLease, WriterLeaseId,
-    WriterLeaseRevision, WriterLeaseScope, WriterLeaseScopeEntry, WriterLeaseScopeError,
-    WriterLeaseScopeKind, WriterLeaseState, WriterLeaseStatus, WriterLeaseTransitionError,
+    ReleaseWriterLease, RenewWriterLease, TimestampMillis, WorkspaceId, WorkspaceRelativePath,
+    WorkspaceRelativePathError, WriterLease, WriterLeaseId, WriterLeaseRevision, WriterLeaseScope,
+    WriterLeaseScopeEntry, WriterLeaseScopeError, WriterLeaseScopeKind, WriterLeaseState,
+    WriterLeaseTransitionError,
 };
 use rusqlite::types::Value;
 use rusqlite::{
@@ -172,11 +172,6 @@ pub(crate) fn acquire(
         }
         return Err(WriterLeaseStoreError::LeaseIdConflict(command.lease_id()));
     }
-    crate::workspace_work_cuts::guards::ensure_lease_acquisition_open(
-        &transaction,
-        command.workspace_id(),
-        command.agent_id(),
-    )?;
 
     let candidate = WriterLease::acquire(command)?;
     loop {
@@ -243,11 +238,6 @@ pub(crate) fn renew(
         Some(command.session_id()),
     )
     .map_err(|error| WriterLeaseStoreError::HomeTransfer(Box::new(error)))?;
-    crate::workspace_work_cuts::guards::ensure_lease_renewal_open(
-        &transaction,
-        workspace_id,
-        command.lease_id(),
-    )?;
     let renewed = existing.renew(&command)?;
     let changed = transaction.execute(
         "UPDATE writer_leases
@@ -782,77 +772,6 @@ fn validate_activity_and_agent(
     Ok(())
 }
 
-/// Validate exact Agent work authority and Writer Lease coverage inside the
-/// caller's durable mutation transaction.
-pub(crate) fn authorize_source_write(
-    connection: &Connection,
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-    authority: SourceWriteAuthority,
-    observed_at: TimestampMillis,
-    paths: &[&WorkspaceRelativePath],
-) -> Result<(), WriterLeaseStoreError> {
-    let agent = workspace_agents::get_in_transaction(connection, authority.agent_id())?
-        .ok_or(WriterLeaseStoreError::AgentMissing)?;
-    if agent.workspace_id() != workspace_id || agent.activity_id() != activity_id {
-        return Err(WriterLeaseStoreError::AgentScopeMismatch);
-    }
-    if !agent.attachment_state().is_attached() {
-        return Err(WriterLeaseStoreError::AgentDetached);
-    }
-    if agent.revision() != authority.expected_agent_revision()
-        || agent.principal() != authority.principal()
-        || agent.session_id() != Some(authority.session_id())
-    {
-        return Err(WriterLeaseStoreError::AgentAuthorityConflict);
-    }
-    let focus = agent.focus();
-    let attribution = authority.attribution();
-    let Some(goal) = focus.goal() else {
-        return Err(WriterLeaseStoreError::AgentFocusConflict);
-    };
-    let Some(dag_revision) = focus.dag_revision() else {
-        return Err(WriterLeaseStoreError::AgentFocusConflict);
-    };
-    let Some(node) = focus.node() else {
-        return Err(WriterLeaseStoreError::AgentFocusConflict);
-    };
-    if goal.goal_id() != attribution.goal_id()
-        || goal.expected_revision() != attribution.expected_goal_revision()
-        || dag_revision != attribution.dag_revision()
-        || node.node_id() != attribution.node_id()
-        || node.expected_revision() != attribution.expected_node_revision()
-    {
-        return Err(WriterLeaseStoreError::AgentFocusConflict);
-    }
-
-    let lease = query_lease(connection, authority.writer_lease_id())?
-        .ok_or(WriterLeaseStoreError::LeaseMissing)?;
-    if lease.workspace_id() != workspace_id {
-        return Err(WriterLeaseStoreError::WorkspaceMismatch);
-    }
-    if lease.activity_id() != activity_id {
-        return Err(WriterLeaseStoreError::ActivityMismatch);
-    }
-    if lease.agent_id() != authority.agent_id() {
-        return Err(WriterLeaseStoreError::AgentAuthorityConflict);
-    }
-    if lease.revision() != authority.expected_writer_lease_revision() {
-        return Err(WriterLeaseStoreError::WriterLeaseRevisionConflict);
-    }
-    match lease.status(observed_at) {
-        WriterLeaseStatus::Active => {}
-        WriterLeaseStatus::Released => return Err(WriterLeaseStoreError::LeaseReleased),
-        WriterLeaseStatus::ExpiredRecoveryRequired => {
-            return Err(WriterLeaseStoreError::ExpiredRecoveryRequired);
-        }
-    }
-    if paths.is_empty() || paths.iter().any(|path| !lease.scope().covers(path)) {
-        return Err(WriterLeaseStoreError::ScopeNotCovered);
-    }
-    Ok(())
-}
-
 const fn encode_scope_kind(kind: WriterLeaseScopeKind) -> i64 {
     match kind {
         WriterLeaseScopeKind::ExactPath => 0,
@@ -893,8 +812,6 @@ fn decode_uuid(field: &'static str, value: &[u8]) -> Result<Uuid, WriterLeaseSto
 pub enum WriterLeaseStoreError {
     #[error(transparent)]
     HomeTransfer(#[from] Box<crate::HomeTransferStoreError>),
-    #[error(transparent)]
-    WorkCut(#[from] Box<crate::WorkCutError>),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
@@ -965,12 +882,6 @@ pub enum WriterLeaseStoreError {
     RecoveryTimestampInversion,
     #[error("Writer Lease has not expired at the recovery observation timestamp")]
     WriterLeaseNotExpired,
-}
-
-impl From<crate::WorkCutError> for WriterLeaseStoreError {
-    fn from(error: crate::WorkCutError) -> Self {
-        Self::WorkCut(Box::new(error))
-    }
 }
 
 #[cfg(test)]
@@ -1079,7 +990,6 @@ mod tests {
         )?;
         workspace_agents::create_schema(&connection)?;
         create_schema(&connection)?;
-        crate::workspace_work_cuts::create_schema(&connection)?;
 
         let workspace_id = WorkspaceId::from_uuid(Uuid::from_u128(0x100));
         let activity_id = forge_domain::ActivityId::from_uuid(Uuid::from_u128(0x200));

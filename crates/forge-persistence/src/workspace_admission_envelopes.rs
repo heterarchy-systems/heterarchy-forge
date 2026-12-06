@@ -218,6 +218,7 @@ pub(crate) fn create_schema(connection: &Connection) -> Result<(), AdmissionEnve
 /// Create the exact admission journal schema present in Workspace versions
 /// v46 through v67. Kept separate from the current schema for migration tests
 /// and historical-shape creation only.
+#[cfg(test)]
 pub(crate) fn create_legacy_schema(connection: &Connection) -> Result<(), AdmissionEnvelopeError> {
     connection.execute_batch(LEGACY_ADMISSIONS_SQL)?;
     connection.execute_batch(ADMISSIONS_EXECUTION_INDEX_SQL)?;
@@ -227,14 +228,6 @@ pub(crate) fn create_legacy_schema(connection: &Connection) -> Result<(), Admiss
 /// The durable journal schema objects, used by the Workspace schema-object
 /// catalog and by migration test fixtures.
 pub(crate) fn schema_objects() -> [(&'static str, &'static str); 2] {
-    [
-        ("table", "execution_admission_consumptions"),
-        ("index", "execution_admission_consumptions_execution_idx"),
-    ]
-}
-
-/// Schema object identities used by historical Workspace shape validation.
-pub(crate) fn legacy_schema_objects() -> [(&'static str, &'static str); 2] {
     [
         ("table", "execution_admission_consumptions"),
         ("index", "execution_admission_consumptions_execution_idx"),

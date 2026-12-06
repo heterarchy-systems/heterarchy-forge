@@ -2,15 +2,14 @@ use super::*;
 use crate::EffectFactOutboxReadRequest;
 use crate::{
     AgentBindingActivateRequest, AgentBindingActivationReadRequest, AgentBindingReserveRequest,
-    AgentEffectOutboxReadRequest, AgentOperationsDelegationRequest, ControlErrorCode,
+    AgentOperationsDelegationRequest, ControlErrorCode,
 };
 use forge_domain::{
     AgentDeclaredRole, AgentDisplayName, AgentSessionId, AgentSessionOpenRequestId,
     AgentTransportKind, AuthenticatedPrincipal, DirectTokenId, OpenAgentSession,
 };
 use forge_persistence::{
-    AgentBindingActivationRequest, AgentBindingReservationRequest, AgentEffectFact,
-    AgentOperationsFreezeRequest,
+    AgentBindingActivationRequest, AgentBindingReservationRequest, AgentOperationsFreezeRequest,
 };
 use forge_workspace::WorkspaceStateLayout;
 
@@ -73,42 +72,9 @@ fn native_activation_rechecks_session_identity_and_work_destination()
         None
     );
 
-    assert_agent_effect_outbox_boundaries(&fixture, &activate)?;
     assert_effect_fact_outbox_boundaries(&fixture, &activate)?;
 
     fs::remove_dir_all(fixture.root)?;
-    Ok(())
-}
-
-fn assert_agent_effect_outbox_boundaries(
-    fixture: &Fixture,
-    activate: &AgentBindingActivateRequest,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let wrong_destination = AgentEffectOutboxReadRequest {
-        scope: fixture.scope.clone(),
-        destination_id: id(0xBAFF),
-        after: 0,
-        limit: 64,
-    };
-    assert_eq!(
-        fixture
-            .control
-            .agent_effect_outbox(&wrong_destination)
-            .err()
-            .map(|error| error.code()),
-        Some(ControlErrorCode::AgentConflict)
-    );
-    let facts = fixture
-        .control
-        .agent_effect_outbox(&AgentEffectOutboxReadRequest {
-            scope: fixture.scope.clone(),
-            destination_id: activate.delegation.destination_id(),
-            after: 0,
-            limit: 64,
-        })?;
-    assert_eq!(facts.len(), 1);
-    assert!(matches!(facts[0].fact(), AgentEffectFact::Focus(_)));
-
     Ok(())
 }
 

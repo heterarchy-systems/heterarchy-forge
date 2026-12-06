@@ -1,10 +1,9 @@
 use std::fmt;
 
 use forge_domain::{
-    ActivityCoordinatorActor, ActivityId, ActivityLeaseBatchLimit, ActivityLeaseProjection,
-    ActivityLeaseRevision, ActivityListLimit, ActivityProjection,
-    BootstrapActivity as BootstrapActivityCommand, BootstrapActivityDecision, CloseActivity,
-    GoalId, LocationId, LocationListLimit, LocationRevision, ReconcileExpiredActivities,
+    ActivityId, ActivityLeaseBatchLimit, ActivityLeaseProjection, ActivityLeaseRevision,
+    ActivityListLimit, ActivityProjection, BootstrapActivity as BootstrapActivityCommand,
+    BootstrapActivityDecision, CloseActivity, LocationId, LocationListLimit, LocationRevision,
     RegisteredActivity, RegisteredLocation, ReleaseActivityLease, RenewActivityLease,
     RuntimeInstanceId, SetLocationState, TimestampMillis, WorkspaceId, WorkspaceRevision,
 };
@@ -161,18 +160,6 @@ pub struct ResolvedWorkspaceScope {
     locator: WorkspaceLocator,
 }
 
-/// Exact Goal and Coordinator preconditions for a host-supervised Activity
-/// lease renewal. Persistence rechecks all fields in the lease CAS transaction.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SupervisedActivityLeaseRenewRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub actor: ActivityCoordinatorActor,
-    pub goal_id: GoalId,
-    pub goal_created_at: TimestampMillis,
-    pub command: RenewActivityLease,
-}
-
 /// Bounded, transport/UI-neutral projection returned by the desktop refresh
 /// action.  The explicit scope is carried alongside the caller-time Activity
 /// projections so a stale UI refresh cannot be mistaken for another Workspace.
@@ -279,7 +266,6 @@ pub enum ActivityOperationStatus {
     Closed,
     Released,
     AlreadyTerminal,
-    Reconciled,
     /// The transaction committed, but fresh scope revalidation could not
     /// confirm the resulting projection.
     CommittedButUnconfirmed,
@@ -293,7 +279,6 @@ impl ActivityOperationStatus {
                 | Self::Closed
                 | Self::Released
                 | Self::AlreadyTerminal
-                | Self::Reconciled
                 | Self::CommittedButUnconfirmed
         )
     }
@@ -388,9 +373,6 @@ impl ActivityOperation {
 
 /// Typed lease operation alias used by adapters that prefer lease terminology.
 pub type ActivityLeaseOperation = ActivityOperation;
-
-/// Typed reconcile result alias used by supervisor adapters.
-pub type ActivityReconcileResult = ActivityOperation;
 
 /// Caller-supplied lease ownership evidence used for graceful shutdown.
 #[must_use]
@@ -1032,63 +1014,6 @@ impl ForgeControl {
         operation.into_single(ActivityOperationStatus::Renewed)
     }
 
-    /// Renew one host-supervised lease only while its pinned Goal identity and
-    /// current session-bound Coordinator remain valid at the Source mutation boundary.
-    pub fn renew_supervised_activity_lease(
-        &self,
-        request: &SupervisedActivityLeaseRenewRequest,
-    ) -> Result<ActivityLeaseOperation, ControlError> {
-        let actor = request.actor;
-        if actor.workspace_id() != request.scope.workspace_id()
-            || actor.activity_id() != request.command.id()
-        {
-            return Err(ControlError::new(ControlErrorCode::ActivityLeaseConflict));
-        }
-        let _session = self.agent_session_resolve(crate::AgentSessionResolveRequest {
-            session_id: actor.session_id(),
-            principal: actor.principal(),
-        })?;
-        let (fresh_scope, mut store) = self.open_resolved_workspace(
-            request.scope.locator.location_id(),
-            request.scope.locator.expected_revision(),
-            &request.scope.locator,
-        )?;
-        if fresh_scope != request.scope {
-            return Err(ControlError::new(
-                ControlErrorCode::WorkspaceRevisionConflict,
-            ));
-        }
-        let activity = match store.renew_activity_lease_with_supervision_guard(
-            &request.command,
-            actor,
-            request.goal_id,
-            request.goal_created_at,
-        ) {
-            Ok(activity) => activity,
-            Err(error) if is_post_commit_store_error(&error) => {
-                return Ok(ActivityOperation::uncertain(
-                    request.scope.clone(),
-                    None,
-                    Vec::new(),
-                ));
-            }
-            Err(error) => return Err(map_activity_store_error(error)),
-        };
-        if !self.committed_scope_matches_with_store(&request.scope, &store) {
-            return Ok(ActivityOperation::uncertain(
-                request.scope.clone(),
-                Some(activity.clone()),
-                Vec::new(),
-            ));
-        }
-        ActivityOperation::batch(
-            request.scope.clone(),
-            vec![activity],
-            ActivityOperationStatus::Renewed,
-        )
-        .into_single(ActivityOperationStatus::Renewed)
-    }
-
     /// Close caller-owned Activities in one atomic, deterministic batch.
     pub fn close_owned_activity_batch(
         &self,
@@ -1259,37 +1184,6 @@ impl ForgeControl {
         Ok(activities)
     }
 
-    /// Reconcile expired leases into Interrupted Activities using the
-    /// persistence-owned transition.  No bootstrap or control operation
-    /// revives an expired row implicitly.
-    pub fn reconcile_expired_activity_leases(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-    ) -> Result<ActivityReconcileResult, ControlError> {
-        self.reconcile_expired_activity_leases_limited(
-            scope,
-            observed_at,
-            ActivityListLimit::DEFAULT,
-        )
-    }
-
-    /// Bounded variant of [`Self::reconcile_expired_activity_leases`].
-    pub fn reconcile_expired_activity_leases_limited(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-        limit: ActivityListLimit,
-    ) -> Result<ActivityReconcileResult, ControlError> {
-        validate_activity_limit(limit)?;
-        let command = ReconcileExpiredActivities::new(observed_at);
-        self.mutate_activity_batch(
-            scope,
-            |store| store.reconcile_expired_activities_limited(&command, limit),
-            || {},
-        )
-    }
-
     /// Return caller-time Activity liveness projections without mutating
     /// expired rows.  Reconciliation remains an explicit supervisor action.
     pub fn list_activity_projections(
@@ -1362,53 +1256,6 @@ impl ForgeControl {
         }
         Ok(WorkspaceActivityProjection::new(scope, activities))
     }
-
-    fn mutate_activity_batch<F, H>(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        mutate: F,
-        after_commit: H,
-    ) -> Result<ActivityReconcileResult, ControlError>
-    where
-        F: FnOnce(&mut WorkspaceStore) -> Result<Vec<RegisteredActivity>, WorkspaceStoreError>,
-        H: FnOnce(),
-    {
-        let (fresh_scope, mut store) = self.open_resolved_workspace(
-            scope.locator.location_id(),
-            scope.locator.expected_revision(),
-            &scope.locator,
-        )?;
-        if fresh_scope != *scope {
-            return Err(ControlError::new(
-                ControlErrorCode::WorkspaceRevisionConflict,
-            ));
-        }
-        let activities = match mutate(&mut store) {
-            Ok(activities) => activities,
-            Err(error) if is_post_commit_store_error(&error) => {
-                return Ok(ActivityOperation::uncertain(
-                    scope.clone(),
-                    None,
-                    Vec::new(),
-                ));
-            }
-            Err(error) => return Err(map_activity_store_error(error)),
-        };
-        after_commit();
-        if self.committed_scope_matches_with_store(scope, &store) {
-            Ok(ActivityOperation::batch(
-                scope.clone(),
-                activities,
-                ActivityOperationStatus::Reconciled,
-            ))
-        } else {
-            Ok(ActivityOperation::uncertain(
-                scope.clone(),
-                None,
-                activities,
-            ))
-        }
-    }
 }
 
 pub(crate) fn map_location_error(error: LocationServiceError) -> ControlError {
@@ -1479,8 +1326,6 @@ pub(crate) fn map_store_error(error: WorkspaceStoreError) -> ControlError {
     if matches!(
         &error,
         WorkspaceStoreError::ExecutionJournalCommittedUnconfirmed { .. }
-            | WorkspaceStoreError::ExecutionStopCommittedUnconfirmed { .. }
-            | WorkspaceStoreError::ExecutionStopRollbackUnconfirmed { .. }
             | WorkspaceStoreError::ApprovalCleanupCommittedUnconfirmed { .. }
             | WorkspaceStoreError::Approval(
                 forge_persistence::ApprovalStoreError::CleanupCommittedUnconfirmed { .. }
@@ -1522,9 +1367,6 @@ pub(crate) fn map_store_error(error: WorkspaceStoreError) -> ControlError {
         WorkspaceStoreError::LocationBindingConflict { .. } => {
             ControlErrorCode::WorkspaceIdentityConflict
         }
-        WorkspaceStoreError::ExecutionStop(
-            forge_persistence::ExecutionStopStoreError::Conflict,
-        ) => ControlErrorCode::ExecutionConflict,
         WorkspaceStoreError::ActivityNotFound(_) => ControlErrorCode::ActivityNotFound,
         WorkspaceStoreError::ActivityIdConflict(_) => ControlErrorCode::ActivityConflict,
         WorkspaceStoreError::ActivityWorkspaceMismatch { .. }
@@ -1567,8 +1409,6 @@ fn validate_activity_observation_ids(ids: &[ActivityId]) -> Result<(), ControlEr
 pub(crate) fn map_activity_store_error(error: WorkspaceStoreError) -> ControlError {
     match error {
         WorkspaceStoreError::GoalDeletionCommittedUnconfirmed { .. }
-        | WorkspaceStoreError::ExecutionStopCommittedUnconfirmed { .. }
-        | WorkspaceStoreError::ExecutionStopRollbackUnconfirmed { .. }
         | WorkspaceStoreError::ApprovalCleanupCommittedUnconfirmed { .. }
         | WorkspaceStoreError::Approval(
             forge_persistence::ApprovalStoreError::CleanupCommittedUnconfirmed { .. }
@@ -1577,14 +1417,7 @@ pub(crate) fn map_activity_store_error(error: WorkspaceStoreError) -> ControlErr
         | WorkspaceStoreError::ExecutionJournalCommittedUnconfirmed { .. }
         | WorkspaceStoreError::Execution(
             forge_persistence::ExecutionStoreError::CommittedUnconfirmed { .. },
-        )
-        | WorkspaceStoreError::ExpiredActivityRecovery(
-            forge_persistence::ExpiredActivityRecoveryStoreError::CommitUnconfirmed(_)
-            | forge_persistence::ExpiredActivityRecoveryStoreError::RollbackUnconfirmed { .. },
-        )
-        | WorkspaceStoreError::UnstartedActivityContinuationCommittedUnconfirmed { .. } => {
-            ControlError::committed()
-        }
+        ) => ControlError::committed(),
         WorkspaceStoreError::GoalDeletion(source) => {
             crate::goal_deletion::map_goal_deletion_store_error(source)
         }
@@ -1617,14 +1450,15 @@ fn map_activity_store_code(error: WorkspaceStoreError) -> ControlError {
         {
             ControlErrorCode::HomeTransferFenced
         }
-        WorkspaceStoreError::Execution(forge_persistence::ExecutionStoreError::WorkCut(source))
-            if crate::error::is_home_transfer_cut_fence(source.as_ref()) =>
+        WorkspaceStoreError::Execution(forge_persistence::ExecutionStoreError::HomeTransfer(
+            source,
+        )) if matches!(
+            source.as_ref(),
+            forge_persistence::HomeTransferStoreError::Fenced { .. }
+        ) =>
         {
             ControlErrorCode::HomeTransferFenced
         }
-        WorkspaceStoreError::UnstartedActivityContinuation(
-            forge_persistence::UnstartedActivityContinuationStoreError::Conflict(_),
-        ) => ControlErrorCode::ActivityLeaseConflict,
         WorkspaceStoreError::Approval(
             forge_persistence::ApprovalStoreError::ApprovalMissing
             | forge_persistence::ApprovalStoreError::GrantMissing
@@ -1643,10 +1477,7 @@ fn map_activity_store_code(error: WorkspaceStoreError) -> ControlError {
             | forge_persistence::ApprovalStoreError::GrantReplay
             | forge_persistence::ApprovalStoreError::CleanupPlanMismatch,
         ) => ControlErrorCode::ApprovalConflict,
-        WorkspaceStoreError::UnstartedActivityContinuation(
-            forge_persistence::UnstartedActivityContinuationStoreError::Invalid(_),
-        )
-        | WorkspaceStoreError::Approval(
+        WorkspaceStoreError::Approval(
             forge_persistence::ApprovalStoreError::CleanupLimitExceeded,
         ) => ControlErrorCode::InvalidInput,
         WorkspaceStoreError::Approval(
@@ -1680,9 +1511,6 @@ fn map_activity_store_code(error: WorkspaceStoreError) -> ControlError {
             | forge_persistence::ExecutionStoreError::Terminal
             | forge_persistence::ExecutionStoreError::InvalidTransition
             | forge_persistence::ExecutionStoreError::RevisionConflict,
-        )
-        | WorkspaceStoreError::ExecutionStop(
-            forge_persistence::ExecutionStopStoreError::Conflict,
         ) => ControlErrorCode::ExecutionConflict,
         WorkspaceStoreError::ActivityNotFound(_) => ControlErrorCode::ActivityNotFound,
         WorkspaceStoreError::ActivityTerminal(_)
@@ -1769,58 +1597,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn continuation_conflicts_do_not_masquerade_as_persistence_failure() {
-        use forge_persistence::UnstartedActivityContinuationStoreError as ContinuationError;
-
-        for (source, expected) in [
-            (
-                ContinuationError::Conflict("origin mismatch"),
-                ControlErrorCode::ActivityLeaseConflict,
-            ),
-            (
-                ContinuationError::Invalid("invalid caller fence"),
-                ControlErrorCode::InvalidInput,
-            ),
-            (
-                ContinuationError::Corrupt("damaged origin"),
-                ControlErrorCode::PersistenceFailure,
-            ),
-            (
-                ContinuationError::Sqlite(rusqlite::Error::InvalidQuery),
-                ControlErrorCode::PersistenceFailure,
-            ),
-        ] {
-            let error = map_activity_store_error(
-                WorkspaceStoreError::UnstartedActivityContinuation(source),
-            );
-            assert_eq!(error.code(), expected);
-            assert!(!error.is_committed());
-        }
-    }
-
-    #[test]
     fn home_fences_map_to_the_approval_or_execution_owner() {
-        use forge_persistence::{
-            ApprovalStoreError, ExecutionStoreError, HomeTransferStoreError, WorkCutError,
-        };
+        use forge_persistence::{ApprovalStoreError, ExecutionStoreError, HomeTransferStoreError};
 
         let preparation_id = uuid::Uuid::from_u128(0xA11);
-        let execution_fence = WorkspaceStoreError::Execution(ExecutionStoreError::WorkCut(
-            Box::new(WorkCutError::HomeTransfer(Box::new(
-                HomeTransferStoreError::Fenced { preparation_id },
-            ))),
+        let execution_fence = WorkspaceStoreError::Execution(ExecutionStoreError::HomeTransfer(
+            Box::new(HomeTransferStoreError::Fenced { preparation_id }),
         ));
         assert_eq!(
             map_activity_store_error(execution_fence).code(),
             ControlErrorCode::HomeTransferFenced
         );
 
-        let approval_execution_fence =
-            WorkspaceStoreError::Approval(ApprovalStoreError::Execution(
-                ExecutionStoreError::WorkCut(Box::new(WorkCutError::HomeTransfer(Box::new(
-                    HomeTransferStoreError::Fenced { preparation_id },
-                )))),
-            ));
+        let approval_execution_fence = WorkspaceStoreError::Approval(
+            ApprovalStoreError::Execution(ExecutionStoreError::HomeTransfer(Box::new(
+                HomeTransferStoreError::Fenced { preparation_id },
+            ))),
+        );
         assert_eq!(
             map_activity_store_error(approval_execution_fence).code(),
             ControlErrorCode::HomeTransferFenced
@@ -1834,10 +1627,9 @@ mod tests {
             ControlErrorCode::HomeTransferFenced
         );
 
-        let corrupt_execution =
-            WorkspaceStoreError::Execution(ExecutionStoreError::WorkCut(Box::new(
-                WorkCutError::HomeTransfer(Box::new(HomeTransferStoreError::Corrupt("test"))),
-            )));
+        let corrupt_execution = WorkspaceStoreError::Execution(ExecutionStoreError::HomeTransfer(
+            Box::new(HomeTransferStoreError::Corrupt("test")),
+        ));
         assert_eq!(
             map_activity_store_error(corrupt_execution).code(),
             ControlErrorCode::PersistenceFailure
@@ -1920,16 +1712,16 @@ mod integration_tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use forge_domain::{
-        ActivityCoordinatorActor, ActivityListLimit, ActivityLiveness, AgentFocus, AgentFocusNode,
-        AgentInstanceRevision, AuthenticatedPrincipal, CloseActivity, CreateActivity,
-        DagAcceptanceCriterion, DagNodeDefinition, DagNodeId, DagNodeObjective, DagNodeOrdinal,
-        DagNodeTitle, DagRevision, DagRevisionId, DagRevisionNumber, EstablishWorkspace,
-        ExecutionArgument, ExecutionAttribution, ExecutionCommandId, ExecutionId, ExecutionKind,
-        ExecutionLimits, ExecutionOutputLimit, ExecutionPermissions, ExecutionProgram,
-        ExecutionRequest, ExecutionTimeoutMillis, GoalAttribution, GoalContract, GoalId,
-        GoalNodeAttribution, GoalObjective, GoalStatement, GoalVerificationRequirement,
-        LocationState, ProjectCommandEvidence, RegisteredDagNode, RegisteredGoal,
-        RenewActivityLease, SetLocationState, WorkspaceRoot,
+        ActivityListLimit, ActivityLiveness, AgentFocus, AgentFocusNode, AgentInstanceRevision,
+        AuthenticatedPrincipal, CloseActivity, CreateActivity, DagAcceptanceCriterion,
+        DagNodeDefinition, DagNodeId, DagNodeObjective, DagNodeOrdinal, DagNodeTitle, DagRevision,
+        DagRevisionId, DagRevisionNumber, EstablishWorkspace, ExecutionArgument,
+        ExecutionAttribution, ExecutionCommandId, ExecutionId, ExecutionKind, ExecutionLimits,
+        ExecutionOutputLimit, ExecutionPermissions, ExecutionProgram, ExecutionRequest,
+        ExecutionTimeoutMillis, GoalAttribution, GoalContract, GoalId, GoalNodeAttribution,
+        GoalObjective, GoalStatement, GoalVerificationRequirement, LocationState,
+        ProjectCommandEvidence, RegisteredDagNode, RegisteredGoal, RenewActivityLease,
+        SetLocationState, WorkspaceRoot,
     };
     use forge_execution::{
         RUST_CI_SANDBOX_MARKER_ENV, RUST_CI_SANDBOX_MARKER_VALUE, RustCiDiscoveryInput,
@@ -1942,8 +1734,7 @@ mod integration_tests {
     use super::{
         ActivityBootstrapStatus, ActivityOperationStatus, ForgeControl,
         MAX_ACTIVITY_LEASE_OBSERVATION_IDS, MAX_WORKSPACE_CATALOG_ENTRIES, OwnedActivityLease,
-        ResolvedWorkspaceScope, SupervisedActivityLeaseRenewRequest,
-        WorkspaceActivityProjectionRequest,
+        ResolvedWorkspaceScope, WorkspaceActivityProjectionRequest,
     };
     use crate::error::ControlErrorCode;
     use crate::worker::{ControlClientError, ForgeControlWorker, PendingControl};
@@ -3357,46 +3148,6 @@ mod integration_tests {
     }
 
     #[test]
-    fn supervised_lease_renew_authenticates_coordinator_session_before_workspace_open()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let fixture = fixture("supervised-lease-session-auth", &[0], 1)?;
-        let locator = locator_for(&fixture.control, fixture.location_id, "workspace-0")?;
-        let scope = fixture.control.resolve_workspace(
-            fixture.location_id,
-            forge_domain::LocationRevision::INITIAL,
-            &locator,
-        )?;
-        let activity_id = ActivityId::from_uuid(id(0xA100));
-        let owner = RuntimeInstanceId::from_uuid(id(0xA101));
-        let request = SupervisedActivityLeaseRenewRequest {
-            scope: scope.clone(),
-            actor: ActivityCoordinatorActor::new(
-                scope.workspace_id(),
-                activity_id,
-                forge_domain::AgentInstanceId::from_uuid(id(0xA102)),
-                forge_domain::ActivityCoordinatorRevision::INITIAL,
-                forge_domain::AuthenticatedPrincipal::TrustedStdio,
-                forge_domain::AgentSessionId::from_uuid(id(0xA103)),
-            ),
-            goal_id: GoalId::from_uuid(id(0xA104)),
-            goal_created_at: timestamp(1)?,
-            command: RenewActivityLease::new(
-                activity_id,
-                owner,
-                forge_domain::ActivityLeaseRevision::INITIAL,
-                timestamp(20)?,
-                timestamp(10)?,
-            ),
-        };
-        let Err(error) = fixture.control.renew_supervised_activity_lease(&request) else {
-            return Err("unauthenticated Session reached Source lease mutation".into());
-        };
-        assert_eq!(error.code(), ControlErrorCode::AgentSessionNotFound);
-        fs::remove_dir_all(fixture.root)?;
-        Ok(())
-    }
-
-    #[test]
     fn single_activity_uncertainty_preserves_zero_or_one_committed_projection()
     -> Result<(), Box<dyn std::error::Error>> {
         let fixture = fixture("single-lease-unknown", &[0], 1)?;
@@ -3677,16 +3428,11 @@ mod integration_tests {
         assert_eq!(liveness(available_id), Some(ActivityLiveness::Available));
         assert_eq!(liveness(closed_id), Some(ActivityLiveness::Closed));
 
-        let reconciled = fixture
+        let observed = fixture
             .control
-            .reconcile_expired_activity_leases(&scope, timestamp(10)?)?;
-        assert_eq!(reconciled.status(), ActivityOperationStatus::Reconciled);
-        assert_eq!(reconciled.activities().len(), 1);
-        assert_eq!(reconciled.activities()[0].id(), expired_id);
-        assert_eq!(
-            reconciled.activities()[0].state(),
-            forge_domain::ActivityState::Interrupted
-        );
+            .observe_activity_leases(&scope, &[expired_id])?;
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0].state(), forge_domain::ActivityState::Open);
         fs::remove_dir_all(fixture.root)?;
         Ok(())
     }

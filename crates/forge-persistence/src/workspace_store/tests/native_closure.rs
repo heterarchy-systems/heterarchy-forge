@@ -123,7 +123,7 @@ fn native_closure_v58_migration_is_empty_and_read_only_does_not_upgrade()
         .ok_or("execution missing")?;
     drop(store);
     let connection = Connection::open(layout.database_path())?;
-    remove_stop_settlement_schema(&connection)?;
+    remove_recovery_runs_schema(&connection)?;
     connection.execute_batch("DROP TABLE execution_native_closures")?;
     connection.pragma_update(None, "user_version", 58)?;
     drop(connection);
@@ -144,13 +144,8 @@ fn native_closure_v58_migration_is_empty_and_read_only_does_not_upgrade()
             .collect()
     };
     let bytes_before = read_bytes()?;
-    assert!(matches!(
-        WorkspaceStore::inspect_existing_read_only(&existing),
-        Err(WorkspaceStoreError::OutdatedSchema {
-            actual: 58,
-            current: CURRENT_SCHEMA_VERSION
-        })
-    ));
+    let inspected = WorkspaceStore::inspect_existing_read_only(&existing)?;
+    assert_eq!(inspected.id(), before.workspace_id());
     assert_eq!(read_bytes()?, bytes_before);
     let connection = Connection::open(layout.database_path())?;
     assert_eq!(super::super::schema_version(&connection)?, 58);

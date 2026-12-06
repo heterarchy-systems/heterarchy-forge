@@ -24,11 +24,9 @@ use forge_domain::{
 
 use crate::error::ForgeError;
 
-pub mod activity_lease_continuation;
 pub mod activity_leases;
 pub mod activity_lifecycle;
 mod activity_projection;
-pub mod activity_recovery;
 pub mod agent_operations_migration;
 pub mod agents;
 mod approval;
@@ -59,12 +57,7 @@ pub mod queue_preference;
 pub mod recovery_leases;
 mod recovery_maintenance;
 pub mod swarm;
-mod work_cuts;
-pub mod workspace_root_recovery;
-pub mod workspace_stop;
 
-mod activity_lease_resume;
-mod activity_quiescent_lease_resume;
 #[cfg(test)]
 mod authority_metadata_tests;
 mod registry;
@@ -108,15 +101,9 @@ define_command_ops! {
     RecoveryLeaseGet => "recovery.lease.get",
     RecoveryMaintenanceRun => "recovery.maintenance.run",
     RecoveryMaintenanceGet => "recovery.maintenance.get",
-    WorkCutInventory => "work_cut.inventory",
-    WorkCutPrepare => "work_cut.prepare",
-    WorkCutGet => "work_cut.get",
-    WorkCutDrain => "work_cut.drain",
     HomeTransferSourcePrepare => "home_transfer.source_prepare",
     HomeTransferSourceAbortUnstarted => "home_transfer.source_abort_unstarted",
     HomeTransferSourceGet => "home_transfer.source_get",
-    HomeTransferReservationRetireUnused => "home_transfer.reservation_retire_unused",
-    HomeTransferReservationRetirementGet => "home_transfer.reservation_retirement_get",
     EvaluationManifestSeal => "evaluation.manifest.seal",
     EvaluationManifestGet => "evaluation.manifest.get",
     EvaluationT1Close => "evaluation.t1.close",
@@ -144,8 +131,6 @@ define_command_ops! {
     AgentBindingActivationGet => "agent.binding.activation_get",
     AgentBindingReject => "agent.binding.reject",
     AgentBindingRejectionGet => "agent.binding.rejection_get",
-    AgentSessionReconcile => "agent.session.reconcile",
-    AgentSessionReconciliationGet => "agent.session.reconciliation_get",
     AgentDepartureReconcile => "agent.departure.reconcile",
     AgentDepartureReconciliationGet => "agent.departure.reconciliation_get",
     ActivityGet => "activity.get",
@@ -164,10 +149,6 @@ define_command_ops! {
     WorkspaceResolve => "workspace.resolve",
     WorkspaceRegister => "workspace.register",
     WorkspaceRegistrationProbe => "workspace.registration_probe",
-    WorkspaceRootRecoveryProbe => "workspace.root_recovery.probe",
-    WorkspaceRootRecoveryPrepare => "workspace.root_recovery.prepare",
-    WorkspaceRootRecoveryCommit => "workspace.root_recovery.commit",
-    WorkspaceRootRecoveryReadback => "workspace.root_recovery.readback",
     WorkspaceInventory => "workspace.inventory",
     ActivityList => "activity.list",
     GoalRead => "goal.read",
@@ -192,8 +173,6 @@ define_command_ops! {
     SwarmPurge => "swarm.purge",
     CommandList => "command.list",
     ExecutionBegin => "execution.begin",
-    WorkspaceStop => "execution.stop_workspace",
-    WorkspaceStopGet => "execution.stop_workspace_get",
     ExecutionCancel => "execution.cancel",
     ExecutionRead => "execution.read",
     ExecutionOutput => "execution.output",
@@ -232,18 +211,6 @@ define_command_ops! {
     WriterLeaseRecoveryRelease => "writer_lease.recovery_release",
     ActivitySuccessorCreate => "activity.successor_create",
     ActivitySuccessorGet => "activity.successor_get",
-    ActivityExpiredSuccessorRecoveryProbe => "activity.expired_successor_recovery_probe",
-    ActivityExpiredSuccessorRecover => "activity.expired_successor_recover",
-    ActivityExpiredSuccessorRecoveryGet => "activity.expired_successor_recovery_get",
-    ActivityUnstartedContinuationProbe => "activity.unstarted_continuation_probe",
-    ActivityUnstartedContinuationRun => "activity.unstarted_continuation_run",
-    ActivityUnstartedContinuationGet => "activity.unstarted_continuation_get",
-    ActivityStartedLeaseResumeProbe => "activity.started_lease_resume_probe",
-    ActivityStartedLeaseResumeRun => "activity.started_lease_resume_run",
-    ActivityStartedLeaseResumeGet => "activity.started_lease_resume_get",
-    ActivityQuiescentLeaseResumeProbe => "activity.quiescent_lease_resume_probe",
-    ActivityQuiescentLeaseResumeRun => "activity.quiescent_lease_resume_run",
-    ActivityQuiescentLeaseResumeGet => "activity.quiescent_lease_resume_get",
     ActivityCoordinatorGet => "activity.coordinator_get",
     ActivityCoordinatorActorGet => "activity.coordinator_actor_get",
     ActivityCoordinatorClaim => "activity.coordinator_claim",
@@ -261,22 +228,17 @@ define_command_ops! {
 
 impl CommandOp {
     /// Session-bound commands carry an Orchestration session identity and
-    /// require the Forge control session authority. Historical `WorkCut` reads
-    /// remain issuer-only; live inventory resolves its declared bindings.
+    /// require the Forge control session authority.
     pub const fn requires_session_authority(self) -> bool {
         matches!(
             self,
             Self::GoalDelete
-                | Self::WorkCutInventory
-                | Self::WorkCutPrepare
                 | Self::AgentBindingReserve
                 | Self::AgentBindingReservationGet
                 | Self::AgentBindingActivate
                 | Self::AgentBindingActivationGet
                 | Self::AgentBindingReject
                 | Self::AgentBindingRejectionGet
-                | Self::AgentSessionReconcile
-                | Self::AgentSessionReconciliationGet
                 | Self::AgentDepartureReconcile
                 | Self::AgentDepartureReconciliationGet
                 | Self::AgentAssignmentOfferSeal
@@ -292,8 +254,6 @@ impl CommandOp {
                 | Self::SwarmMaterializeHybrid
                 | Self::SwarmPurge
                 | Self::ExecutionBegin
-                | Self::WorkspaceStop
-                | Self::WorkspaceStopGet
                 | Self::WriterLeaseAcquire
                 | Self::WriterLeaseRenew
                 | Self::WriterLeaseRelease
@@ -308,14 +268,6 @@ impl CommandOp {
                 | Self::ExecutionWait
                 | Self::ExecutionOutput
                 | Self::ActivitySuccessorCreate
-                | Self::ActivityExpiredSuccessorRecover
-                | Self::ActivityUnstartedContinuationRun
-                | Self::ActivityStartedLeaseResumeProbe
-                | Self::ActivityStartedLeaseResumeRun
-                | Self::ActivityStartedLeaseResumeGet
-                | Self::ActivityQuiescentLeaseResumeProbe
-                | Self::ActivityQuiescentLeaseResumeRun
-                | Self::ActivityQuiescentLeaseResumeGet
                 | Self::ActivityCoordinatorClaim
                 | Self::AgentInboxList
                 | Self::AgentSetFocus
@@ -418,18 +370,6 @@ pub struct SessionActorDto {
 /// One typed command ready for the bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    ActivityStartedLeaseResume {
-        request_id: Uuid,
-        request: Box<activity_lease_resume::ResumeCommand>,
-    },
-    ActivityQuiescentLeaseResume {
-        request_id: Uuid,
-        request: Box<activity_quiescent_lease_resume::ResumeCommand>,
-    },
-    WorkspaceStop {
-        request_id: Uuid,
-        request: Box<workspace_stop::WorkspaceStopCommand>,
-    },
     LocationRemoval {
         request_id: Uuid,
         request: Box<location_removal::LocationRemovalCommand>,
@@ -441,10 +381,6 @@ pub enum Command {
     RecoveryMaintenance {
         request_id: Uuid,
         request: Box<recovery_maintenance::RecoveryMaintenanceCommand>,
-    },
-    WorkCut {
-        request_id: Uuid,
-        request: Box<work_cuts::WorkCutCommand>,
     },
     HomeTransferSource {
         request_id: Uuid,
@@ -498,22 +434,6 @@ pub enum Command {
     WorkspaceRegistrationProbe {
         request_id: Uuid,
         locator: forge_control::WorkspaceLocator,
-    },
-    WorkspaceRootRecoveryProbe {
-        request_id: Uuid,
-        request: Box<forge_control::WorkspaceRootRecoveryProbeRequest>,
-    },
-    WorkspaceRootRecoveryPrepare {
-        request_id: Uuid,
-        request: Box<forge_control::WorkspaceRootRecoveryPrepareRequest>,
-    },
-    WorkspaceRootRecoveryCommit {
-        request_id: Uuid,
-        request: Box<forge_control::WorkspaceRootRecoveryCommitRequest>,
-    },
-    WorkspaceRootRecoveryReadback {
-        request_id: Uuid,
-        request: Box<forge_control::WorkspaceRootRecoveryReadbackRequest>,
     },
     GoalList {
         request_id: Uuid,
@@ -784,30 +704,6 @@ pub enum Command {
         scope: ResolvedWorkspaceScope,
         predecessor_activity_id: ActivityId,
     },
-    ActivityExpiredSuccessorRecoveryProbe {
-        request_id: Uuid,
-        request: Box<forge_control::ExpiredActivityRecoveryProbeRequest>,
-    },
-    ActivityExpiredSuccessorRecover {
-        request_id: Uuid,
-        request: Box<forge_control::DurableExpiredActivityRecoveryRequest>,
-    },
-    ActivityExpiredSuccessorRecoveryGet {
-        request_id: Uuid,
-        request: Box<forge_control::ExpiredActivityRecoveryGetRequest>,
-    },
-    ActivityUnstartedContinuationProbe {
-        request_id: Uuid,
-        command: Box<activity_lease_continuation::ProbeCommand>,
-    },
-    ActivityUnstartedContinuationRun {
-        request_id: Uuid,
-        command: Box<activity_lease_continuation::RunCommand>,
-    },
-    ActivityUnstartedContinuationGet {
-        request_id: Uuid,
-        request: Box<forge_control::UnstartedActivityContinuationGetRequest>,
-    },
     ActivityCoordinatorGet {
         request_id: Uuid,
         scope: ResolvedWorkspaceScope,
@@ -882,12 +778,9 @@ impl Command {
     #[allow(clippy::too_many_lines)]
     pub const fn request_id(&self) -> Uuid {
         match self {
-            Self::ActivityStartedLeaseResume { request_id, .. }
-            | Self::ActivityQuiescentLeaseResume { request_id, .. }
-            | Self::LocationRemoval { request_id, .. }
+            Self::LocationRemoval { request_id, .. }
             | Self::RecoveryLease { request_id, .. }
             | Self::RecoveryMaintenance { request_id, .. }
-            | Self::WorkCut { request_id, .. }
             | Self::HomeTransferSource { request_id, .. }
             | Self::EvaluationEvidence { request_id, .. }
             | Self::ActivityLeases { request_id, .. }
@@ -895,17 +788,12 @@ impl Command {
             | Self::BindingLifecycle { request_id, .. }
             | Self::BindingRejection { request_id, .. }
             | Self::AgentOperationsMigration { request_id, .. }
-            | Self::WorkspaceStop { request_id, .. }
             | Self::ActivityLifecycle { request_id, .. }
             | Self::QueueObservation { request_id, .. }
             | Self::WorkspaceRegister { request_id, .. }
             | Self::ActivityList { request_id, .. }
             | Self::WorkspaceInventory { request_id, .. }
             | Self::WorkspaceRegistrationProbe { request_id, .. }
-            | Self::WorkspaceRootRecoveryProbe { request_id, .. }
-            | Self::WorkspaceRootRecoveryPrepare { request_id, .. }
-            | Self::WorkspaceRootRecoveryCommit { request_id, .. }
-            | Self::WorkspaceRootRecoveryReadback { request_id, .. }
             | Self::EffectFactOutbox { request_id, .. }
             | Self::GoalDelete { request_id, .. }
             | Self::GoalDeletePending { request_id, .. }
@@ -964,12 +852,6 @@ impl Command {
             | Self::WriterLeaseRecoveryRelease { request_id, .. }
             | Self::ActivitySuccessorCreate { request_id, .. }
             | Self::ActivitySuccessorGet { request_id, .. }
-            | Self::ActivityExpiredSuccessorRecoveryProbe { request_id, .. }
-            | Self::ActivityExpiredSuccessorRecover { request_id, .. }
-            | Self::ActivityExpiredSuccessorRecoveryGet { request_id, .. }
-            | Self::ActivityUnstartedContinuationProbe { request_id, .. }
-            | Self::ActivityUnstartedContinuationRun { request_id, .. }
-            | Self::ActivityUnstartedContinuationGet { request_id, .. }
             | Self::ActivityCoordinatorGet { request_id, .. }
             | Self::ActivityCoordinatorActorGet { request_id, .. }
             | Self::ActivityCoordinatorClaim { request_id, .. }
@@ -1011,33 +893,17 @@ impl Command {
         if let Self::AgentAssignmentMutate { request, .. } = self {
             return assignments::readback_hint(request);
         }
-        if let Self::ActivityStartedLeaseResume { request, .. } = self {
-            return request.readback_hint();
-        }
-        if let Self::ActivityQuiescentLeaseResume { request, .. } = self {
-            return request.readback_hint();
-        }
-        if let Self::WorkspaceStop { request, .. } = self {
-            return Some(workspace_stop::readback_hint(request));
-        }
         if matches!(
             self,
             Self::LocationState { .. }
                 | Self::LocationRemoval { .. }
                 | Self::RecoveryLease { .. }
                 | Self::RecoveryMaintenance { .. }
-                | Self::WorkCut { .. }
         ) {
             return self.recovery_readback_hint();
         }
         if let Self::ActivityLeases { request, .. } = self {
             return Some(activity_leases::readback_hint(request));
-        }
-        if let Self::ActivityExpiredSuccessorRecover { request, .. } = self {
-            return Some(activity_recovery::readback_hint(request));
-        }
-        if let Self::ActivityUnstartedContinuationRun { command, .. } = self {
-            return Some(activity_lease_continuation::readback_hint(command));
         }
         if let Self::ActivityBootstrap {
             scope,
@@ -1092,9 +958,6 @@ impl Command {
         if let Self::WorkspaceRegister { request, .. } = self {
             return Some(registry::workspace_registration_readback_hint(request));
         }
-        if let Self::WorkspaceRootRecoveryCommit { request, .. } = self {
-            return Some(workspace_root_recovery::readback_hint(request));
-        }
         if let Self::GoalDelete { request, .. } = self {
             return Some(crate::error::ReadbackHint::goal_deletion(request.request));
         }
@@ -1145,7 +1008,6 @@ impl Command {
             }
             Self::RecoveryLease { request, .. } => request.readback_hint(),
             Self::LocationRemoval { request, .. } => request.readback_hint(),
-            Self::WorkCut { request, .. } => request.readback_hint(),
             Self::RecoveryMaintenance { request, .. }
                 if request.op() == CommandOp::RecoveryMaintenanceRun =>
             {
@@ -1158,13 +1020,9 @@ impl Command {
     #[allow(clippy::too_many_lines)]
     pub const fn op(&self) -> CommandOp {
         match self {
-            Self::ActivityStartedLeaseResume { request, .. } => request.op(),
-            Self::ActivityQuiescentLeaseResume { request, .. } => request.op(),
-            Self::WorkspaceStop { request, .. } => request.op(),
             Self::LocationRemoval { request, .. } => request.op(),
             Self::RecoveryLease { request, .. } => request.op(),
             Self::RecoveryMaintenance { request, .. } => request.op(),
-            Self::WorkCut { request, .. } => request.op(),
             Self::HomeTransferSource { request, .. } => home_transfers::operation_op(request),
             Self::EvaluationEvidence { request, .. } => request.op(),
             Self::ActivityLeases { request, .. } => request.op(),
@@ -1179,10 +1037,6 @@ impl Command {
             Self::QueueObservation { request, .. } => request.op(),
             Self::WorkspaceRegister { .. } => CommandOp::WorkspaceRegister,
             Self::WorkspaceRegistrationProbe { .. } => CommandOp::WorkspaceRegistrationProbe,
-            Self::WorkspaceRootRecoveryProbe { .. } => CommandOp::WorkspaceRootRecoveryProbe,
-            Self::WorkspaceRootRecoveryPrepare { .. } => CommandOp::WorkspaceRootRecoveryPrepare,
-            Self::WorkspaceRootRecoveryCommit { .. } => CommandOp::WorkspaceRootRecoveryCommit,
-            Self::WorkspaceRootRecoveryReadback { .. } => CommandOp::WorkspaceRootRecoveryReadback,
             Self::WorkspaceInventory { .. } => CommandOp::WorkspaceInventory,
             Self::ActivityList { .. } => CommandOp::ActivityList,
             Self::GoalList { .. } => CommandOp::GoalList,
@@ -1252,24 +1106,6 @@ impl Command {
             Self::WriterLeaseRecoveryRelease { .. } => CommandOp::WriterLeaseRecoveryRelease,
             Self::ActivitySuccessorCreate { .. } => CommandOp::ActivitySuccessorCreate,
             Self::ActivitySuccessorGet { .. } => CommandOp::ActivitySuccessorGet,
-            Self::ActivityExpiredSuccessorRecoveryProbe { .. } => {
-                CommandOp::ActivityExpiredSuccessorRecoveryProbe
-            }
-            Self::ActivityExpiredSuccessorRecover { .. } => {
-                CommandOp::ActivityExpiredSuccessorRecover
-            }
-            Self::ActivityExpiredSuccessorRecoveryGet { .. } => {
-                CommandOp::ActivityExpiredSuccessorRecoveryGet
-            }
-            Self::ActivityUnstartedContinuationProbe { .. } => {
-                CommandOp::ActivityUnstartedContinuationProbe
-            }
-            Self::ActivityUnstartedContinuationRun { .. } => {
-                CommandOp::ActivityUnstartedContinuationRun
-            }
-            Self::ActivityUnstartedContinuationGet { .. } => {
-                CommandOp::ActivityUnstartedContinuationGet
-            }
             Self::ActivityCoordinatorGet { .. } => CommandOp::ActivityCoordinatorGet,
             Self::ActivityCoordinatorActorGet { .. } => CommandOp::ActivityCoordinatorActorGet,
             Self::ActivityCoordinatorClaim { .. } => CommandOp::ActivityCoordinatorClaim,
@@ -1297,27 +1133,6 @@ pub type ParseResult = Result<Command, ForgeError>;
 )]
 pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
     match op {
-        CommandOp::ActivityStartedLeaseResumeProbe
-        | CommandOp::ActivityStartedLeaseResumeRun
-        | CommandOp::ActivityStartedLeaseResumeGet => {
-            activity_lease_resume::parse(op, request_id, payload)
-        }
-        CommandOp::ActivityQuiescentLeaseResumeProbe
-        | CommandOp::ActivityQuiescentLeaseResumeRun
-        | CommandOp::ActivityQuiescentLeaseResumeGet => {
-            activity_quiescent_lease_resume::parse(op, request_id, payload)
-        }
-        CommandOp::WorkspaceStop | CommandOp::WorkspaceStopGet => {
-            if request_id.is_nil() {
-                return Err(ForgeError::invalid_input(
-                    "transport request identity must be non-nil",
-                ));
-            }
-            Ok(Command::WorkspaceStop {
-                request_id,
-                request: Box::new(workspace_stop::parse(op, payload)?),
-            })
-        }
         CommandOp::LocationRemovalProbe | CommandOp::LocationRemove => {
             Ok(Command::LocationRemoval {
                 request_id,
@@ -1337,18 +1152,9 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
                 request: Box::new(recovery_maintenance::parse(op, payload)?),
             })
         }
-        CommandOp::WorkCutInventory
-        | CommandOp::WorkCutPrepare
-        | CommandOp::WorkCutGet
-        | CommandOp::WorkCutDrain => Ok(Command::WorkCut {
-            request_id,
-            request: Box::new(work_cuts::parse(op, payload)?),
-        }),
         CommandOp::HomeTransferSourcePrepare
         | CommandOp::HomeTransferSourceAbortUnstarted
-        | CommandOp::HomeTransferSourceGet
-        | CommandOp::HomeTransferReservationRetireUnused
-        | CommandOp::HomeTransferReservationRetirementGet => {
+        | CommandOp::HomeTransferSourceGet => {
             if request_id.is_nil() {
                 return Err(ForgeError::invalid_input(
                     "transport request identity must be non-nil",
@@ -1387,8 +1193,6 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
         | CommandOp::AgentBindingReservationGet
         | CommandOp::AgentBindingActivate
         | CommandOp::AgentBindingActivationGet
-        | CommandOp::AgentSessionReconcile
-        | CommandOp::AgentSessionReconciliationGet
         | CommandOp::AgentDepartureReconcile
         | CommandOp::AgentDepartureReconciliationGet => Ok(Command::BindingLifecycle {
             request_id,
@@ -1433,18 +1237,6 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
         CommandOp::WorkspaceRegister => registry::parse_workspace_register(request_id, payload),
         CommandOp::WorkspaceRegistrationProbe => {
             registry::parse_workspace_registration_probe(request_id, payload)
-        }
-        CommandOp::WorkspaceRootRecoveryProbe => {
-            workspace_root_recovery::parse_probe(request_id, payload)
-        }
-        CommandOp::WorkspaceRootRecoveryPrepare => {
-            workspace_root_recovery::parse_prepare(request_id, payload)
-        }
-        CommandOp::WorkspaceRootRecoveryCommit => {
-            workspace_root_recovery::parse_commit(request_id, payload)
-        }
-        CommandOp::WorkspaceRootRecoveryReadback => {
-            workspace_root_recovery::parse_readback(request_id, payload)
         }
         CommandOp::GoalCreate
         | CommandOp::GoalRevise
@@ -1559,24 +1351,6 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
         }
         CommandOp::ActivitySuccessorGet => {
             agents::parse_activity_successor_get(request_id, payload)
-        }
-        CommandOp::ActivityExpiredSuccessorRecoveryProbe => {
-            activity_recovery::parse_probe(request_id, payload)
-        }
-        CommandOp::ActivityExpiredSuccessorRecover => {
-            activity_recovery::parse_recover(request_id, payload)
-        }
-        CommandOp::ActivityExpiredSuccessorRecoveryGet => {
-            activity_recovery::parse_get(request_id, payload)
-        }
-        CommandOp::ActivityUnstartedContinuationProbe => {
-            activity_lease_continuation::parse_probe(request_id, payload)
-        }
-        CommandOp::ActivityUnstartedContinuationRun => {
-            activity_lease_continuation::parse_run(request_id, payload)
-        }
-        CommandOp::ActivityUnstartedContinuationGet => {
-            activity_lease_continuation::parse_get(request_id, payload)
         }
         CommandOp::ActivityCoordinatorGet => {
             agents::parse_activity_coordinator_get(request_id, payload)
@@ -2194,41 +1968,8 @@ pub fn execute_on_bridge(
     clients: &BridgeClients,
     command: &Command,
 ) -> Result<serde_json::Value, ForgeError> {
-    match command {
-        Command::ActivityStartedLeaseResume { request, .. } => {
-            return activity_lease_resume::execute(clients, request);
-        }
-        Command::ActivityQuiescentLeaseResume { request, .. } => {
-            return activity_quiescent_lease_resume::execute(clients, request);
-        }
-        Command::ActivityExpiredSuccessorRecoveryProbe { request, .. } => {
-            return activity_recovery::execute_probe(clients, request);
-        }
-        Command::ActivityExpiredSuccessorRecover { request, .. } => {
-            return activity_recovery::execute_recover(clients, request);
-        }
-        Command::ActivityExpiredSuccessorRecoveryGet { request, .. } => {
-            return activity_recovery::execute_get(clients, request);
-        }
-        Command::ActivityUnstartedContinuationProbe { command, .. } => {
-            return activity_lease_continuation::execute_probe(clients, command);
-        }
-        Command::ActivityUnstartedContinuationRun { command, .. } => {
-            return activity_lease_continuation::execute_run(clients, command);
-        }
-        Command::ActivityUnstartedContinuationGet { request, .. } => {
-            return activity_lease_continuation::execute_get(clients, request);
-        }
-        _ => {}
-    }
-    if let Command::WorkspaceStop { request, .. } = command {
-        return workspace_stop::execute(clients, request);
-    }
     if let Command::RecoveryMaintenance { request, .. } = command {
         return recovery_maintenance::execute(clients, request);
-    }
-    if let Command::WorkCut { request, .. } = command {
-        return work_cuts::execute(clients, request);
     }
     if let Command::HomeTransferSource { request, .. } = command {
         return home_transfers::execute(clients, request);
@@ -2276,20 +2017,8 @@ fn execute_on_bridge_inner(
     command: &Command,
 ) -> Result<serde_json::Value, ForgeError> {
     match command {
-        Command::ActivityStartedLeaseResume { .. } => Err(ForgeError::invalid_input(
-            "Started Activity recovery requires the configured bridge owner",
-        )),
-        Command::ActivityQuiescentLeaseResume { .. } => Err(ForgeError::invalid_input(
-            "Quiescent Activity recovery requires the configured bridge owner",
-        )),
-        Command::WorkspaceStop { .. } => Err(ForgeError::invalid_input(
-            "Workspace stop requires the configured bridge owner",
-        )),
         Command::RecoveryMaintenance { .. } => Err(ForgeError::invalid_input(
             "recovery maintenance requires configured bridge owner",
-        )),
-        Command::WorkCut { .. } => Err(ForgeError::invalid_input(
-            "work cut requires configured issuer bridge",
         )),
         Command::HomeTransferSource { .. } => Err(ForgeError::invalid_input(
             "Home source operations require configured service identity",
@@ -2339,18 +2068,6 @@ fn execute_on_bridge_inner(
         }
         Command::WorkspaceRegistrationProbe { locator, .. } => {
             registry::execute_workspace_registration_probe(client, locator)
-        }
-        Command::WorkspaceRootRecoveryProbe { request, .. } => {
-            workspace_root_recovery::execute_probe(client, request)
-        }
-        Command::WorkspaceRootRecoveryPrepare { request, .. } => {
-            workspace_root_recovery::execute_prepare(client, request)
-        }
-        Command::WorkspaceRootRecoveryCommit { request, .. } => {
-            workspace_root_recovery::execute_commit(client, request)
-        }
-        Command::WorkspaceRootRecoveryReadback { request, .. } => {
-            workspace_root_recovery::execute_readback(client, request)
         }
         Command::WorkspaceList {
             location_id,
@@ -2488,14 +2205,6 @@ fn execute_on_bridge_inner(
             predecessor_activity_id,
             ..
         } => agents::execute_activity_successor_get(client, scope, *predecessor_activity_id),
-        Command::ActivityExpiredSuccessorRecoveryProbe { .. }
-        | Command::ActivityExpiredSuccessorRecover { .. }
-        | Command::ActivityExpiredSuccessorRecoveryGet { .. }
-        | Command::ActivityUnstartedContinuationProbe { .. }
-        | Command::ActivityUnstartedContinuationRun { .. }
-        | Command::ActivityUnstartedContinuationGet { .. } => Err(ForgeError::invalid_input(
-            "expired Activity recovery requires the configured BridgeClients owner",
-        )),
         Command::ActivityCoordinatorGet {
             scope, activity_id, ..
         } => agents::execute_activity_coordinator_get(client, scope, *activity_id),
@@ -3250,35 +2959,6 @@ pub(crate) fn decode_scope(scope: &ScopeDto) -> Result<ResolvedWorkspaceScope, F
             .map_err(|_| ForgeError::invalid_input("scope revision is invalid"))?,
         locator,
     ))
-}
-
-/// Build the exact Started Activity lease-resume digest used by the wire
-/// parser so a trusted in-process Source supervisor need not copy the DTO or
-/// canonical JSON algorithm.
-pub fn started_activity_lease_resume_request_digest(
-    scope: &ResolvedWorkspaceScope,
-    request_id: Uuid,
-    probe: &forge_domain::StartedActivityLeaseResumeProbe,
-) -> Result<[u8; 32], ForgeError> {
-    let scope_value = scope_json(scope)?;
-    let scope_dto: ScopeDto =
-        serde_json::from_value(scope_value).map_err(|_| ForgeError::internal())?;
-    activity_lease_resume::canonical_request_digest_for_probe(&scope_dto, request_id, probe)
-}
-
-/// Build the exact Quiescent Activity lease-resume digest used by the wire
-/// parser for trusted in-process Source supervisors.
-pub fn quiescent_activity_lease_resume_request_digest(
-    scope: &ResolvedWorkspaceScope,
-    request_id: Uuid,
-    probe: &forge_domain::QuiescentActivityLeaseResumeProbe,
-) -> Result<[u8; 32], ForgeError> {
-    let scope_value = scope_json(scope)?;
-    let scope_dto: ScopeDto =
-        serde_json::from_value(scope_value).map_err(|_| ForgeError::internal())?;
-    activity_quiescent_lease_resume::canonical_request_digest_for_probe(
-        &scope_dto, request_id, probe,
-    )
 }
 
 pub(crate) fn scope_json(scope: &ResolvedWorkspaceScope) -> Result<serde_json::Value, ForgeError> {

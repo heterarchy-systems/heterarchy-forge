@@ -39,6 +39,14 @@ pub trait LocationRepository {
         &mut self,
         command: &SetLocationState,
     ) -> Result<RegisteredLocation, LocationRepositoryError>;
+
+    /// Permanently delete one registered Location row guarded by its exact
+    /// current revision.
+    fn delete_location(
+        &mut self,
+        id: LocationId,
+        expected_revision: LocationRevision,
+    ) -> Result<RegisteredLocation, LocationRepositoryError>;
 }
 
 #[derive(Debug, Error)]
@@ -60,11 +68,11 @@ pub enum LocationRepositoryError {
         id: LocationId,
         current: LocationRevision,
     },
-    #[error("Location state commit for {id} requires durable readback")]
+    #[error("Location commit for {id} requires durable readback")]
     CommittedUnconfirmed {
         id: LocationId,
         expected_revision: LocationRevision,
-        desired_state: forge_domain::LocationState,
+        desired_state: Option<forge_domain::LocationState>,
         #[source]
         source: BoxedRepositoryError,
     },
@@ -235,6 +243,16 @@ where
             .map_err(LocationServiceError::Repository)
     }
 
+    pub fn delete_location(
+        &mut self,
+        id: LocationId,
+        expected_revision: LocationRevision,
+    ) -> Result<RegisteredLocation, LocationServiceError> {
+        self.repository
+            .delete_location(id, expected_revision)
+            .map_err(LocationServiceError::Repository)
+    }
+
     pub fn discover(
         &self,
         location: &RegisteredLocation,
@@ -388,6 +406,27 @@ mod tests {
                 revision,
             );
             Ok(location.clone())
+        }
+
+        fn delete_location(
+            &mut self,
+            id: LocationId,
+            expected_revision: LocationRevision,
+        ) -> Result<RegisteredLocation, LocationRepositoryError> {
+            let index = self
+                .items
+                .iter()
+                .position(|item| item.id() == id)
+                .ok_or(LocationRepositoryError::NotFound(id))?;
+            let actual = self.items[index].revision();
+            if actual != expected_revision {
+                return Err(LocationRepositoryError::RevisionConflict {
+                    id,
+                    expected: expected_revision,
+                    actual,
+                });
+            }
+            Ok(self.items.remove(index))
         }
     }
 

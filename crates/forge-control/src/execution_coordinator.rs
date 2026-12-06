@@ -30,11 +30,7 @@ use forge_workspace::PublishedVerificationInput;
 use thiserror::Error;
 
 mod journal_failure;
-mod workspace_stop;
 pub use journal_failure::{JournalFailure, JournalFailureStage, JournalPersistenceFailure};
-pub use workspace_stop::WorkspaceExecutionStopObservation;
-mod owned_workspace_stop;
-pub use owned_workspace_stop::OwnedWorkspaceExecutionStopObservation;
 mod pre_spawn_rejection;
 mod start_diagnostic;
 
@@ -144,17 +140,6 @@ enum CoordinatorRequest {
     StopWorkspace {
         workspace_id: WorkspaceId,
         response: Response<usize>,
-    },
-    StopWorkspaceDurable {
-        scope: ResolvedWorkspaceScope,
-        request: Box<forge_persistence::ExecutionStopRequest>,
-        response: Response<WorkspaceExecutionStopObservation>,
-    },
-    StopOwnedWorkspaceDurable {
-        permit: Box<crate::approval_cleanup::ApprovalCleanupPermit>,
-        owner: crate::approval_cleanup::ApprovalCleanupOwner,
-        request: Box<forge_persistence::ExecutionStopRequest>,
-        response: Response<OwnedWorkspaceExecutionStopObservation>,
     },
     StopActivity {
         workspace_id: WorkspaceId,
@@ -650,34 +635,6 @@ impl ForgeExecutionCoordinatorClient {
     ) -> Result<usize, ForgeExecutionCoordinatorError> {
         self.submit(|response| CoordinatorRequest::StopWorkspace {
             workspace_id,
-            response,
-        })
-    }
-
-    /// Queue durable capture with Start on this exact native owner. The returned
-    /// receipt stays Pending until authority and terminal settlement is proven.
-    pub fn stop_workspace_durable(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        request: forge_persistence::ExecutionStopRequest,
-    ) -> Result<WorkspaceExecutionStopObservation, ForgeExecutionCoordinatorError> {
-        self.submit(|response| CoordinatorRequest::StopWorkspaceDurable {
-            scope,
-            request: Box::new(request),
-            response,
-        })
-    }
-
-    pub(crate) fn stop_owned_workspace_durable(
-        &self,
-        permit: crate::approval_cleanup::ApprovalCleanupPermit,
-        owner: crate::approval_cleanup::ApprovalCleanupOwner,
-        request: forge_persistence::ExecutionStopRequest,
-    ) -> Result<OwnedWorkspaceExecutionStopObservation, ForgeExecutionCoordinatorError> {
-        self.submit(|response| CoordinatorRequest::StopOwnedWorkspaceDurable {
-            permit: Box::new(permit),
-            owner,
-            request: Box::new(request),
             response,
         })
     }
@@ -1377,8 +1334,6 @@ struct CoordinatorRuntime {
     waiters: VecDeque<PendingExecutionWait>,
     launch_failure: Option<PendingTerminal>,
     pending_start: Option<PendingStart>,
-    workspace_stops: HashMap<WorkspaceId, workspace_stop::PendingWorkspaceStop>,
-    owned_workspace_stops: HashMap<WorkspaceId, owned_workspace_stop::PendingOwnedWorkspaceStop>,
 }
 
 impl CoordinatorRuntime {
@@ -1408,8 +1363,6 @@ impl CoordinatorRuntime {
             waiters: VecDeque::new(),
             launch_failure: None,
             pending_start: None,
-            workspace_stops: HashMap::new(),
-            owned_workspace_stops: HashMap::new(),
         }
     }
 
@@ -1511,23 +1464,6 @@ impl CoordinatorRuntime {
                 let result = self.stop_workspace_and_journal(workspace_id);
                 let _ignored = response.send(result);
             }
-            CoordinatorRequest::StopWorkspaceDurable {
-                scope,
-                request,
-                response,
-            } => {
-                let result = self.stop_workspace_durable(scope, *request);
-                let _ignored = response.send(result);
-            }
-            CoordinatorRequest::StopOwnedWorkspaceDurable {
-                permit,
-                owner,
-                request,
-                response,
-            } => {
-                let result = self.stop_owned_workspace_durable(*permit, owner, *request);
-                let _ignored = response.send(result);
-            }
             CoordinatorRequest::StopActivity {
                 workspace_id,
                 activity_id,
@@ -1585,8 +1521,6 @@ impl CoordinatorRuntime {
                 | CoordinatorRequest::Cancel { .. }
                 | CoordinatorRequest::CancelAgent { .. }
                 | CoordinatorRequest::StopWorkspace { .. }
-                | CoordinatorRequest::StopWorkspaceDurable { .. }
-                | CoordinatorRequest::StopOwnedWorkspaceDurable { .. }
                 | CoordinatorRequest::StopActivity { .. }
                 | CoordinatorRequest::StopAll { .. }
                 | CoordinatorRequest::WaitCancellationWake
@@ -3742,22 +3676,6 @@ fn supervisor_failure_code(error: &ExecutionSupervisorError) -> Option<Execution
 
 #[derive(Debug, Error)]
 pub enum ForgeExecutionCoordinatorError {
-    #[error(
-        "durable Workspace stop settlement is unconfirmed; native attempt is preserved separately"
-    )]
-    WorkspaceStopSettlementAndExecution {
-        settlement: Box<ControlClientError>,
-        native: Option<Box<ForgeExecutionCoordinatorError>>,
-        native_cancel_requested: Option<usize>,
-    },
-    #[error("durable Workspace stop capture failed; native outcome is preserved separately")]
-    WorkspaceStopCaptureAndExecution {
-        stop_id: uuid::Uuid,
-        request_id: uuid::Uuid,
-        capture: Box<ControlClientError>,
-        native: Option<Box<ForgeExecutionCoordinatorError>>,
-        native_cancel_requested: Option<usize>,
-    },
     #[error("execution coordinator queue is full")]
     QueueFull,
     #[error("execution coordinator reply was dropped after admission")]
@@ -3831,8 +3749,6 @@ impl ForgeExecutionCoordinatorError {
             .with_details(crate::error::ControlErrorDetails::ExecutionTarget { execution_id: *id }),
             Self::PackageVExecutableUnavailable(_)
             | Self::RustCiCommandMismatch
-            | Self::WorkspaceStopCaptureAndExecution { .. }
-            | Self::WorkspaceStopSettlementAndExecution { .. }
             | Self::JournalFailed
             | Self::JournalFailure(_)
             | Self::JournalTimeout
@@ -3848,10 +3764,8 @@ impl ForgeExecutionCoordinatorError {
 mod tests {
     use crate::execution_journal::JournalReadback;
     use crate::{ControlClientError, JournalFailure, JournalFailureStage};
-    mod owned_workspace_stop;
     mod persistence_output_readback;
     mod pre_spawn_rejection;
-    mod workspace_stop;
     use std::error::Error;
     use std::ffi::OsString;
     use std::fs;

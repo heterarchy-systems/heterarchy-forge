@@ -33,13 +33,6 @@ use crate::{
     ConfinedFilesystemError, ConfinedWorkspace, ExistingWorkspaceStateLayout, WorkspaceStateLayout,
 };
 
-mod home_artifact;
-pub use home_artifact::{
-    HOME_ARTIFACT_REF_INVENTORY_MAX, HOME_ARTIFACT_REF_PREFIX, HomeArtifactPathRead,
-    HomeArtifactRefInventory, HomeArtifactRefInventoryEntry, HomeArtifactRefInventoryLimit,
-    HomeArtifactRefIssue, HomeArtifactStore, HomeArtifactStoreError,
-};
-
 /// Pinned Git executable used for all Forge-owned Git operations.
 ///
 /// macOS uses the Command Line Tools binary directly, avoiding the xcrun shim.

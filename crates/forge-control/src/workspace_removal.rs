@@ -1,5 +1,7 @@
 //! Explicit native removal of a direct-root Location registration.
 
+use std::{fs, io};
+
 use forge_domain::{
     LocationId, LocationRevision, LocationState, RegisteredLocation, SetLocationState,
     TimestampMillis, WorkspaceId, WorkspaceRevision, WorkspaceRootFingerprint,
@@ -37,12 +39,20 @@ pub enum LocationRemovalRequest {
         expected_root_fingerprint: WorkspaceRootFingerprint,
         expected_state: RemovalStateExpectation,
     },
+    /// Permanently delete a stale Location registration whose root directory
+    /// no longer exists on disk, without fingerprinting or opening the root.
+    PurgeMissing {
+        id: LocationId,
+        expected_revision: LocationRevision,
+    },
 }
 
 impl LocationRemovalRequest {
     pub const fn id(&self) -> LocationId {
         match self {
-            Self::ListOnly { id, .. } | Self::DeleteState { id, .. } => *id,
+            Self::ListOnly { id, .. }
+            | Self::DeleteState { id, .. }
+            | Self::PurgeMissing { id, .. } => *id,
         }
     }
 
@@ -53,6 +63,9 @@ impl LocationRemovalRequest {
             }
             | Self::DeleteState {
                 expected_revision, ..
+            }
+            | Self::PurgeMissing {
+                expected_revision, ..
             } => *expected_revision,
         }
     }
@@ -61,6 +74,7 @@ impl LocationRemovalRequest {
         match self {
             Self::ListOnly { .. } => WorkspaceRemovalMode::ListOnly,
             Self::DeleteState { .. } => WorkspaceRemovalMode::DeleteState,
+            Self::PurgeMissing { .. } => WorkspaceRemovalMode::PurgeMissing,
         }
     }
 }
@@ -78,6 +92,7 @@ pub struct LocationRemovalProbe {
 pub enum WorkspaceRemovalMode {
     ListOnly,
     DeleteState,
+    PurgeMissing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +100,7 @@ pub enum WorkspaceRemovalCleanup {
     ListingOnly,
     StateRemoved,
     StateAlreadyAbsent,
+    PurgedMissing,
     Incomplete(WorkspaceRemovalFailure),
 }
 
@@ -128,6 +144,13 @@ pub enum WorkspaceRemovalError {
     LocationObservationChanged,
     #[error("Location removal committed but its post-effect binding is unconfirmed: {detail}")]
     CommittedUnconfirmed { detail: String },
+    #[error("Location root still exists on disk and cannot be purged as missing")]
+    RootStillPresent,
+    #[error("failed to inspect Location root for missing-directory purge: {source}")]
+    InspectRoot {
+        #[source]
+        source: io::Error,
+    },
 }
 
 pub fn remove_workspace<R: LocationRepository>(
@@ -144,6 +167,7 @@ pub fn remove_workspace<R: LocationRepository>(
             cleanup: WorkspaceRemovalCleanup::ListingOnly,
         }),
         WorkspaceRemovalMode::DeleteState => remove_state(service, &current, observed_at, None),
+        WorkspaceRemovalMode::PurgeMissing => purge_missing_location_row(service, &current),
     }
 }
 
@@ -175,7 +199,30 @@ pub fn native_execute_checked<R: LocationRepository>(
                 Some((*expected_root_fingerprint, *expected_state)),
             )
         }
+        LocationRemovalRequest::PurgeMissing {
+            id,
+            expected_revision,
+        } => {
+            let current = service.get_current_location(*id, *expected_revision)?;
+            purge_missing_location_row(service, &current)
+        }
     }
+}
+
+fn purge_missing_location_row<R: LocationRepository>(
+    service: &mut LocationService<R>,
+    current: &RegisteredLocation,
+) -> Result<WorkspaceRemovalOutcome, WorkspaceRemovalError> {
+    match fs::symlink_metadata(current.root().as_path()) {
+        Ok(_) => return Err(WorkspaceRemovalError::RootStillPresent),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(WorkspaceRemovalError::InspectRoot { source }),
+    }
+    let deleted = service.delete_location(current.id(), current.revision())?;
+    Ok(WorkspaceRemovalOutcome {
+        location: deleted,
+        cleanup: WorkspaceRemovalCleanup::PurgedMissing,
+    })
 }
 
 /// Read the current root/state observation without initializing or migrating it.
@@ -430,6 +477,14 @@ mod tests {
                 self.rename_after_disable()?;
             }
             Ok(location)
+        }
+
+        fn delete_location(
+            &mut self,
+            id: LocationId,
+            expected_revision: LocationRevision,
+        ) -> Result<RegisteredLocation, LocationRepositoryError> {
+            LocationRepository::delete_location(&mut self.inner, id, expected_revision)
         }
     }
 
@@ -807,6 +862,67 @@ mod tests {
             )
             .is_err()
         );
+        drop(service);
+        fs::remove_dir_all(temp)?;
+        Ok(())
+    }
+
+    #[test]
+    fn purge_missing_location_removes_deleted_e2e_root_and_rejects_live_root()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = std::env::temp_dir().join(format!("forge-purge-missing-{}", Uuid::now_v7()));
+        let live_root = temp.join("live-project");
+        let ghost_root = temp.join("e2e-temp-project");
+        fs::create_dir_all(&live_root)?;
+        fs::create_dir_all(&ghost_root)?;
+        let mut service =
+            LocationService::new(GlobalRegistry::open(temp.join("registry.sqlite3"))?);
+        let live = service.register_selected_path(
+            LocationId::from_uuid(Uuid::now_v7()),
+            "Live",
+            &live_root,
+            TimestampMillis::new(1)?,
+        )?;
+        let ghost = service.register_selected_path(
+            LocationId::from_uuid(Uuid::now_v7()),
+            "Ghost",
+            &ghost_root,
+            TimestampMillis::new(2)?,
+        )?;
+
+        // Live directory must fail closed on PurgeMissing.
+        let reject_live = native_execute_checked(
+            &mut service,
+            &LocationRemovalRequest::PurgeMissing {
+                id: live.id(),
+                expected_revision: live.revision(),
+            },
+            TimestampMillis::new(3)?,
+        );
+        assert!(matches!(
+            reject_live,
+            Err(WorkspaceRemovalError::RootStillPresent)
+        ));
+
+        // Remove the E2E temp directory from disk; PurgeMissing succeeds without
+        // attempting `observe_root_fingerprint`.
+        fs::remove_dir_all(&ghost_root)?;
+        let outcome = native_execute_checked(
+            &mut service,
+            &LocationRemovalRequest::PurgeMissing {
+                id: ghost.id(),
+                expected_revision: ghost.revision(),
+            },
+            TimestampMillis::new(4)?,
+        )?;
+        assert_eq!(outcome.location, ghost);
+        assert_eq!(outcome.cleanup, WorkspaceRemovalCleanup::PurgedMissing);
+        assert!(service.get_location(ghost.id())?.is_none());
+        assert_eq!(
+            service.list_locations(LocationListLimit::DEFAULT)?,
+            vec![live]
+        );
+
         drop(service);
         fs::remove_dir_all(temp)?;
         Ok(())

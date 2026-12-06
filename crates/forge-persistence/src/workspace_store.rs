@@ -4,7 +4,6 @@
 //! database below one `WorkspaceStateLayout` and isolates Workspace identity and
 //! Activity state from every other Workspace.
 
-use crate::workspace_coordinator_recovery;
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -16,34 +15,27 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use forge_domain::{
-    AbandonDiffEvidence, ActivityCoordinatorActor, ActivityId, ActivityLeaseBatchLimit,
-    ActivityLeaseProjection, ActivityLeaseRevision, ActivityListLimit, ActivityProjection,
-    ActivityRevision, ActivityState, ActivitySuccessor, ApprovalDecision, ApprovalRequestId,
-    ApprovalRevision, AuthorizedExecutionRead, AutoApprovalScope, AutoApprovalScopeId,
-    BeginDiffEvidence, BeginDiffPurge, BeginExecution, BeginFileMutation, BeginFileMutationResult,
-    BeginFileMutationStatus, BootstrapActivity, BootstrapActivityDecision, ChangeSetProducer,
-    CheckpointId, CheckpointRestoreId, CheckpointRestoreRevision, CheckpointRevision,
-    ClaimRecoveryLease, CloseActivity, CompleteDiffEvidence, CompleteDiffPurge, CompleteExecution,
-    CompleteFileMutation, CreateActivity, DagHeadRevision, DagRevision, DagRevisionNumber, DiffId,
-    DiffListLimit, DiffPurgeRecord, DiffRetentionKeepCount, DiffRetentionPlan,
-    DiffRetentionPlanLimit, EstablishWorkspace, ExecutionAgentProvenance,
+    ActivityCoordinatorActor, ActivityId, ActivityLeaseBatchLimit, ActivityLeaseProjection,
+    ActivityLeaseRevision, ActivityListLimit, ActivityProjection, ActivityRevision, ActivityState,
+    ActivitySuccessor, ApprovalDecision, ApprovalRequestId, ApprovalRevision,
+    AuthorizedExecutionRead, AutoApprovalScope, AutoApprovalScopeId, BeginDiffPurge,
+    BeginExecution, BootstrapActivity, BootstrapActivityDecision, ClaimRecoveryLease,
+    CloseActivity, CompleteDiffPurge, CompleteExecution, CreateActivity, DagHeadRevision,
+    DagRevision, DagRevisionNumber, DiffId, DiffListLimit, DiffPurgeRecord, DiffRetentionKeepCount,
+    DiffRetentionPlan, DiffRetentionPlanLimit, EstablishWorkspace, ExecutionAgentProvenance,
     ExecutionAuthorizationRequest, ExecutionGrant, ExecutionGrantId, ExecutionGrantRevision,
     ExecutionId, ExecutionListLimit, ExecutionOutputCursor, ExecutionOutputEvent,
-    ExecutionOutputRead, FailExecution, FailFileMutation, FileMutationRecord, GoalEvidenceRef,
-    GoalId, GoalListLimit, GoalReview, GoalRevision, GoalStatusKind, GoalWorkAttribution,
-    LocationId, MarkExecutionRunning, PolicyRevision, ReconcileExpiredActivities,
-    RecoveryLeaseDurationMillis, RecoveryMaintenanceLease, RegisteredActivity,
-    RegisteredApprovalRequest, RegisteredCheckpoint, RegisteredCheckpointRestore,
-    RegisteredDagNode, RegisteredDiffEvidence, RegisteredExecution, RegisteredGoal,
-    RegisteredWorkspace, ReleaseActivityLease, ReleaseRecoveryLease, RenewActivityLease,
-    RenewRecoveryLease, RuntimeInstanceId, SetActivityState, SourceWriteAuthority, TimestampMillis,
-    VerificationInputEvidence, VerificationProjection, WorkspaceId, WorkspacePolicy,
-    WorkspaceRelativePath, WorkspaceRevision, WorkspaceRoot, WorkspaceRootDecision,
+    ExecutionOutputRead, FailExecution, GoalEvidenceRef, GoalId, GoalListLimit, GoalReview,
+    GoalRevision, GoalWorkAttribution, LocationId, MarkExecutionRunning, PolicyRevision,
+    ReconcileExpiredActivities, RecoveryLeaseDurationMillis, RecoveryMaintenanceLease,
+    RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode, RegisteredDiffEvidence,
+    RegisteredExecution, RegisteredGoal, RegisteredWorkspace, ReleaseActivityLease,
+    ReleaseRecoveryLease, RenewActivityLease, RenewRecoveryLease, RuntimeInstanceId,
+    SetActivityState, TimestampMillis, VerificationInputEvidence, VerificationProjection,
+    WorkspaceId, WorkspacePolicy, WorkspaceRevision, WorkspaceRoot, WorkspaceRootDecision,
     WorkspaceRootDecisionError, WorkspaceRootFingerprint, decide_bootstrap_activity,
     decide_workspace_root,
 };
-#[cfg(test)]
-use forge_domain::{SourceTreeRequestDigest, TreeChangeSetAdmission, TreeChangeSetIntent};
 use forge_workspace::{
     ExistingWorkspaceStateLayout, StateLayoutError, WorkspaceStateExclusiveGate,
     WorkspaceStateGateError, WorkspaceStateLayout, WorkspaceStateSharedGate,
@@ -61,45 +53,15 @@ mod approval_cleanup;
 mod dag_node_receipt_refs;
 mod evaluation_evidence;
 mod execution_evidence;
-mod execution_stop;
-mod expired_activity_recovery;
-mod home_artifact;
-mod home_handoff;
 mod home_transfer;
-mod quiescent_activity_lease_resume;
 mod recovery_maintenance;
 mod recovery_run;
 mod relocation;
-mod root_recovery;
-mod started_activity_lease_resume;
-mod unstarted_activity_continuation;
 pub use evaluation_evidence::{
     EvaluationAssignmentReview, EvaluationAssignmentSubmission, EvaluationEvidenceMutationIdentity,
     EvaluationT1ClosureOutcome,
 };
-pub use execution_stop::OwnedWorkspaceStopCapture;
-pub use expired_activity_recovery::{
-    ExpiredActivityRecoveryOperation, ExpiredActivityRecoveryReadback,
-    ExpiredActivityRecoveryReceipt, ExpiredActivityRecoveryStoreError,
-    ExpiredActivityRecoveryStoreRequest,
-};
-pub use quiescent_activity_lease_resume::{
-    QuiescentActivityLeaseResumeReadback, QuiescentActivityLeaseResumeStoreError,
-};
 pub use recovery_run::RecoveryRunOperation;
-pub use root_recovery::{
-    RootRecoveryAuthorityBlocker, RootRecoveryIdentityObservation, RootRecoveryOperation,
-    RootRecoveryProbe, RootRecoveryReceipt, RootRecoveryStoreError, delegated_authority_digest,
-};
-pub use started_activity_lease_resume::{
-    StartedActivityLeaseResumeOperation, StartedActivityLeaseResumeReadback,
-    StartedActivityLeaseResumeStoreError,
-};
-pub use unstarted_activity_continuation::{
-    UnstartedActivityContinuationOperation, UnstartedActivityContinuationReadback,
-    UnstartedActivityContinuationReceipt, UnstartedActivityContinuationStoreError,
-    UnstartedActivityContinuationStoreRequest,
-};
 mod goal_deletion;
 mod goal_mutation;
 pub use dag_node_receipt_refs::{
@@ -108,9 +70,6 @@ pub use dag_node_receipt_refs::{
 };
 pub use goal_deletion::{GoalDeletionAdmission, GoalDeletionStore};
 
-use crate::queue_settings_catalog::{
-    QueueSettings, QueueSettingsRevision, RegisteredQueueSettings,
-};
 use crate::workspace_activity_successors::{self, ActivitySuccessorStoreError};
 use crate::workspace_admission_envelopes;
 use crate::workspace_agent_assignments;
@@ -120,30 +79,27 @@ use crate::workspace_agent_binding_reservations;
 use crate::workspace_agent_dag::{self, AgentDagPlanCommitResult, AgentDagStoreError};
 use crate::workspace_agent_delegation;
 use crate::workspace_agent_departure_reconciliation;
-use crate::workspace_agent_effect_outbox;
 use crate::workspace_agent_events::{self, AgentEventStoreError};
 use crate::workspace_agent_migration;
-use crate::workspace_agent_session_reconciliation;
 use crate::workspace_agents::{self, AgentStoreError};
 use crate::workspace_approvals::{self, ApprovalStoreError};
-use crate::workspace_changesets::{self, ChangeSetStoreError};
-use crate::workspace_checkpoints::{self, CheckpointDoctorReport, CheckpointStoreError};
 use crate::workspace_coordinators::{self, CoordinatorStoreError};
 use crate::workspace_dag_node_evidence;
 use crate::workspace_dags::{self, DagDoctorReport};
 use crate::workspace_diffs::{self, DiffDoctorReport, DiffStoreError};
 use crate::workspace_effect_fact_outbox;
-use crate::workspace_execution_stops;
 use crate::workspace_executions::{self, ExecutionStoreError};
 use crate::workspace_goal_creation_watermarks;
 use crate::workspace_goal_deletion;
 use crate::workspace_goal_mutations;
 use crate::workspace_goals::{self, GoalCompletionReceipt, GoalEvidenceRecord, GoalStoreError};
-use crate::workspace_queue_settings::{self, WorkspaceQueueSettingsStoreError};
+use crate::workspace_queue_settings::{
+    self, QueueSettings, QueueSettingsRevision, RegisteredQueueSettings,
+    WorkspaceQueueSettingsStoreError,
+};
 use crate::workspace_recovery::{self, RecoveryStoreError};
 use crate::workspace_semantic_events;
 use crate::workspace_verification::{self, VerificationStoreError};
-use crate::workspace_work_cuts;
 use crate::workspace_writer_leases::{self, WriterLeaseStoreError};
 
 /// `SQLite` application marker for Workspace-local databases.
@@ -152,58 +108,8 @@ use crate::workspace_writer_leases::{self, WriterLeaseStoreError};
 pub const WORKSPACE_APPLICATION_ID: i64 = 0x4846_5753;
 
 /// Current version of the Workspace-local `SQLite` schema.
-pub const CURRENT_SCHEMA_VERSION: i64 = 77;
-const PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION: i64 = 76;
-const PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION: i64 = 75;
-const PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION: i64 = 74;
-const PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION: i64 = 73;
-const PREVIOUS_HOME_ARTIFACT_SCHEMA_VERSION: i64 = 72;
-const PREVIOUS_HOME_TRANSFER_RESERVATION_RETIREMENT_SCHEMA_VERSION: i64 = 71;
-const PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION: i64 = 70;
-const PREVIOUS_EVALUATION_EVIDENCE_SCHEMA_VERSION: i64 = 69;
-const PREVIOUS_QUIESCENT_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION: i64 = 68;
-const PREVIOUS_ADMISSION_IDENTITY_SCHEMA_VERSION: i64 = 67;
-const PREVIOUS_STARTED_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION: i64 = 66;
-const PREVIOUS_UNSTARTED_ACTIVITY_CONTINUATION_SCHEMA_VERSION: i64 = 65;
-const PREVIOUS_BINDING_REJECTION_SCHEMA_VERSION: i64 = 64;
-const PREVIOUS_EXPIRED_ACTIVITY_RECOVERY_SCHEMA_VERSION: i64 = 63;
-const PREVIOUS_DELEGATED_ROOT_RECOVERY_SCHEMA_VERSION: i64 = 62;
-const PREVIOUS_ROOT_RECOVERY_SCHEMA_VERSION: i64 = 61;
-const PREVIOUS_RECOVERY_RUNS_SCHEMA_VERSION: i64 = 60;
-const PREVIOUS_STOP_SETTLEMENT_SCHEMA_VERSION: i64 = 59;
-const PREVIOUS_NATIVE_CLOSURE_SCHEMA_VERSION: i64 = 58;
-const PREVIOUS_STOP_AUTHORITY_SCHEMA_VERSION: i64 = 57;
-const PREVIOUS_EXECUTION_STOPS_SCHEMA_VERSION: i64 = 56;
-/// Schema v55 permits finite automatic-approval counts only.
-const PREVIOUS_AUTO_APPROVAL_SCHEMA_VERSION: i64 = 55;
-/// Schema v54 contains the work-cut journal but no continuation journal.
-const PREVIOUS_WORK_CUT_CONTINUATIONS_SCHEMA_VERSION: i64 = 54;
-/// Schema v53 contains Assignment offer seals but no work-cut journal.
-const PREVIOUS_WORK_CUTS_SCHEMA_VERSION: i64 = 53;
-/// Schema v52 contains Goal creation watermarks but no Assignment offer seals.
-const PREVIOUS_ASSIGNMENT_OFFER_SEALS_SCHEMA_VERSION: i64 = 52;
-const PREVIOUS_GOAL_CREATION_WATERMARK_SCHEMA_VERSION: i64 = 51;
-const PREVIOUS_COORDINATOR_RECOVERY_SCHEMA_VERSION: i64 = 50;
-const PREVIOUS_APPROVAL_AUTHORITY_FENCE_SCHEMA_VERSION: i64 = 49;
-const PREVIOUS_GOAL_MUTATION_RECEIPTS_SCHEMA_VERSION: i64 = 48;
-const PREVIOUS_SOURCE_REFS_SCHEMA_VERSION: i64 = 47;
-const PREVIOUS_CHANGE_SET_PRODUCER_SCHEMA_VERSION: i64 = 46;
-const PREVIOUS_ADMISSION_ENVELOPE_SCHEMA_VERSION: i64 = 45;
-const PREVIOUS_SEMANTIC_EVENTS_SCHEMA_VERSION: i64 = 44;
-const PREVIOUS_ASSIGNMENT_SUBMITTED_SCHEMA_VERSION: i64 = 43;
-const PREVIOUS_ASSIGNMENT_OFFERED_SCHEMA_VERSION: i64 = 42;
-const PREVIOUS_WORK_CREDIT_SCHEMA_VERSION: i64 = 41;
-const PREVIOUS_CHANGE_SET_FACT_SCHEMA_VERSION: i64 = 40;
-const PREVIOUS_EFFECT_FACT_SCHEMA_VERSION: i64 = 39;
-const PREVIOUS_DEPARTURE_RECONCILIATION_SCHEMA_VERSION: i64 = 38;
-const PREVIOUS_RECONCILIATION_SCHEMA_VERSION: i64 = 37;
-const PREVIOUS_DELEGATED_SCHEMA_VERSION: i64 = 36;
-const PREVIOUS_BINDING_SCHEMA_VERSION: i64 = 35;
-const PREVIOUS_OPERATIONS_SCHEMA_VERSION: i64 = 34;
-const PREVIOUS_QUEUE_SCHEMA_VERSION: i64 = 33;
-const PREVIOUS_SCHEMA_VERSION: i64 = 30;
-const PREVIOUS_MODERN_SCHEMA_VERSION: i64 = 31;
-const PREVIOUS_LATEST_SCHEMA_VERSION: i64 = 32;
+pub const CURRENT_SCHEMA_VERSION: i64 = 78;
+const MIN_SUPPORTED_LEGACY_SCHEMA_VERSION: i64 = 30;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const LIVE_IDENTITY_RETRY_LIMIT: usize = 8;
 const MAX_SCHEMA_SQL_BYTES: usize = 16 * 1024;
@@ -376,9 +282,6 @@ pub struct WorkspaceDoctorReport {
     quick_check: WorkspaceDoctorIntegrity,
     foreign_key_check: WorkspaceDoctorIntegrity,
     stale_executions: WorkspaceDoctorCount,
-    stale_checkpoint_restores: WorkspaceDoctorCount,
-    checkpoint_references: CheckpointDoctorReport,
-    home_artifact_references: crate::HomeArtifactDoctorReport,
     dag_semantics: DagDoctorReport,
     diff_references: DiffDoctorReport,
     outcome: WorkspaceDoctorOutcome,
@@ -404,9 +307,6 @@ struct WorkspaceDoctorObservations {
     quick_check: WorkspaceDoctorIntegrity,
     foreign_key_check: WorkspaceDoctorIntegrity,
     stale_executions: WorkspaceDoctorCount,
-    stale_checkpoint_restores: WorkspaceDoctorCount,
-    checkpoint_references: CheckpointDoctorReport,
-    home_artifact_references: crate::HomeArtifactDoctorReport,
     dag_semantics: DagDoctorReport,
     diff_references: DiffDoctorReport,
 }
@@ -417,27 +317,12 @@ impl WorkspaceDoctorReport {
             quick_check,
             foreign_key_check,
             stale_executions,
-            stale_checkpoint_restores,
-            checkpoint_references,
-            home_artifact_references,
             dag_semantics,
             diff_references,
         } = observations;
         let damaged =
             !quick_check.passed() || !foreign_key_check.passed() || dag_semantics.is_damaged();
-        let starting_checkpoint = checkpoint_references
-            .references()
-            .iter()
-            .any(|reference| reference.state() == forge_domain::CheckpointState::Starting);
-        let recovery_required = !stale_executions.is_empty()
-            || stale_executions.truncated()
-            || !stale_checkpoint_restores.is_empty()
-            || stale_checkpoint_restores.truncated()
-            || starting_checkpoint
-            || home_artifact_references
-                .references()
-                .iter()
-                .any(|reference| reference.expected_commit().is_none());
+        let recovery_required = !stale_executions.is_empty() || stale_executions.truncated();
         let outcome = if damaged {
             WorkspaceDoctorOutcome::Damaged
         } else if recovery_required {
@@ -454,9 +339,6 @@ impl WorkspaceDoctorReport {
             quick_check,
             foreign_key_check,
             stale_executions,
-            stale_checkpoint_restores,
-            checkpoint_references,
-            home_artifact_references,
             dag_semantics,
             diff_references,
             outcome,
@@ -495,19 +377,6 @@ impl WorkspaceDoctorReport {
         self.stale_executions
     }
 
-    pub const fn stale_checkpoint_restores(&self) -> WorkspaceDoctorCount {
-        self.stale_checkpoint_restores
-    }
-
-    pub const fn checkpoint_references(&self) -> &CheckpointDoctorReport {
-        &self.checkpoint_references
-    }
-
-    /// SQL identities only; retained Git bytes are verified by the artifact owner.
-    pub const fn home_artifact_references(&self) -> &crate::HomeArtifactDoctorReport {
-        &self.home_artifact_references
-    }
-
     pub const fn dag_semantics(&self) -> &DagDoctorReport {
         &self.dag_semantics
     }
@@ -530,67 +399,6 @@ impl WorkspaceDoctorReport {
 
     pub const fn is_damaged(&self) -> bool {
         matches!(self.outcome, WorkspaceDoctorOutcome::Damaged)
-    }
-}
-
-/// Atomic `ChangeSet`/Diff intent result. `None` is reserved for a migrated v3
-/// terminal `ChangeSet` that predates Diff Evidence.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BeginFileMutationDiffResult {
-    file: BeginFileMutationResult,
-    diff: Option<RegisteredDiffEvidence>,
-}
-
-impl BeginFileMutationDiffResult {
-    const fn new(file: BeginFileMutationResult, diff: Option<RegisteredDiffEvidence>) -> Self {
-        Self { file, diff }
-    }
-
-    pub const fn file(&self) -> &BeginFileMutationResult {
-        &self.file
-    }
-
-    pub const fn diff(&self) -> Option<&RegisteredDiffEvidence> {
-        self.diff.as_ref()
-    }
-
-    pub const fn status(&self) -> BeginFileMutationStatus {
-        self.file.status()
-    }
-
-    pub const fn record(&self) -> &FileMutationRecord {
-        self.file.record()
-    }
-}
-
-/// Atomic terminal `ChangeSet`/Diff projection.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileMutationDiffRecord {
-    file: FileMutationRecord,
-    diff: RegisteredDiffEvidence,
-}
-
-impl FileMutationDiffRecord {
-    const fn new(file: FileMutationRecord, diff: RegisteredDiffEvidence) -> Self {
-        Self { file, diff }
-    }
-
-    pub const fn file(&self) -> &FileMutationRecord {
-        &self.file
-    }
-
-    pub const fn diff(&self) -> &RegisteredDiffEvidence {
-        &self.diff
-    }
-
-    pub const fn change_set(&self) -> &forge_domain::RegisteredChangeSet {
-        self.file.change_set()
-    }
-
-    pub const fn mutation(&self) -> &forge_domain::RegisteredFileMutation {
-        self.file.mutation()
     }
 }
 
@@ -1244,8 +1052,6 @@ impl WorkspaceJournalBinding {
 /// operation never infers that a foreign process has exited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceStateRemovalBlocker {
-    RetainedHomeArtifact,
-    PendingExecutionStop,
     OpenActivity,
     ActiveExecution,
     ActiveWriterLease,
@@ -1367,10 +1173,6 @@ impl WorkspaceStore {
         gate.ensure_root_binding(layout.workspace_root(), root_fingerprint)
             .map_err(WorkspaceStoreError::StateGate)?;
 
-        // The exclusive root gate excludes live Source writers. Preserve
-        // published Home refs even if their journal is missing or damaged;
-        // an unmatched ref is unresolved custody, not disposable debris.
-        ensure_no_retained_home_artifact_refs(layout)?;
         let path = layout.database_path();
         let database = inspect_regular_file(&path, true)?;
         if database.is_none() {
@@ -1481,7 +1283,7 @@ impl WorkspaceStore {
         if ownership == DatabaseOwnership::Fresh {
             return Err(WorkspaceStoreError::FreshDatabase);
         }
-        let read_shape = compatible_read_only_shape(ownership)?;
+        let read_shape = read_only_schema_shape(ownership)?;
         validate_schema_shape_for_version(&connection, read_shape)?;
         // An immutable SQLite URI reports `journal_mode=delete` even when
         // the write connection uses WAL, because no journal can be opened or
@@ -1581,7 +1383,7 @@ impl WorkspaceStore {
         if ownership == DatabaseOwnership::Fresh {
             return Err(WorkspaceStoreError::FreshDatabase);
         }
-        let read_shape = compatible_read_only_shape(ownership)?;
+        let read_shape = read_only_schema_shape(ownership)?;
         validate_schema_shape_for_version(&transaction, read_shape)?;
         let workspace = query_workspace_row(&transaction)?
             .ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)
@@ -1637,21 +1439,6 @@ impl WorkspaceStore {
              ORDER BY updated_at_ms ASC, execution_id ASC
              LIMIT 257",
         )?;
-        let stale_checkpoint_restores = doctor_stale_count(
-            &database.connection,
-            "SELECT 1 FROM checkpoint_restores
-             WHERE state = 0
-             ORDER BY updated_at_ms ASC, restore_id ASC
-             LIMIT 257",
-        )?;
-        let checkpoint_references =
-            workspace_checkpoints::doctor_references(&database.connection, workspace.id())?;
-        let home_artifact_references =
-            crate::workspace_home_transfers::artifacts::doctor_references(
-                &database.connection,
-                workspace.id(),
-            )
-            .map_err(|error| WorkspaceStoreError::HomeArtifact(Box::new(error)))?;
         let dag_semantics = workspace_dags::doctor_current(&database.connection, workspace.id())?;
         let diff_references = workspace_diffs::doctor_references(&database.connection)?;
         let report = WorkspaceDoctorReport::new(
@@ -1666,9 +1453,6 @@ impl WorkspaceStore {
                 quick_check,
                 foreign_key_check,
                 stale_executions,
-                stale_checkpoint_restores,
-                checkpoint_references,
-                home_artifact_references,
                 dag_semantics,
                 diff_references,
             },
@@ -1966,9 +1750,6 @@ fn state_removal_blocker_for_connection(
     workspace_id: WorkspaceId,
 ) -> Result<Option<WorkspaceStateRemovalBlocker>, WorkspaceStoreError> {
     let blocker = state_removal_blocker_rows(connection, workspace_id)?;
-    if blocker == Some(WorkspaceStateRemovalBlocker::RetainedHomeArtifact) {
-        return Ok(blocker);
-    }
     workspace_agent_migration::ensure_legacy_writes(connection)?;
     Ok(blocker)
 }
@@ -1977,20 +1758,7 @@ fn state_removal_blocker_rows(
     connection: &Connection,
     workspace_id: WorkspaceId,
 ) -> Result<Option<WorkspaceStateRemovalBlocker>, WorkspaceStoreError> {
-    if crate::workspace_home_transfers::artifacts::blocks_state_removal(connection, workspace_id)
-        .map_err(|error| WorkspaceStoreError::HomeArtifact(Box::new(error)))?
-    {
-        return Ok(Some(WorkspaceStateRemovalBlocker::RetainedHomeArtifact));
-    }
     let workspace = workspace_id.into_uuid().into_bytes();
-    let pending_stop: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM workspace_execution_stops WHERE workspace_id = ?1)",
-        params![workspace.as_slice()],
-        |row| row.get(0),
-    )?;
-    if pending_stop {
-        return Ok(Some(WorkspaceStateRemovalBlocker::PendingExecutionStop));
-    }
     let open_activity: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM activities WHERE workspace_id = ?1 AND state = ?2)",
         params![
@@ -2031,49 +1799,6 @@ fn state_removal_blocker_rows(
         |row| row.get(0),
     )?;
     Ok(maintenance_owned.then_some(WorkspaceStateRemovalBlocker::RecoveryMaintenanceLease))
-}
-
-fn ensure_no_retained_home_artifact_refs(
-    layout: &ExistingWorkspaceStateLayout,
-) -> Result<(), WorkspaceStoreError> {
-    let store = forge_workspace::GitCheckpointStore::inspect_existing_read_only(layout)
-        .map_err(|error| WorkspaceStoreError::HomeArtifactObjectStore(Box::new(error.into())))?;
-    if let Some(store) = store {
-        let inventory = forge_workspace::HomeArtifactStore::new(&store)
-            .inventory_refs_read_only(forge_workspace::HomeArtifactRefInventoryLimit::DEFAULT)
-            .map_err(|error| WorkspaceStoreError::HomeArtifactObjectStore(Box::new(error)))?;
-        if !inventory.entries().is_empty() || inventory.truncated() {
-            return Err(WorkspaceStoreError::StateRemovalBlocked(
-                WorkspaceStateRemovalBlocker::RetainedHomeArtifact,
-            ));
-        }
-    } else {
-        // A Workspace whose user Git metadata disappeared can still contain
-        // the owned archive store. Absence of an inspectable repository must
-        // not turn those uninspected objects into a deletion authorization.
-        let store_path = layout.checkpoints().join("store.git");
-        match fs::symlink_metadata(&store_path) {
-            Ok(_) => {
-                return Err(WorkspaceStoreError::StateRemovalBlocked(
-                    WorkspaceStateRemovalBlocker::RetainedHomeArtifact,
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(WorkspaceStoreError::HomeArtifactObjectStore(Box::new(
-                    forge_workspace::HomeArtifactStoreError::Git(
-                        forge_workspace::GitSafetyError::Filesystem {
-                            operation: "inspect retained Home artifact store before removal"
-                                .to_owned(),
-                            path: store_path,
-                            source,
-                        },
-                    ),
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 impl WorkspaceStore {
@@ -2127,201 +1852,6 @@ impl WorkspaceStore {
         transaction.commit()?;
         self.ensure_live_binding()?;
         Ok(result)
-    }
-
-    /// Observe the bounded current-work inventory for a leadership cut request.
-    ///
-    /// The inventory reads Forge's existing Workspace, Agent, Goal, DAG and
-    /// Assignment authority. It does not create custody or alter work state.
-    pub fn observe_leadership_work_inventory(
-        &self,
-        request: &forge_domain::WorkCutRequest,
-    ) -> Result<crate::WorkCutInventory, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let inventory = crate::workspace_work_inventory::observe(&self.connection, request);
-        self.ensure_live_binding()?;
-        inventory.map_err(WorkspaceStoreError::from)
-    }
-
-    /// Atomically prepare an incumbent work cut using Forge's current durable
-    /// inventory and effect authority.
-    ///
-    /// The caller must authenticate `authenticated_issuer` through its private
-    /// Orchestration governance boundary. These typed values record the grant
-    /// context; they do not authenticate the caller, complete reciprocal
-    /// transfer, grant Workspace membership or a Writer Lease, or admit a runtime.
-    pub fn prepare_leadership_work_cut(
-        &mut self,
-        request: &forge_domain::WorkCutRequest,
-        grant: forge_domain::WorkCutGrant,
-        authenticated_issuer: forge_domain::OrchestrationIssuerId,
-        actual_backend: forge_domain::ForgeBackendId,
-        now: TimestampMillis,
-    ) -> Result<crate::WorkCutPrepareOutcome, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let outcome = workspace_work_cuts::prepare(
-            &mut self.connection,
-            request,
-            grant,
-            authenticated_issuer,
-            actual_backend,
-            now,
-        )?;
-        let cut_id = match &outcome {
-            crate::WorkCutPrepareOutcome::Prepared(record)
-            | crate::WorkCutPrepareOutcome::Existing(record) => record.request().cut_id(),
-        };
-        self.ensure_live_binding().map_err(|source| {
-            WorkspaceStoreError::WorkCutReadbackRequired {
-                cut_id,
-                source: Box::new(source),
-            }
-        })?;
-        Ok(outcome)
-    }
-
-    /// Read one durable work cut by its exact idempotency identity.
-    pub fn get_leadership_work_cut(
-        &self,
-        cut_id: Uuid,
-    ) -> Result<Option<crate::WorkCutRecord>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let record = workspace_work_cuts::get(&self.connection, cut_id)?;
-        self.ensure_live_binding()?;
-        Ok(record)
-    }
-
-    /// Persist one immutable per-assignment continuation proposal under the exact cut revision.
-    ///
-    /// This prepares a proposal only; it does not release custody, accept a worktree, or transfer
-    /// ownership of the source Assignment.
-    /// The caller must authenticate the issuer and select the actual backend before this call;
-    /// supplied identities and cut digests are not authentication credentials.
-    pub fn prepare_assignment_continuation(
-        &mut self,
-        plan: &forge_domain::AgentAssignmentContinuationPlan,
-        expected_cut_revision: i64,
-        authenticated_issuer: forge_domain::OrchestrationIssuerId,
-        actual_backend: forge_domain::ForgeBackendId,
-        now: TimestampMillis,
-    ) -> Result<crate::AssignmentContinuationPrepareOutcome, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let outcome = workspace_work_cuts::prepare_continuation(
-            &mut self.connection,
-            plan,
-            expected_cut_revision,
-            authenticated_issuer,
-            actual_backend,
-            now,
-        )?;
-        self.ensure_live_binding().map_err(|source| {
-            WorkspaceStoreError::AssignmentContinuationReadbackRequired {
-                successor_id: plan.successor_id(),
-                request_id: None,
-                source: Box::new(source),
-            }
-        })?;
-        Ok(outcome)
-    }
-
-    /// Compose and record a stable application intent in the same transaction as
-    /// its exact historical replay lookup. The caller authenticates the issuer.
-    pub fn prepare_assignment_continuation_intent(
-        &mut self,
-        intent: &crate::AssignmentContinuationIntent,
-        authenticated_issuer: forge_domain::OrchestrationIssuerId,
-        actual_backend: forge_domain::ForgeBackendId,
-        now: TimestampMillis,
-    ) -> Result<crate::AssignmentContinuationPrepareOutcome, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let outcome = workspace_work_cuts::prepare_continuation_intent(
-            &mut self.connection,
-            intent,
-            authenticated_issuer,
-            actual_backend,
-            now,
-        )?;
-        self.ensure_live_binding().map_err(|source| {
-            WorkspaceStoreError::AssignmentContinuationReadbackRequired {
-                successor_id: intent.successor_id(),
-                request_id: None,
-                source: Box::new(source),
-            }
-        })?;
-        Ok(outcome)
-    }
-
-    /// Read an immutable continuation proposal by its successor Assignment identity.
-    pub fn get_assignment_continuation(
-        &self,
-        successor_id: forge_domain::AgentAssignmentId,
-    ) -> Result<Option<crate::AssignmentContinuationProposal>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let proposal = workspace_work_cuts::get_continuation(&self.connection, successor_id)?;
-        self.ensure_live_binding()?;
-        Ok(proposal)
-    }
-
-    /// Record the recipient's same-plan acknowledgement for one continuation proposal.
-    ///
-    /// The receipt does not accept a worktree or complete an Assignment transfer.
-    /// The caller must authenticate the recipient's Session and principal before this call.
-    pub fn acknowledge_assignment_continuation(
-        &mut self,
-        request_id: Uuid,
-        successor_id: forge_domain::AgentAssignmentId,
-        expected_digest: [u8; 32],
-        recipient: forge_domain::AgentAssignmentTarget,
-        now: TimestampMillis,
-    ) -> Result<crate::AssignmentContinuationAcknowledgeOutcome, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let outcome = workspace_work_cuts::acknowledge_continuation(
-            &mut self.connection,
-            request_id,
-            successor_id,
-            expected_digest,
-            recipient,
-            now,
-        )?;
-        self.ensure_live_binding().map_err(|source| {
-            WorkspaceStoreError::AssignmentContinuationReadbackRequired {
-                successor_id,
-                request_id: Some(request_id),
-                source: Box::new(source),
-            }
-        })?;
-        Ok(outcome)
-    }
-
-    /// Read one durable acknowledgement by its request identity.
-    pub fn get_assignment_continuation_acknowledgment(
-        &self,
-        request_id: Uuid,
-    ) -> Result<Option<crate::AssignmentContinuationAcknowledgment>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let acknowledgment =
-            workspace_work_cuts::get_continuation_acknowledgment(&self.connection, request_id)?;
-        self.ensure_live_binding()?;
-        Ok(acknowledgment)
-    }
-
-    /// Observe captured effect settlement in one read transaction. This does
-    /// not transfer work or release custody; any later mutation must recheck.
-    pub fn observe_leadership_work_cut_drain(
-        &self,
-        cut_id: Uuid,
-        expected_revision: i64,
-        observed_at: TimestampMillis,
-    ) -> Result<crate::WorkCutDrainObservation, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let observation = workspace_work_cuts::observe_drain(
-            &self.connection,
-            cut_id,
-            expected_revision,
-            observed_at,
-        )?;
-        self.ensure_live_binding()?;
-        Ok(observation)
     }
 
     pub fn offer_agent_assignment(
@@ -3536,77 +3066,6 @@ impl WorkspaceStore {
         Ok(result)
     }
 
-    /// Reconcile the Forge-owned effect-session identity for one imported legacy
-    /// Agent after operations were delegated to Orchestration. This transition
-    /// never writes presence, membership events, inbox receipts, or public role
-    /// metadata.
-    pub fn reconcile_agent_session(
-        &mut self,
-        delegation: &crate::AgentOperationsDelegation,
-        request: crate::AgentSessionReconciliationRequest,
-    ) -> Result<crate::AgentSessionReconciliation, WorkspaceStoreError> {
-        let workspace = self.workspace()?.id();
-        if delegation.workspace_id() != workspace {
-            return Err(crate::AgentSessionReconciliationError::WorkspaceMismatch.into());
-        }
-        let request_id = request.request_id();
-        let result = workspace_agent_session_reconciliation::reconcile(
-            &mut self.connection,
-            delegation,
-            request,
-        )
-        .map_err(|error| {
-            let uncertain = matches!(
-                error,
-                crate::AgentSessionReconciliationError::CommitUnconfirmed { .. }
-            );
-            let source = WorkspaceStoreError::AgentSessionReconciliation(error);
-            if uncertain {
-                WorkspaceStoreError::AgentSessionReconciliationReadbackRequired {
-                    request_id,
-                    source: Box::new(source),
-                }
-            } else {
-                source
-            }
-        })?;
-        self.capture_sidecar_identities()
-            .and_then(|()| self.ensure_live_binding())
-            .map_err(
-                |source| WorkspaceStoreError::AgentSessionReconciliationReadbackRequired {
-                    request_id,
-                    source: Box::new(source),
-                },
-            )?;
-        Ok(result)
-    }
-
-    /// Read one immutable legacy effect-session reconciliation receipt.
-    pub fn agent_session_reconciliation(
-        &self,
-        request_id: Uuid,
-    ) -> Result<Option<crate::AgentSessionReconciliation>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_agent_session_reconciliation::get(&self.connection, request_id)?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Read one bounded page of immutable delegated source work facts for this
-    /// Workspace. The cursor is the last observed outbox sequence.
-    pub fn agent_effect_outbox(
-        &self,
-        after: i64,
-        limit: usize,
-    ) -> Result<Vec<crate::AgentEffectOutboxEntry>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let workspace = self.workspace()?.id();
-        let result =
-            workspace_agent_effect_outbox::read(&self.connection, workspace, after, limit)?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
     /// Read one bounded page of immutable Forge-owned effect facts for cross-service
     /// projection. The cursor is the last observed monotonically increasing sequence.
     pub fn effect_fact_outbox(
@@ -4058,100 +3517,6 @@ impl WorkspaceStore {
         Ok(result)
     }
 
-    /// Read the exact local-owner recovery fence without changing authority.
-    pub fn coordinator_recovery_preview(
-        &self,
-        activity_id: ActivityId,
-        target_agent_id: forge_domain::AgentInstanceId,
-    ) -> Result<forge_domain::CoordinatorRecoveryFence, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_coordinator_recovery::preview(
-            &self.connection,
-            self.workspace()?.id(),
-            activity_id,
-            target_agent_id,
-        )?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Native local-owner operation; external HTTP must not expose this path.
-    pub fn confirm_local_coordinator_recovery(
-        &mut self,
-        request: &forge_domain::ConfirmedCoordinatorRecovery,
-    ) -> Result<forge_domain::CoordinatorRecoveryReceipt, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        if request.fence().binding().workspace_id() != self.workspace()?.id() {
-            return Err(crate::CoordinatorRecoveryStoreError::Domain(
-                forge_domain::CoordinatorRecoveryError::ScopeMismatch,
-            )
-            .into());
-        }
-        let recovery_id = request.id();
-        let result = workspace_coordinator_recovery::recover(&mut self.connection, request)
-            .map_err(|error| {
-                let uncertain = matches!(
-                    error,
-                    crate::CoordinatorRecoveryStoreError::CommitUnconfirmed { .. }
-                );
-                let source = WorkspaceStoreError::CoordinatorRecovery(error);
-                if uncertain {
-                    WorkspaceStoreError::CoordinatorRecoveryReadbackRequired {
-                        recovery_id,
-                        source: Box::new(source),
-                    }
-                } else {
-                    source
-                }
-            })?;
-        self.capture_sidecar_identities()
-            .and_then(|()| self.ensure_live_binding())
-            .map_err(
-                |source| WorkspaceStoreError::CoordinatorRecoveryReadbackRequired {
-                    recovery_id,
-                    source: Box::new(source),
-                },
-            )?;
-        Ok(result)
-    }
-
-    /// Read one immutable local-owner receipt after an uncertain response.
-    pub fn coordinator_recovery_receipt(
-        &self,
-        recovery_id: Uuid,
-    ) -> Result<Option<forge_domain::CoordinatorRecoveryReceipt>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let workspace_id = self.workspace()?.id();
-        let result = workspace_coordinator_recovery::get(&self.connection, recovery_id)?;
-        if result.as_ref().is_some_and(|receipt| {
-            receipt.request().fence().binding().workspace_id() != workspace_id
-        }) {
-            return Err(crate::CoordinatorRecoveryStoreError::Domain(
-                forge_domain::CoordinatorRecoveryError::ScopeMismatch,
-            )
-            .into());
-        }
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Bounded immutable audit history, including previous Coordinator epochs.
-    pub fn coordinator_recovery_history(
-        &self,
-        activity_id: ActivityId,
-        limit: u32,
-    ) -> Result<Vec<forge_domain::CoordinatorRecoveryReceipt>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_coordinator_recovery::list(
-            &self.connection,
-            self.workspace()?.id(),
-            activity_id,
-            limit,
-        )?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
     /// Reconcile one Agent departure (detach or Coordinator handoff) after
     /// operations were delegated to Orchestration. The transaction writes only
     /// the effect/planning-plane facts the departure needs plus its immutable
@@ -4333,405 +3698,6 @@ impl WorkspaceStore {
         self.ensure_live_binding()?;
         let result = workspace_agent_dag::commit_plan(&mut self.connection, request, admitted_at)?;
         self.confirm_planning_commit()?;
-        Ok(result)
-    }
-
-    /// Read one mutation retry only after current source authority is checked.
-    /// This is observational; effect admission revalidates in its write transaction.
-    pub fn inspect_file_mutation_request(
-        &mut self,
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-        authority: SourceWriteAuthority,
-        observed_at: TimestampMillis,
-        path: &WorkspaceRelativePath,
-        change_set_id: forge_domain::ChangeSetId,
-    ) -> Result<Option<FileMutationRecord>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Deferred)?;
-        workspace_writer_leases::authorize_source_write(
-            &transaction,
-            workspace_id,
-            activity_id,
-            authority,
-            observed_at,
-            &[path],
-        )?;
-        let result = workspace_changesets::get(&transaction, change_set_id)?;
-        transaction.commit()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Persist one materialized source-tree `ChangeSet` together with its caller
-    /// request digest before any filesystem effect.
-    #[cfg(test)]
-    pub(crate) fn begin_source_tree_change_set(
-        &mut self,
-        intent: &TreeChangeSetIntent,
-        diff_command: &BeginDiffEvidence,
-        request_digest: SourceTreeRequestDigest,
-        authority: SourceWriteAuthority,
-    ) -> Result<TreeChangeSetAdmission, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut paths = Vec::with_capacity(intent.mutations().len() * 2);
-        for mutation in intent.mutations() {
-            paths.push(mutation.plan().primary_path());
-            if let Some(path) = mutation.plan().secondary_path() {
-                paths.push(path);
-            }
-        }
-        let attribution = intent.attribution();
-        workspace_writer_leases::authorize_source_write(
-            &transaction,
-            attribution.workspace_id(),
-            attribution.activity_id(),
-            authority,
-            intent.observed_at(),
-            &paths,
-        )?;
-        let result = workspace_changesets::begin_tree_change_set(&transaction, intent)?;
-        match result.status() {
-            forge_domain::TreeChangeSetAdmissionStatus::Started => {
-                workspace_work_cuts::guards::ensure_source_write_open(
-                    &transaction,
-                    attribution.workspace_id(),
-                    authority,
-                )?;
-                workspace_changesets::insert_source_tree_request_digest(
-                    &transaction,
-                    attribution.id(),
-                    request_digest,
-                )?;
-                let _diff = workspace_diffs::begin_tree(&transaction, intent, diff_command)?;
-            }
-            forge_domain::TreeChangeSetAdmissionStatus::RecoveryRequired
-            | forge_domain::TreeChangeSetAdmissionStatus::AlreadyApplied
-            | forge_domain::TreeChangeSetAdmissionStatus::TerminalFailed => {
-                if !workspace_changesets::source_tree_request_digest_matches(
-                    &transaction,
-                    attribution.id(),
-                    request_digest,
-                )? {
-                    return Err(ChangeSetStoreError::IdentityConflict.into());
-                }
-                if workspace_diffs::inspect_tree(&transaction, intent, diff_command)?.is_none() {
-                    return Err(DiffStoreError::RecordMissing.into());
-                }
-            }
-        }
-        associate_work_evidence(
-            &transaction,
-            Some(authority.attribution().into()),
-            GoalEvidenceRef::ChangeSet(attribution.id()),
-            intent.observed_at(),
-        )?;
-        transaction.commit()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Persist one bounded tree-level `ChangeSet` intent before any source-tree effect.
-    ///
-    /// Writer Lease coverage is validated for every source/destination endpoint
-    /// in the same `BEGIN IMMEDIATE` transaction as the durable intent.
-    #[cfg(test)]
-    pub(crate) fn begin_tree_change_set(
-        &mut self,
-        intent: &TreeChangeSetIntent,
-        diff_command: &BeginDiffEvidence,
-        authority: SourceWriteAuthority,
-    ) -> Result<TreeChangeSetAdmission, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut paths = Vec::with_capacity(intent.mutations().len() * 2);
-        for mutation in intent.mutations() {
-            paths.push(mutation.plan().primary_path());
-            if let Some(path) = mutation.plan().secondary_path() {
-                paths.push(path);
-            }
-        }
-        let attribution = intent.attribution();
-        workspace_writer_leases::authorize_source_write(
-            &transaction,
-            attribution.workspace_id(),
-            attribution.activity_id(),
-            authority,
-            intent.observed_at(),
-            &paths,
-        )?;
-        let result = workspace_changesets::begin_tree_change_set(&transaction, intent)?;
-        match result.status() {
-            forge_domain::TreeChangeSetAdmissionStatus::Started => {
-                workspace_work_cuts::guards::ensure_source_write_open(
-                    &transaction,
-                    attribution.workspace_id(),
-                    authority,
-                )?;
-                let _diff = workspace_diffs::begin_tree(&transaction, intent, diff_command)?;
-            }
-            forge_domain::TreeChangeSetAdmissionStatus::RecoveryRequired
-            | forge_domain::TreeChangeSetAdmissionStatus::AlreadyApplied
-            | forge_domain::TreeChangeSetAdmissionStatus::TerminalFailed => {
-                if workspace_diffs::inspect_tree(&transaction, intent, diff_command)?.is_none() {
-                    return Err(DiffStoreError::RecordMissing.into());
-                }
-            }
-        }
-        transaction.commit()?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mark_tree_mutation_applied(
-        &mut self,
-        change_set_id: forge_domain::ChangeSetId,
-        mutation_id: forge_domain::TreeMutationId,
-    ) -> Result<(), WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        workspace_changesets::mark_tree_mutation_applied(&transaction, change_set_id, mutation_id)?;
-        transaction.commit()?;
-        self.capture_sidecar_identities()?;
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn complete_tree_change_set(
-        &mut self,
-        change_set_id: forge_domain::ChangeSetId,
-        diff_command: &CompleteDiffEvidence,
-        observed_at: TimestampMillis,
-        producer: ChangeSetProducer,
-    ) -> Result<forge_domain::RegisteredChangeSet, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        workspace_diffs::complete(&transaction, diff_command)?;
-        let result = workspace_changesets::complete_tree_change_set(
-            &transaction,
-            change_set_id,
-            observed_at,
-        )?;
-        let diff = workspace_diffs::get_by_id(&transaction, diff_command.id())?
-            .ok_or(DiffStoreError::RecordMissing)?;
-        workspace_effect_fact_outbox::append_change_set_terminal(
-            &transaction,
-            &result,
-            &diff,
-            producer,
-        )?;
-        append_change_set_semantic_events(&transaction, &result, &diff)?;
-        transaction.commit()?;
-        self.capture_sidecar_identities()?;
-        Ok(result)
-    }
-
-    /// Persist one Activity-attributed file mutation intent before its live
-    /// filesystem effect begins.
-    ///
-    /// Retrying the same identities and exact intent is idempotent. A durable
-    /// `Starting` record is returned as recovery-required and is never replayed
-    /// by the repository.
-    pub fn begin_file_mutation(
-        &mut self,
-        command: &BeginFileMutation,
-        diff_command: &BeginDiffEvidence,
-        authority: SourceWriteAuthority,
-    ) -> Result<BeginFileMutationDiffResult, WorkspaceStoreError> {
-        self.begin_file_mutation_for_goal(command, diff_command, None, authority)
-    }
-
-    pub fn begin_file_mutation_for_goal(
-        &mut self,
-        command: &BeginFileMutation,
-        diff_command: &BeginDiffEvidence,
-        goal: Option<GoalWorkAttribution>,
-        authority: SourceWriteAuthority,
-    ) -> Result<BeginFileMutationDiffResult, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        workspace_writer_leases::authorize_source_write(
-            &transaction,
-            command.workspace_id(),
-            command.activity_id(),
-            authority,
-            command.observed_at(),
-            &[command.path()],
-        )?;
-        let file = workspace_changesets::begin(&transaction, command)?;
-        if file.status() == BeginFileMutationStatus::Started {
-            workspace_work_cuts::guards::ensure_source_write_open(
-                &transaction,
-                command.workspace_id(),
-                authority,
-            )?;
-        }
-        let existing_diff =
-            workspace_diffs::get_by_change_set(&transaction, command.change_set_id())?;
-        let diff = match (file.status(), existing_diff) {
-            (BeginFileMutationStatus::Started, None) => {
-                Some(workspace_diffs::begin(&transaction, command, diff_command)?)
-            }
-            (_, Some(_)) => Some(workspace_diffs::begin(&transaction, command, diff_command)?),
-            (BeginFileMutationStatus::RecoveryRequired, None) => {
-                return Err(DiffStoreError::RecordMissing.into());
-            }
-            (
-                BeginFileMutationStatus::AlreadyApplied | BeginFileMutationStatus::TerminalFailed,
-                None,
-            ) => None,
-        };
-        associate_work_evidence(
-            &transaction,
-            goal,
-            GoalEvidenceRef::ChangeSet(command.change_set_id()),
-            command.observed_at(),
-        )?;
-        let result = BeginFileMutationDiffResult::new(file, diff);
-        ensure_live_paths(WorkspaceLiveBinding {
-            state_root: &self.state_root,
-            state_root_identity: self.state_root_identity,
-            workspace_root: &self.workspace_root,
-            root_fingerprint: self.root_fingerprint,
-            database_path: &self.path,
-            database_identity: self.database_identity,
-            wal_identity: self.wal_identity,
-            shm_identity: self.shm_identity,
-        })?;
-        transaction.commit()?;
-        self.ensure_live_binding()?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Mark one durable file mutation as applied after the exact POST state
-    /// has been observed through the confined filesystem adapter.
-    pub fn complete_file_mutation(
-        &mut self,
-        command: &CompleteFileMutation,
-        diff_command: &CompleteDiffEvidence,
-        producer: ChangeSetProducer,
-    ) -> Result<FileMutationDiffRecord, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        workspace_diffs::complete(&transaction, diff_command)?;
-        let file = workspace_changesets::complete(&transaction, command)?;
-        let diff = workspace_diffs::get_by_id(&transaction, diff_command.id())?
-            .ok_or(DiffStoreError::RecordMissing)?;
-        workspace_effect_fact_outbox::append_change_set_terminal(
-            &transaction,
-            file.change_set(),
-            &diff,
-            producer,
-        )?;
-        append_change_set_semantic_events(&transaction, file.change_set(), &diff)?;
-        let result = FileMutationDiffRecord::new(file, diff);
-        ensure_live_paths(WorkspaceLiveBinding {
-            state_root: &self.state_root,
-            state_root_identity: self.state_root_identity,
-            workspace_root: &self.workspace_root,
-            root_fingerprint: self.root_fingerprint,
-            database_path: &self.path,
-            database_identity: self.database_identity,
-            wal_identity: self.wal_identity,
-            shm_identity: self.shm_identity,
-        })?;
-        transaction.commit()?;
-        self.ensure_live_binding()?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Record a terminal failure only when the caller knows the filesystem
-    /// effect did not commit. Uncertain effects deliberately remain Starting.
-    pub fn fail_file_mutation(
-        &mut self,
-        command: &FailFileMutation,
-        diff_command: AbandonDiffEvidence,
-        producer: ChangeSetProducer,
-    ) -> Result<FileMutationDiffRecord, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        workspace_diffs::abandon(&transaction, diff_command)?;
-        let file = workspace_changesets::fail(&transaction, command)?;
-        let diff = workspace_diffs::get_by_id(&transaction, diff_command.id())?
-            .ok_or(DiffStoreError::RecordMissing)?;
-        workspace_effect_fact_outbox::append_change_set_terminal(
-            &transaction,
-            file.change_set(),
-            &diff,
-            producer,
-        )?;
-        append_change_set_semantic_events(&transaction, file.change_set(), &diff)?;
-        let result = FileMutationDiffRecord::new(file, diff);
-        ensure_live_paths(WorkspaceLiveBinding {
-            state_root: &self.state_root,
-            state_root_identity: self.state_root_identity,
-            workspace_root: &self.workspace_root,
-            root_fingerprint: self.root_fingerprint,
-            database_path: &self.path,
-            database_identity: self.database_identity,
-            wal_identity: self.wal_identity,
-            shm_identity: self.shm_identity,
-        })?;
-        transaction.commit()?;
-        self.ensure_live_binding()?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Observe any durable single-file or tree admission in this bound store.
-    pub fn has_change_set(
-        &self,
-        change_set_id: forge_domain::ChangeSetId,
-    ) -> Result<bool, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let present = workspace_changesets::has_change_set(&self.connection, change_set_id)?;
-        self.ensure_live_binding()?;
-        Ok(present)
-    }
-
-    /// Read one bounded ChangeSet/file-mutation record by identity.
-    pub fn get_file_mutation(
-        &self,
-        id: forge_domain::ChangeSetId,
-    ) -> Result<Option<FileMutationRecord>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_changesets::get(&self.connection, id)?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Read the Diff Evidence row associated with one `ChangeSet`.
-    pub fn get_diff_for_change_set(
-        &self,
-        id: forge_domain::ChangeSetId,
-    ) -> Result<Option<RegisteredDiffEvidence>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_diffs::get_by_change_set(&self.connection, id)?;
-        self.ensure_live_binding()?;
         Ok(result)
     }
 
@@ -5231,132 +4197,6 @@ impl WorkspaceStore {
         Ok(result)
     }
 
-    /// Persist a Starting Git checkpoint after its bounded metadata and
-    /// `ChangeSet` attribution have been validated by the checkpoint adapter.
-    pub fn begin_checkpoint(
-        &mut self,
-        checkpoint: &RegisteredCheckpoint,
-    ) -> Result<RegisteredCheckpoint, WorkspaceStoreError> {
-        self.begin_checkpoint_for_goal(checkpoint, None)
-    }
-
-    pub fn begin_checkpoint_for_goal(
-        &mut self,
-        checkpoint: &RegisteredCheckpoint,
-        goal: Option<GoalWorkAttribution>,
-    ) -> Result<RegisteredCheckpoint, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result =
-            workspace_checkpoints::insert_checkpoint_in_transaction(&transaction, checkpoint)?;
-        associate_work_evidence(
-            &transaction,
-            goal,
-            GoalEvidenceRef::Checkpoint(checkpoint.id()),
-            checkpoint.timestamps().created_at(),
-        )?;
-        transaction.commit()?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Compare-and-set a Starting checkpoint to its pure-domain Ready
-    /// projection. Git/file effects are intentionally outside this call.
-    pub fn complete_checkpoint(
-        &mut self,
-        checkpoint: &RegisteredCheckpoint,
-        expected_revision: CheckpointRevision,
-    ) -> Result<RegisteredCheckpoint, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_checkpoints::complete_checkpoint(
-            &mut self.connection,
-            checkpoint,
-            expected_revision,
-        )?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    pub fn get_checkpoint(
-        &self,
-        id: CheckpointId,
-    ) -> Result<Option<RegisteredCheckpoint>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_checkpoints::get_checkpoint(&self.connection, id)?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    pub fn list_checkpoints(
-        &self,
-        workspace_id: WorkspaceId,
-        limit: u32,
-    ) -> Result<Vec<RegisteredCheckpoint>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result =
-            workspace_checkpoints::list_checkpoints(&self.connection, workspace_id, limit)?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Persist a Starting restore journal after the pure restore plan has
-    /// matched the exact observed POST state.
-    pub fn begin_checkpoint_restore(
-        &mut self,
-        restore: &RegisteredCheckpointRestore,
-    ) -> Result<RegisteredCheckpointRestore, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result =
-            workspace_checkpoints::insert_checkpoint_restore(&mut self.connection, restore)?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Compare-and-set a Starting restore journal to a terminal domain
-    /// projection after the external filesystem/Git effect has settled.
-    pub fn complete_checkpoint_restore(
-        &mut self,
-        restore: &RegisteredCheckpointRestore,
-        expected_revision: CheckpointRestoreRevision,
-    ) -> Result<RegisteredCheckpointRestore, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_checkpoints::complete_checkpoint_restore(
-            &mut self.connection,
-            restore,
-            expected_revision,
-        )?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    pub fn get_checkpoint_restore(
-        &self,
-        id: CheckpointRestoreId,
-    ) -> Result<Option<RegisteredCheckpointRestore>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_checkpoints::get_checkpoint_restore(&self.connection, id)?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    pub fn list_checkpoint_restores(
-        &self,
-        workspace_id: WorkspaceId,
-        limit: u32,
-    ) -> Result<Vec<RegisteredCheckpointRestore>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result =
-            workspace_checkpoints::list_checkpoint_restores(&self.connection, workspace_id, limit)?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
     /// Insert one optional durable Goal contract. Goal creation does not start
     /// background work or grant effect authority.
     pub fn insert_goal(
@@ -5460,27 +4300,6 @@ impl WorkspaceStore {
         Ok(result)
     }
 
-    #[cfg(test)]
-    pub(crate) fn associate_goal_evidence(
-        &mut self,
-        goal_id: GoalId,
-        expected_revision: GoalRevision,
-        evidence: GoalEvidenceRef,
-        associated_at: TimestampMillis,
-    ) -> Result<GoalEvidenceRecord, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_goals::associate_evidence(
-            &mut self.connection,
-            goal_id,
-            expected_revision,
-            evidence,
-            associated_at,
-        )?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
     pub fn list_goal_evidence(
         &self,
         goal_id: GoalId,
@@ -5527,17 +4346,6 @@ impl WorkspaceStore {
         )?;
         transaction.commit()?;
         self.confirm_planning_commit()?;
-        Ok(result)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn goal_evidence_is_linked(
-        &self,
-        evidence: GoalEvidenceRef,
-    ) -> Result<bool, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_goals::evidence_is_goal_linked(&self.connection, evidence)?;
-        self.ensure_live_binding()?;
         Ok(result)
     }
 
@@ -6467,40 +5275,8 @@ impl WorkspaceStore {
         &mut self,
         commands: &[RenewActivityLease],
     ) -> Result<Vec<RegisteredActivity>, WorkspaceStoreError> {
-        self.renew_activity_leases_with_guard(commands, None)
-    }
-
-    /// Renew one lease only while its exact supervised Goal and Coordinator
-    /// fences still hold inside the same immediate transaction as the lease CAS.
-    pub fn renew_activity_lease_with_supervision_guard(
-        &mut self,
-        command: &RenewActivityLease,
-        actor: ActivityCoordinatorActor,
-        goal_id: GoalId,
-        goal_created_at: TimestampMillis,
-    ) -> Result<RegisteredActivity, WorkspaceStoreError> {
-        let guard = SupervisedActivityLeaseRenewGuard {
-            actor,
-            goal_id,
-            goal_created_at,
-        };
-        let mut activities =
-            self.renew_activity_leases_with_guard(std::slice::from_ref(command), Some(guard))?;
-        activities
-            .pop()
-            .ok_or(WorkspaceStoreError::ActivityBatchInvariant)
-    }
-
-    fn renew_activity_leases_with_guard(
-        &mut self,
-        commands: &[RenewActivityLease],
-        guard: Option<SupervisedActivityLeaseRenewGuard>,
-    ) -> Result<Vec<RegisteredActivity>, WorkspaceStoreError> {
         if commands.is_empty() {
             return Ok(Vec::new());
-        }
-        if guard.is_some() && commands.len() != 1 {
-            return Err(WorkspaceStoreError::ActivityBatchInvariant);
         }
         validate_activity_lease_batch_size(commands.len())?;
         validate_same_owner_for_renewals(commands)?;
@@ -6516,14 +5292,6 @@ impl WorkspaceStore {
         let workspace = query_workspace_row(&transaction)?
             .ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)
             .and_then(decode_workspace)?;
-        if let Some(guard) = guard {
-            validate_supervised_activity_lease_renew_guard(
-                &transaction,
-                workspace.id(),
-                &commands[0],
-                guard,
-            )?;
-        }
         let preflight = prepare_renew_preflight(&transaction, workspace.id(), commands)?;
 
         let mut updated_activities = Vec::with_capacity(preflight.len());
@@ -6772,15 +5540,6 @@ impl WorkspaceStore {
         command: &ReconcileExpiredActivities,
     ) -> Result<Vec<RegisteredActivity>, WorkspaceStoreError> {
         self.reconcile_expired_activities_limited(command, ActivityListLimit::DEFAULT)
-    }
-
-    /// Reconcile expired Activity leases.  This is the sole lease-expiry
-    /// transition: bootstrap never steals an old lease or revives its row.
-    pub fn reconcile_expired_activity_leases(
-        &mut self,
-        command: &ReconcileExpiredActivities,
-    ) -> Result<Vec<RegisteredActivity>, WorkspaceStoreError> {
-        self.reconcile_expired_activities(command)
     }
 
     /// Reconcile expired Open rows with an explicit caller-provided bound.
@@ -7437,60 +6196,6 @@ fn prepare_renew_preflight<'a>(
     Ok(preflight)
 }
 
-#[derive(Debug, Clone, Copy)]
-struct SupervisedActivityLeaseRenewGuard {
-    actor: ActivityCoordinatorActor,
-    goal_id: GoalId,
-    goal_created_at: TimestampMillis,
-}
-
-fn validate_supervised_activity_lease_renew_guard(
-    transaction: &Transaction<'_>,
-    workspace_id: WorkspaceId,
-    command: &RenewActivityLease,
-    guard: SupervisedActivityLeaseRenewGuard,
-) -> Result<(), WorkspaceStoreError> {
-    let actor = guard.actor;
-    let activity_id = command.id();
-    if actor.workspace_id() != workspace_id || actor.activity_id() != activity_id {
-        return Err(WorkspaceStoreError::ActivityLeaseUnavailable(activity_id));
-    }
-
-    let Some(goal) = crate::workspace_goals::get_goal(transaction, guard.goal_id)? else {
-        return Err(WorkspaceStoreError::ActivityLeaseUnavailable(activity_id));
-    };
-    if goal.workspace_id() != workspace_id
-        || goal.activity_id() != activity_id
-        || goal.timestamps().created_at() != guard.goal_created_at
-        || goal.status().kind() != GoalStatusKind::Active
-    {
-        return Err(WorkspaceStoreError::ActivityLeaseUnavailable(activity_id));
-    }
-
-    let Some(coordinator) = workspace_coordinators::get(transaction, activity_id)? else {
-        return Err(WorkspaceStoreError::ActivityLeaseUnavailable(activity_id));
-    };
-    if coordinator.workspace_id() != workspace_id
-        || coordinator.activity_id() != activity_id
-        || coordinator.agent_id() != actor.agent_id()
-        || coordinator.revision() != actor.expected_revision()
-    {
-        return Err(WorkspaceStoreError::ActivityLeaseUnavailable(activity_id));
-    }
-    let Some(agent) = crate::workspace_agents::get(transaction, actor.agent_id())? else {
-        return Err(WorkspaceStoreError::ActivityLeaseUnavailable(activity_id));
-    };
-    if agent.workspace_id() != workspace_id
-        || agent.activity_id() != activity_id
-        || !agent.attachment_state().is_attached()
-        || agent.session_id() != Some(actor.session_id())
-        || agent.principal() != actor.principal()
-    {
-        return Err(WorkspaceStoreError::ActivityLeaseUnavailable(activity_id));
-    }
-    Ok(())
-}
-
 struct ClosePreflight<'a> {
     command: &'a CloseActivity,
     current: RegisteredActivity,
@@ -7774,73 +6479,66 @@ enum DatabaseOwnership {
     Current,
 }
 
-fn compatible_read_only_shape(
-    ownership: DatabaseOwnership,
-) -> Result<WorkspaceSchemaShape, WorkspaceStoreError> {
-    match ownership {
-        DatabaseOwnership::Current => Ok(WorkspaceSchemaShape::Current),
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V76)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V75)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V74)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_HOME_ARTIFACT_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V72)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V73)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_HOME_TRANSFER_RESERVATION_RETIREMENT_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V71)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_QUIESCENT_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V68)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_EVALUATION_EVIDENCE_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V69)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V70)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_DELEGATED_ROOT_RECOVERY_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V62)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_ROOT_RECOVERY_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V61)
-        }
-        DatabaseOwnership::Outdated { version } => Err(WorkspaceStoreError::OutdatedSchema {
-            actual: version,
-            current: CURRENT_SCHEMA_VERSION,
-        }),
-        DatabaseOwnership::Fresh => Err(WorkspaceStoreError::FreshDatabase),
-    }
-}
+const DROPPED_V78_LEGACY_TRIGGERS: &[&str] = &[
+    "agent_binding_activations_block_home_reservation_retirement",
+    "agent_binding_rejections_block_home_reservation_retirement",
+    "agent_instances_block_home_reservation_retirement",
+    "agent_instances_update_block_home_reservation_retirement",
+    "agent_assignments_origin_immutable",
+];
+
+/// Dead, unexposed, write-only, or consolidated tables removed in schema v78.
+/// Ordered child-before-parent for clarity even though `foreign_keys=OFF` during DDL.
+const DROPPED_V78_TABLES: &[&str] = &[
+    "agent_effect_outbox_recipients",
+    "agent_effect_outbox_transitions",
+    "agent_effect_outbox_focus",
+    "agent_effect_outbox_entries",
+    "home_handoff_acceptance_outcomes",
+    "home_handoff_proposal_heads",
+    "home_handoff_proposals",
+    "home_handoff_cases",
+    "home_transfer_artifact_seals",
+    "home_transfer_artifact_stages",
+    "assignment_continuation_acknowledgments",
+    "assignment_continuation_proposals",
+    "assignment_continuation_batches",
+    "checkpoint_restores",
+    "checkpoints",
+    "effect_fact_outbox_change_set",
+    "source_tree_requests",
+    "tree_mutations",
+    "file_mutations",
+    "change_sets",
+    "activity_coordinator_recoveries",
+    "leadership_work_cut_team_nodes",
+    "leadership_work_cut_effects",
+    "leadership_work_cut_nodes",
+    "leadership_work_cut_agents",
+    "leadership_work_cut_sessions",
+    "leadership_work_cuts",
+    "workspace_execution_stop_settlement_targets",
+    "workspace_execution_stop_settlements",
+    "workspace_execution_stop_fences",
+    "workspace_execution_stop_targets",
+    "workspace_execution_stops",
+    "authority_stop_targets",
+    "authority_stop_batches",
+    "expired_activity_recovery_agents",
+    "expired_activity_recovery_receipts",
+    "unstarted_activity_continuation_receipts",
+    "started_activity_lease_resume_receipts",
+    "quiescent_activity_lease_resume_receipts",
+    "root_recovery_delegation_receipts",
+    "workspace_root_recovery_receipts",
+    "home_transfer_reservation_retirements",
+    "agent_session_reconciliations",
+    "effect_fact_outbox_assignment_submitted_source_ref",
+    "effect_fact_outbox_assignment_submitted",
+    "effect_fact_outbox_assignment_offered",
+    "effect_fact_outbox_assignment_review",
+    "effect_fact_outbox_execution_terminal",
+];
 
 fn configure_connection(
     connection: &Connection,
@@ -7882,80 +6580,7 @@ fn prepare_database(
         }
         DatabaseOwnership::Fresh => return Err(WorkspaceStoreError::FreshDatabase),
         DatabaseOwnership::Outdated { version } => {
-            migrate_outdated_schema(connection, busy_timeout, version)?;
-            // Historical additive upgrades commit their original v55 shape.
-            // The parent-table rebuild needs its own transaction so foreign
-            // keys can be disabled before BEGIN and restored on every exit.
-            if schema_version(connection)? == PREVIOUS_AUTO_APPROVAL_SCHEMA_VERSION {
-                migrate_unlimited_auto_approval_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_EXECUTION_STOPS_SCHEMA_VERSION {
-                migrate_execution_stops_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_STOP_AUTHORITY_SCHEMA_VERSION {
-                migrate_stop_authority_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_NATIVE_CLOSURE_SCHEMA_VERSION {
-                migrate_native_closure_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_STOP_SETTLEMENT_SCHEMA_VERSION {
-                migrate_stop_settlement_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_RECOVERY_RUNS_SCHEMA_VERSION {
-                migrate_recovery_runs_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_ROOT_RECOVERY_SCHEMA_VERSION {
-                migrate_root_recovery_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_DELEGATED_ROOT_RECOVERY_SCHEMA_VERSION {
-                migrate_delegated_root_recovery_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_EXPIRED_ACTIVITY_RECOVERY_SCHEMA_VERSION {
-                migrate_expired_activity_recovery_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_BINDING_REJECTION_SCHEMA_VERSION {
-                migrate_binding_rejection_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)?
-                == PREVIOUS_UNSTARTED_ACTIVITY_CONTINUATION_SCHEMA_VERSION
-            {
-                migrate_unstarted_activity_continuation_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_STARTED_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION
-            {
-                migrate_started_activity_lease_resume_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_ADMISSION_IDENTITY_SCHEMA_VERSION {
-                migrate_admission_identity_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)?
-                == PREVIOUS_QUIESCENT_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION
-            {
-                migrate_quiescent_activity_lease_resume_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION {
-                migrate_home_transfer_source_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)?
-                == PREVIOUS_HOME_TRANSFER_RESERVATION_RETIREMENT_SCHEMA_VERSION
-            {
-                migrate_home_reservation_retirement_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_HOME_ARTIFACT_SCHEMA_VERSION {
-                migrate_home_artifact_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION {
-                migrate_home_handoff_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION {
-                migrate_dag_node_completion_receipts_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION {
-                migrate_dag_node_verification_schema(connection, busy_timeout)?;
-            }
-            if schema_version(connection)? == PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION {
-                migrate_dag_node_candidates_schema(connection, busy_timeout)?;
-            }
+            migrate_legacy_to_v78(connection, busy_timeout, version)?;
         }
         DatabaseOwnership::Current => configure_connection(connection, busy_timeout)?,
     }
@@ -7979,1314 +6604,202 @@ fn prepare_database_current_only(
     }
 }
 
-fn migrate_unlimited_auto_approval_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V55)?;
-    configure_connection(connection, busy_timeout)?;
-    // SQLite parent-table rebuild protocol: changing this pragma inside the
-    // transaction has no effect. Referencing grants are preserved, not deleted.
-    connection.pragma_update(None, "foreign_keys", false)?;
-    let result = commit_unlimited_auto_approval_schema(connection);
-    let restore = connection
-        .pragma_update(None, "foreign_keys", true)
-        .map_err(WorkspaceStoreError::from);
-    result.and(restore)
+fn table_exists(connection: &Connection, name: &str) -> Result<bool, WorkspaceStoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            params![name],
+            |row| row.get(0),
+        )
+        .map_err(WorkspaceStoreError::from)
 }
 
-fn commit_unlimited_auto_approval_schema(
-    connection: &mut Connection,
-) -> Result<(), WorkspaceStoreError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let version = schema_version(&transaction)?;
-    if version == PREVIOUS_EXECUTION_STOPS_SCHEMA_VERSION {
-        validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V56)?;
-        transaction.commit()?;
-        return Ok(());
-    }
-    if version != PREVIOUS_AUTO_APPROVAL_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "auto-approval migration source revision changed".to_owned(),
-        });
-    }
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V55)?;
-    workspace_approvals::migrate_unlimited_scope_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    let foreign_key_violation = {
-        let mut statement = transaction.prepare("PRAGMA foreign_key_check")?;
-        let mut rows = statement.query([])?;
-        rows.next()?.is_some()
-    };
-    if foreign_key_violation {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "auto-approval migration failed foreign-key validation".to_owned(),
-        });
-    }
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V56)?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_EXECUTION_STOPS_SCHEMA_VERSION,
-    )?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_execution_stops_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V56)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_EXECUTION_STOPS_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "execution-stop migration source revision changed".to_owned(),
-        });
-    }
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V56)?;
-    workspace_execution_stops::create_schema_v59(&transaction)?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V57)?;
-    transaction.pragma_update(None, "user_version", PREVIOUS_STOP_AUTHORITY_SCHEMA_VERSION)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_stop_authority_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V57)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_STOP_AUTHORITY_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "stop authority migration source revision changed".to_owned(),
-        });
-    }
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V57)?;
-    workspace_approvals::cleanup::stop_receipts::create_schema(&transaction)?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V58)?;
-    transaction.pragma_update(None, "user_version", PREVIOUS_NATIVE_CLOSURE_SCHEMA_VERSION)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_native_closure_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V58)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_NATIVE_CLOSURE_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "native closure migration source revision changed".to_owned(),
-        });
-    }
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V58)?;
-    workspace_executions::native_closure::create_schema(&transaction)?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V59)?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_STOP_SETTLEMENT_SCHEMA_VERSION,
-    )?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_recovery_runs_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V60)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_RECOVERY_RUNS_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "recovery history migration source changed".to_owned(),
-        });
-    }
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V60)?;
-    crate::workspace_recovery_runs::create_schema(&transaction)?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V61)?;
-    transaction.pragma_update(None, "user_version", PREVIOUS_ROOT_RECOVERY_SCHEMA_VERSION)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_root_recovery_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V61)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_ROOT_RECOVERY_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "root recovery migration source revision changed".to_owned(),
-        });
-    }
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V61)?;
-    root_recovery::create_base_schema(&transaction)?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V62)?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_DELEGATED_ROOT_RECOVERY_SCHEMA_VERSION,
-    )?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_delegated_root_recovery_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V62)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_DELEGATED_ROOT_RECOVERY_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "delegated root recovery migration source revision changed".to_owned(),
-        });
-    }
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V62)?;
-    root_recovery::create_delegation_schema(&transaction)?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_EXPIRED_ACTIVITY_RECOVERY_SCHEMA_VERSION,
-    )?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V63)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_expired_activity_recovery_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V63)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_EXPIRED_ACTIVITY_RECOVERY_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "expired Activity recovery migration source revision changed".to_owned(),
-        });
-    }
-    let existing_v64_objects: i64 = transaction.query_row(
-        "SELECT COUNT(*) FROM sqlite_schema WHERE (type = 'table' AND name IN ('expired_activity_recovery_receipts', 'expired_activity_recovery_agents')) OR (type = 'index' AND name = 'expired_activity_recovery_receipts_successor_uidx')",
-        [],
-        |row| row.get(0),
-    )?;
-    if existing_v64_objects == 0 {
-        crate::workspace_expired_activity_recovery::create_schema(&transaction).map_err(
-            |error| WorkspaceStoreError::DamagedSchema {
-                detail: error.to_string(),
-            },
-        )?;
-    } else if existing_v64_objects != 3 {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "schema-v64 recovery objects are only partially present".to_owned(),
-        });
-    }
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_BINDING_REJECTION_SCHEMA_VERSION,
-    )?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V64)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_binding_rejection_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V64)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_BINDING_REJECTION_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "binding rejection migration source revision changed".to_owned(),
-        });
-    }
-    crate::workspace_agent_binding_rejections::create_schema(&transaction).map_err(|error| {
-        WorkspaceStoreError::DamagedSchema {
-            detail: error.to_string(),
-        }
-    })?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_UNSTARTED_ACTIVITY_CONTINUATION_SCHEMA_VERSION,
-    )?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V65)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_unstarted_activity_continuation_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V65)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    crate::workspace_unstarted_activity_continuation::create_schema(&transaction).map_err(
-        |error| WorkspaceStoreError::DamagedSchema {
-            detail: error.to_string(),
-        },
-    )?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_STARTED_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION,
-    )?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V66)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_started_activity_lease_resume_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V66)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    crate::workspace_started_activity_lease_resumes::create_schema(&transaction).map_err(
-        |error| WorkspaceStoreError::DamagedSchema {
-            detail: error.to_string(),
-        },
-    )?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_ADMISSION_IDENTITY_SCHEMA_VERSION,
-    )?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V67)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_admission_identity_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V67)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_admission_envelopes::migrate_identity_schema(&transaction)?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_QUIESCENT_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION,
-    )?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V68)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_quiescent_activity_lease_resume_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V68)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_QUIESCENT_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "quiescent Activity lease-resume migration source changed".to_owned(),
-        });
-    }
-    crate::workspace_quiescent_activity_lease_resumes::create_schema(&transaction).map_err(
-        |error| WorkspaceStoreError::DamagedSchema {
-            detail: error.to_string(),
-        },
-    )?;
-    crate::workspace_evaluation_evidence::create_schema(&transaction)
-        .map_err(|error| WorkspaceStoreError::EvaluationEvidence(Box::new(error)))?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION,
-    )?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V70)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_evaluation_evidence_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V69)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_EVALUATION_EVIDENCE_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "evaluation-evidence migration source changed".to_owned(),
-        });
-    }
-    crate::workspace_evaluation_evidence::create_schema(&transaction)
-        .map_err(|error| WorkspaceStoreError::EvaluationEvidence(Box::new(error)))?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION,
-    )?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V70)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_home_transfer_source_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V70)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "Home-transfer source migration source changed".to_owned(),
-        });
-    }
-    crate::workspace_home_transfers::schema::create_schema(&transaction)?;
-    crate::workspace_approvals::agent_provenance::schema::create_schema(&transaction)?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_HOME_TRANSFER_RESERVATION_RETIREMENT_SCHEMA_VERSION,
-    )?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V71)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_home_reservation_retirement_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V71)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_HOME_TRANSFER_RESERVATION_RETIREMENT_SCHEMA_VERSION
-    {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "Home reservation retirement migration source changed".to_owned(),
-        });
-    }
-    crate::workspace_home_transfers::retirements::schema::create_schema(&transaction)?;
-    transaction.pragma_update(None, "user_version", PREVIOUS_HOME_ARTIFACT_SCHEMA_VERSION)?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V72)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_home_artifact_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V72)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_HOME_ARTIFACT_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "Home artifact migration source changed".to_owned(),
-        });
-    }
-    crate::workspace_home_transfers::artifacts::schema::create_schema(&transaction)
-        .map_err(|error| WorkspaceStoreError::HomeArtifact(Box::new(error)))?;
-    transaction.pragma_update(None, "user_version", PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION)?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V73)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-/// Rebuild the Assignment origin columns from the exact v73 schema while
-/// preserving every pre-existing assignment as a Coordinator offer.
-pub(super) fn migrate_home_handoff_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V73)?;
-    configure_connection(connection, busy_timeout)?;
-    let previous_legacy_alter_table: i64 =
-        connection.pragma_query_value(None, "legacy_alter_table", |row| row.get(0))?;
-    // The Assignment parent is referenced by several durable child tables.
-    // SQLite requires foreign-key enforcement to be disabled before BEGIN for
-    // this parent rebuild. Legacy rename semantics keep external trigger SQL
-    // byte-for-byte stable while the staging parent takes the canonical name.
-    // The transaction verifies all rows before advancing the schema version.
-    let migrated = (|| {
-        connection.pragma_update(None, "foreign_keys", false)?;
-        connection.pragma_update(None, "legacy_alter_table", true)?;
-        commit_home_handoff_schema(connection)
-    })();
-    let restore_legacy_alter_table = connection
-        .pragma_update(None, "legacy_alter_table", previous_legacy_alter_table)
-        .map_err(WorkspaceStoreError::from);
-    let restore_foreign_keys = connection
-        .pragma_update(None, "foreign_keys", true)
-        .map_err(WorkspaceStoreError::from);
-    migrated
-        .and(restore_legacy_alter_table)
-        .and(restore_foreign_keys)?;
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V74)
-}
-
-fn commit_home_handoff_schema(connection: &mut Connection) -> Result<(), WorkspaceStoreError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "Home handoff migration source changed".to_owned(),
-        });
-    }
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V73)?;
-    crate::workspace_home_transfers::handoffs::create_schema(&transaction)
-        .map_err(|error| WorkspaceStoreError::HomeHandoffProposal(Box::new(error)))?;
-    crate::workspace_home_transfers::create_home_handoff_application_schema(&transaction)
-        .map_err(|error| WorkspaceStoreError::HomeHandoffApplication(Box::new(error)))?;
-    workspace_agent_assignments::rebuild_home_origin_table_in_transaction(&transaction)?;
-
-    let violation = transaction
-        .query_row("PRAGMA foreign_key_check", [], |_| Ok(()))
-        .optional()?;
-    if violation.is_some() {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "Home handoff migration foreign key mismatch".to_owned(),
-        });
-    }
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION,
-    )?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V74)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_dag_node_completion_receipts_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V74)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    crate::workspace_dag_node_receipts::create_schema(&transaction)?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION,
-    )?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V75)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_dag_node_verification_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V75)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    crate::workspace_dags::create_node_verification_schema(&transaction)?;
-    transaction.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION,
-    )?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V76)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_dag_node_candidates_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V76)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    crate::workspace_dag_node_candidates::create_schema(&transaction)?;
-    transaction.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::Current)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-pub(super) fn migrate_post_v74_schema_to_current(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    if schema_version(connection)? == PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION {
-        migrate_dag_node_completion_receipts_schema(connection, busy_timeout)?;
-    }
-    if schema_version(connection)? == PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION {
-        migrate_dag_node_verification_schema(connection, busy_timeout)?;
-    }
-    if schema_version(connection)? == PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION {
-        migrate_dag_node_candidates_schema(connection, busy_timeout)?;
-    }
-    validate_schema_shape(connection)
-}
-
-fn migrate_stop_settlement_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V59)?;
-    configure_connection(connection, busy_timeout)?;
-    connection.pragma_update(None, "foreign_keys", false)?;
-    let result = commit_stop_settlement_schema(connection);
-    let restore = connection
-        .pragma_update(None, "foreign_keys", true)
-        .map_err(WorkspaceStoreError::from);
-    result.and(restore)
-}
-
-fn commit_stop_settlement_schema(connection: &mut Connection) -> Result<(), WorkspaceStoreError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if schema_version(&transaction)? != PREVIOUS_STOP_SETTLEMENT_SCHEMA_VERSION {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "stop settlement migration source revision changed".to_owned(),
-        });
-    }
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V59)?;
-    workspace_execution_stops::rebuild_capture_v60(&transaction)?;
-    workspace_execution_stops::settlement::create_schema(&transaction)?;
-    workspace_execution_stops::settlement::populate_legacy_fences(&transaction)?;
-    let violation = transaction
-        .query_row("PRAGMA foreign_key_check", [], |_| Ok(()))
-        .optional()?;
-    if violation.is_some() {
-        return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "stop settlement migration foreign key mismatch".to_owned(),
-        });
-    }
-    validate_schema_shape_for_version(&transaction, WorkspaceSchemaShape::V60)?;
-    transaction.pragma_update(None, "user_version", PREVIOUS_RECOVERY_RUNS_SCHEMA_VERSION)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-/// Dispatch one exactly-supported previous schema version to its checked
-/// migration; every other version fails closed without mutation.
-#[allow(
-    clippy::too_many_lines,
-    reason = "Keep supported historical-schema dispatch in one reviewed match."
-)]
-fn migrate_outdated_schema(
+/// Roll-forward migration from any supported legacy schema (`v30..=v77`) directly
+/// to the consolidated v78 schema.
+fn migrate_legacy_to_v78(
     connection: &mut Connection,
     busy_timeout: Duration,
     version: i64,
 ) -> Result<(), WorkspaceStoreError> {
-    match version {
-        PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION => {
-            migrate_dag_node_candidates_schema(connection, busy_timeout)
-        }
-        PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION => {
-            migrate_dag_node_verification_schema(connection, busy_timeout)
-        }
-        PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION => {
-            migrate_dag_node_completion_receipts_schema(connection, busy_timeout)
-        }
-        PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION => {
-            migrate_home_handoff_schema(connection, busy_timeout)
-        }
-        PREVIOUS_HOME_ARTIFACT_SCHEMA_VERSION => {
-            migrate_home_artifact_schema(connection, busy_timeout)
-        }
-        PREVIOUS_HOME_TRANSFER_RESERVATION_RETIREMENT_SCHEMA_VERSION => {
-            migrate_home_reservation_retirement_schema(connection, busy_timeout)
-        }
-        PREVIOUS_QUIESCENT_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION => {
-            migrate_quiescent_activity_lease_resume_schema(connection, busy_timeout)
-        }
-        PREVIOUS_EVALUATION_EVIDENCE_SCHEMA_VERSION => {
-            migrate_evaluation_evidence_schema(connection, busy_timeout)
-        }
-        PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION => {
-            migrate_home_transfer_source_schema(connection, busy_timeout)
-        }
-        PREVIOUS_ADMISSION_IDENTITY_SCHEMA_VERSION => {
-            migrate_admission_identity_schema(connection, busy_timeout)
-        }
-        PREVIOUS_STARTED_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION => {
-            migrate_started_activity_lease_resume_schema(connection, busy_timeout)
-        }
-        PREVIOUS_UNSTARTED_ACTIVITY_CONTINUATION_SCHEMA_VERSION => {
-            migrate_unstarted_activity_continuation_schema(connection, busy_timeout)
-        }
-        PREVIOUS_DELEGATED_ROOT_RECOVERY_SCHEMA_VERSION => {
-            migrate_delegated_root_recovery_schema(connection, busy_timeout)
-        }
-        PREVIOUS_EXPIRED_ACTIVITY_RECOVERY_SCHEMA_VERSION => {
-            migrate_expired_activity_recovery_schema(connection, busy_timeout)
-        }
-        PREVIOUS_BINDING_REJECTION_SCHEMA_VERSION => {
-            migrate_binding_rejection_schema(connection, busy_timeout)
-        }
-        PREVIOUS_ROOT_RECOVERY_SCHEMA_VERSION => {
-            migrate_root_recovery_schema(connection, busy_timeout)
-        }
-        PREVIOUS_RECOVERY_RUNS_SCHEMA_VERSION => {
-            migrate_recovery_runs_schema(connection, busy_timeout)
-        }
-        PREVIOUS_STOP_SETTLEMENT_SCHEMA_VERSION => {
-            migrate_stop_settlement_schema(connection, busy_timeout)
-        }
-        PREVIOUS_NATIVE_CLOSURE_SCHEMA_VERSION => {
-            migrate_native_closure_schema(connection, busy_timeout)
-        }
-        PREVIOUS_STOP_AUTHORITY_SCHEMA_VERSION => {
-            migrate_stop_authority_schema(connection, busy_timeout)
-        }
-        PREVIOUS_EXECUTION_STOPS_SCHEMA_VERSION => {
-            migrate_execution_stops_schema(connection, busy_timeout)
-        }
-        PREVIOUS_AUTO_APPROVAL_SCHEMA_VERSION => {
-            migrate_unlimited_auto_approval_schema(connection, busy_timeout)
-        }
-        PREVIOUS_WORK_CUT_CONTINUATIONS_SCHEMA_VERSION => {
-            migrate_work_cut_continuations_schema(connection, busy_timeout)
-        }
-        PREVIOUS_WORK_CUTS_SCHEMA_VERSION => migrate_work_cuts_schema(connection, busy_timeout),
-        PREVIOUS_ASSIGNMENT_OFFER_SEALS_SCHEMA_VERSION => {
-            migrate_agent_assignment_offer_seals_schema(connection, busy_timeout)
-        }
-        PREVIOUS_GOAL_CREATION_WATERMARK_SCHEMA_VERSION => {
-            migrate_goal_creation_watermark_schema(connection, busy_timeout)
-        }
-        PREVIOUS_COORDINATOR_RECOVERY_SCHEMA_VERSION => {
-            migrate_coordinator_recovery_schema(connection, busy_timeout)
-        }
-
-        PREVIOUS_SCHEMA_VERSION => {
-            validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V30)?;
-            configure_connection(connection, busy_timeout)?;
-            migrate_previous_schema(connection)
-        }
-        PREVIOUS_MODERN_SCHEMA_VERSION => {
-            validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V31)?;
-            configure_connection(connection, busy_timeout)?;
-            migrate_current_schema(connection)
-        }
-        PREVIOUS_LATEST_SCHEMA_VERSION => {
-            validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V32)?;
-            configure_connection(connection, busy_timeout)?;
-            migrate_previous_queue_settings_schema(connection)
-        }
-        PREVIOUS_QUEUE_SCHEMA_VERSION => {
-            validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V33)?;
-            configure_connection(connection, busy_timeout)?;
-            let transaction =
-                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            create_pre_home_assignment_deletion_schema(&transaction)?;
-            workspace_agent_migration::create_schema(&transaction)?;
-            workspace_agent_binding_reservations::create_schema(&transaction)?;
-            create_delegated_effect_schema(&transaction)?;
-            commit_schema_migration(transaction)
-        }
-        PREVIOUS_OPERATIONS_SCHEMA_VERSION => {
-            validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V34)?;
-            configure_connection(connection, busy_timeout)?;
-            let transaction =
-                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            workspace_agent_assignments::add_credit_budget_column(&transaction)?;
-            workspace_agent_migration::create_schema(&transaction)?;
-            workspace_agent_binding_reservations::create_schema(&transaction)?;
-            create_delegated_effect_schema(&transaction)?;
-            commit_schema_migration(transaction)
-        }
-        PREVIOUS_BINDING_SCHEMA_VERSION => {
-            validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V35)?;
-            configure_connection(connection, busy_timeout)?;
-            let transaction =
-                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            workspace_agent_assignments::add_credit_budget_column(&transaction)?;
-            workspace_agent_binding_reservations::create_schema(&transaction)?;
-            create_delegated_effect_schema(&transaction)?;
-            commit_schema_migration(transaction)
-        }
-        PREVIOUS_DELEGATED_SCHEMA_VERSION => {
-            validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V36)?;
-            configure_connection(connection, busy_timeout)?;
-            let transaction =
-                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            workspace_agent_assignments::add_credit_budget_column(&transaction)?;
-            create_delegated_effect_schema(&transaction)?;
-            commit_schema_migration(transaction)
-        }
-        PREVIOUS_RECONCILIATION_SCHEMA_VERSION => {
-            migrate_reconciliation_schema(connection, busy_timeout)
-        }
-        PREVIOUS_DEPARTURE_RECONCILIATION_SCHEMA_VERSION => {
-            migrate_departure_reconciliation_schema(connection, busy_timeout)
-        }
-        PREVIOUS_CHANGE_SET_FACT_SCHEMA_VERSION => {
-            migrate_change_set_fact_schema(connection, busy_timeout)
-        }
-        PREVIOUS_EFFECT_FACT_SCHEMA_VERSION => migrate_effect_fact_schema(connection, busy_timeout),
-        PREVIOUS_WORK_CREDIT_SCHEMA_VERSION => migrate_work_credit_schema(connection, busy_timeout),
-        PREVIOUS_ASSIGNMENT_OFFERED_SCHEMA_VERSION => {
-            migrate_assignment_offered_schema(connection, busy_timeout)
-        }
-        PREVIOUS_ASSIGNMENT_SUBMITTED_SCHEMA_VERSION => {
-            migrate_assignment_submitted_schema(connection, busy_timeout)
-        }
-        PREVIOUS_SEMANTIC_EVENTS_SCHEMA_VERSION => {
-            migrate_semantic_events_schema(connection, busy_timeout)
-        }
-        PREVIOUS_ADMISSION_ENVELOPE_SCHEMA_VERSION => {
-            migrate_admission_envelope_schema(connection, busy_timeout)
-        }
-        PREVIOUS_CHANGE_SET_PRODUCER_SCHEMA_VERSION => {
-            migrate_change_set_producer_schema(connection, busy_timeout)
-        }
-        PREVIOUS_SOURCE_REFS_SCHEMA_VERSION => migrate_source_refs_schema(connection, busy_timeout),
-        PREVIOUS_GOAL_MUTATION_RECEIPTS_SCHEMA_VERSION => {
-            migrate_goal_mutation_receipts_schema(connection, busy_timeout)
-        }
-        PREVIOUS_APPROVAL_AUTHORITY_FENCE_SCHEMA_VERSION => {
-            migrate_approval_authority_fence_schema(connection, busy_timeout)
-        }
-        actual => Err(WorkspaceStoreError::OutdatedSchema {
-            actual,
+    if !(MIN_SUPPORTED_LEGACY_SCHEMA_VERSION..CURRENT_SCHEMA_VERSION).contains(&version) {
+        return Err(WorkspaceStoreError::OutdatedSchema {
+            actual: version,
             current: CURRENT_SCHEMA_VERSION,
-        }),
+        });
+    }
+    configure_connection(connection, busy_timeout)?;
+    // Preload any legacy `.fact` settled outbox sidecars BEFORE starting the
+    // SQLite write transaction so no filesystem I/O occurs inside the transaction.
+    let preloaded_sidecars =
+        workspace_effect_fact_outbox::preload_legacy_settled_sidecars(connection)?;
+
+    connection.pragma_update(None, "foreign_keys", false)?;
+    connection.pragma_update(None, "legacy_alter_table", true)?;
+    let migration = migrate_legacy_to_v78_transaction(connection, &preloaded_sidecars);
+    let restore_legacy = connection.pragma_update(None, "legacy_alter_table", false);
+    let restore_fk = connection.pragma_update(None, "foreign_keys", true);
+    match (migration, restore_legacy, restore_fk) {
+        (Ok(did_migrate), Ok(()), Ok(())) => {
+            if did_migrate {
+                preloaded_sidecars.cleanup_after_commit();
+            }
+            Ok(())
+        }
+        (Err(error), _, _) => Err(error),
+        (Ok(_), Err(error), _) | (Ok(_), Ok(()), Err(error)) => {
+            Err(WorkspaceStoreError::from(error))
+        }
     }
 }
 
-/// Upgrade the exact schema-v54 shape by creating the empty continuation journal.
-fn migrate_work_cut_continuations_schema(
+#[allow(
+    clippy::too_many_lines,
+    reason = "Single atomic v30..=v77 -> v78 roll-forward migration keeps DDL ordering explicit."
+)]
+fn migrate_legacy_to_v78_transaction(
     connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V54)?;
-    configure_connection(connection, busy_timeout)?;
+    preloaded_sidecars: &workspace_effect_fact_outbox::PreloadedLegacySidecars,
+) -> Result<bool, WorkspaceStoreError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    commit_schema_55_migration(transaction, PREVIOUS_AUTO_APPROVAL_SCHEMA_VERSION)
-}
+    let current_version = schema_version(&transaction)?;
+    if current_version == CURRENT_SCHEMA_VERSION {
+        validate_schema_shape(&transaction)?;
+        return Ok(false);
+    }
+    if current_version > CURRENT_SCHEMA_VERSION {
+        return Err(WorkspaceStoreError::UnsupportedSchemaVersion {
+            actual: current_version,
+            maximum_supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    if !(MIN_SUPPORTED_LEGACY_SCHEMA_VERSION..CURRENT_SCHEMA_VERSION).contains(&current_version) {
+        return Err(WorkspaceStoreError::OutdatedSchema {
+            actual: current_version,
+            current: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    for trigger in DROPPED_V78_LEGACY_TRIGGERS {
+        transaction.execute_batch(&format!("DROP TRIGGER IF EXISTS {trigger}"))?;
+    }
 
-/// Upgrade the exact schema-v53 shape through the work-cut and continuation journals.
-fn migrate_work_cuts_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V53)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    commit_schema_54_migration(transaction, PREVIOUS_AUTO_APPROVAL_SCHEMA_VERSION)
-}
-
-/// Upgrade the exact schema-v50 shape with Coordinator recovery and Goal fences.
-fn migrate_coordinator_recovery_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V50)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-/// Upgrade the exact schema-v51 shape by adding the Goal creation watermark,
-/// empty Assignment offer-seal table, the schema-v54 work-cut journal, and the
-/// schema-v55 continuation journal. The
-/// watermark backfill can recover current Goal rows, exact pending-deletion
-/// timestamps, and retained `GoalCreated` events. Deleted lifetimes from before
-/// semantic `GoalCreated` events existed have no durable source and cannot be
-/// reconstructed.
-fn migrate_goal_creation_watermark_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V51)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    commit_current_schema_migration(transaction)
-}
-
-/// Upgrade the exact schema-v52 shape through Assignment seals and the empty
-/// schema-v54 work-cut and schema-v55 continuation journals in one transaction.
-fn migrate_agent_assignment_offer_seals_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V52)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    commit_schema_53_migration(transaction, PREVIOUS_AUTO_APPROVAL_SCHEMA_VERSION)
-}
-
-/// Bump the schema version and seal one prepared migration transaction.
-fn commit_schema_migration(transaction: Transaction<'_>) -> Result<(), WorkspaceStoreError> {
-    workspace_goal_mutations::create_schema(&transaction)?;
+    if !table_exists(&transaction, "verification_inputs")? {
+        workspace_executions::migrate_output_events_to_v31(&transaction)?;
+        workspace_verification::migrate_to_v31(&transaction)?;
+    }
+    if !table_exists(&transaction, "execution_native_closures")? {
+        workspace_executions::native_closure::create_schema(&transaction)?;
+    }
+    if workspace_approvals::validate_schema(&transaction).is_err() {
+        workspace_approvals::migrate_unlimited_scope_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "approval_agent_provenance")? {
+        workspace_approvals::agent_provenance::schema::create_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "recovery_runs")? {
+        crate::workspace_recovery_runs::create_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "activity_successors")? {
+        workspace_activity_successors::create_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "workspace_queue_settings")? {
+        workspace_queue_settings::create_schema(&transaction)?;
+    }
+    workspace_agent_assignments::migrate_v78_schema(&transaction).map_err(|error| match error {
+        crate::AgentAssignmentStoreError::DamagedSchema(object) => {
+            WorkspaceStoreError::DamagedSchema {
+                detail: format!("legacy {object} schema or unretired rows prevent v78 migration"),
+            }
+        }
+        other => WorkspaceStoreError::from(other),
+    })?;
+    if !table_exists(&transaction, "goal_deletion_cleanup_journal")? {
+        workspace_goal_deletion::create_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "agent_operations_migrations")? {
+        workspace_agent_migration::create_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "agent_binding_reservations")? {
+        workspace_agent_binding_reservations::create_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "agent_operations_delegations")? {
+        workspace_agent_delegation::create_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "agent_binding_activations")? {
+        workspace_agent_binding_activation::create_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "agent_binding_rejections")? {
+        workspace_agent_binding_rejections::create_schema(&transaction).map_err(|error| {
+            WorkspaceStoreError::DamagedSchema {
+                detail: error.to_string(),
+            }
+        })?;
+    }
+    if !table_exists(&transaction, "agent_departure_reconciliations")? {
+        workspace_agent_departure_reconciliation::create_schema(&transaction)?;
+    }
+    // Always refresh migration fences so legacy triggers referencing removed tables
+    // (such as agent_session_reconciliations) or rebuilt tables match exact v78 DDL.
+    workspace_agent_migration::install_delegated_fences(&transaction)?;
     workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
 
-/// Backfill schema-v52 Goal creation history and install the v53-v55 additions
-/// in the same transaction that advances `user_version`.
-///
-/// Historical additive upgrades seal at the v55 shape; `prepare_database`
-/// then runs the separate unlimited-auto-approval step to reach the current
-/// version. Fresh creation instead builds the current DDL directly and seals
-/// through [`commit_fresh_current_schema_migration`].
-fn commit_current_schema_migration(
-    transaction: Transaction<'_>,
-) -> Result<(), WorkspaceStoreError> {
-    prepare_schema_53_migration(&transaction)?;
-    commit_schema_53_migration(transaction, PREVIOUS_AUTO_APPROVAL_SCHEMA_VERSION)
-}
+    if !table_exists(&transaction, "semantic_events")? {
+        workspace_semantic_events::create_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "execution_admission_consumptions")? {
+        workspace_admission_envelopes::create_schema(&transaction)?;
+    } else if workspace_admission_envelopes::validate_schema(&transaction).is_err() {
+        workspace_admission_envelopes::migrate_identity_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "goal_mutation_receipts")? {
+        workspace_goal_mutations::create_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "goal_creation_watermarks")? {
+        workspace_goal_creation_watermarks::create_schema(&transaction)?;
+        workspace_goal_creation_watermarks::backfill(&transaction)?;
+    }
+    if !table_exists(&transaction, "workspace_evaluation_source_state")? {
+        crate::workspace_evaluation_evidence::create_schema(&transaction)
+            .map_err(|error| WorkspaceStoreError::EvaluationEvidence(Box::new(error)))?;
+    }
+    if !table_exists(&transaction, "home_transfer_source_operations")? {
+        crate::workspace_home_transfers::schema::create_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "dag_node_completion_receipts")? {
+        crate::workspace_dag_node_receipts::create_schema(&transaction).map_err(|error| {
+            WorkspaceStoreError::DamagedSchema {
+                detail: error.to_string(),
+            }
+        })?;
+    }
+    if !table_exists(&transaction, "goal_dag_node_verification_declarations")? {
+        workspace_dags::create_node_verification_schema(&transaction)?;
+    }
+    if !table_exists(&transaction, "dag_node_candidates")? {
+        crate::workspace_dag_node_candidates::create_schema(&transaction).map_err(|error| {
+            WorkspaceStoreError::DamagedSchema {
+                detail: error.to_string(),
+            }
+        })?;
+    }
 
-/// Seal the fresh-creation transaction at the current schema version.
-///
-/// Fresh creation builds the current DDL directly — there is no v55
-/// intermediate shape — so stamping the shared v55 seal here would classify
-/// every freshly created store as outdated on first reopen.
-fn commit_fresh_current_schema_migration(
-    transaction: Transaction<'_>,
-) -> Result<(), WorkspaceStoreError> {
-    prepare_schema_53_migration(&transaction)?;
-    workspace_execution_stops::create_schema(&transaction)?;
-    workspace_execution_stops::settlement::create_schema(&transaction)?;
-    workspace_approvals::cleanup::stop_receipts::create_schema(&transaction)?;
-    workspace_executions::native_closure::create_schema(&transaction)?;
-    crate::workspace_recovery_runs::create_schema(&transaction)?;
-    root_recovery::create_schema(&transaction)?;
-    crate::workspace_expired_activity_recovery::create_schema(&transaction).map_err(|error| {
-        WorkspaceStoreError::DamagedSchema {
-            detail: error.to_string(),
-        }
-    })?;
-    crate::workspace_agent_binding_rejections::create_schema(&transaction).map_err(|error| {
-        WorkspaceStoreError::DamagedSchema {
-            detail: error.to_string(),
-        }
-    })?;
-    crate::workspace_unstarted_activity_continuation::create_schema(&transaction).map_err(
-        |error| WorkspaceStoreError::DamagedSchema {
-            detail: error.to_string(),
-        },
-    )?;
-    crate::workspace_started_activity_lease_resumes::create_schema(&transaction).map_err(
-        |error| WorkspaceStoreError::DamagedSchema {
-            detail: error.to_string(),
-        },
-    )?;
-    crate::workspace_quiescent_activity_lease_resumes::create_schema(&transaction).map_err(
-        |error| WorkspaceStoreError::DamagedSchema {
-            detail: error.to_string(),
-        },
-    )?;
-    crate::workspace_evaluation_evidence::create_schema(&transaction)
-        .map_err(|error| WorkspaceStoreError::EvaluationEvidence(Box::new(error)))?;
-    crate::workspace_home_transfers::schema::create_schema(&transaction)?;
-    crate::workspace_approvals::agent_provenance::schema::create_schema(&transaction)?;
-    crate::workspace_home_transfers::retirements::schema::create_schema(&transaction)?;
-    crate::workspace_home_transfers::artifacts::schema::create_schema(&transaction)
-        .map_err(|error| WorkspaceStoreError::HomeArtifact(Box::new(error)))?;
-    crate::workspace_home_transfers::handoffs::create_schema(&transaction)
-        .map_err(|error| WorkspaceStoreError::HomeHandoffProposal(Box::new(error)))?;
-    crate::workspace_home_transfers::create_home_handoff_application_schema(&transaction)
-        .map_err(|error| WorkspaceStoreError::HomeHandoffApplication(Box::new(error)))?;
-    workspace_admission_envelopes::migrate_identity_schema(&transaction)?;
-    commit_schema_53_migration(transaction, CURRENT_SCHEMA_VERSION)
-}
+    workspace_diffs::migrate_v78_drop_changeset_fks(&transaction)?;
+    workspace_effect_fact_outbox::migrate_to_v78(&transaction, preloaded_sidecars)?;
 
-fn prepare_schema_53_migration(transaction: &Transaction<'_>) -> Result<(), WorkspaceStoreError> {
-    workspace_goal_creation_watermarks::create_schema(transaction)?;
-    workspace_goal_creation_watermarks::backfill(transaction)?;
-    Ok(())
-}
+    for table in DROPPED_V78_TABLES {
+        transaction.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
+    }
 
-fn commit_schema_53_migration(
-    transaction: Transaction<'_>,
-    seal_version: i64,
-) -> Result<(), WorkspaceStoreError> {
-    workspace_agent_assignments::create_offer_seal_schema(&transaction)?;
-    commit_schema_54_migration(transaction, seal_version)
-}
-
-fn commit_schema_54_migration(
-    transaction: Transaction<'_>,
-    seal_version: i64,
-) -> Result<(), WorkspaceStoreError> {
-    workspace_work_cuts::create_schema(&transaction)?;
-    commit_schema_55_migration(transaction, seal_version)
-}
-
-fn commit_schema_55_migration(
-    transaction: Transaction<'_>,
-    seal_version: i64,
-) -> Result<(), WorkspaceStoreError> {
-    workspace_work_cuts::create_continuation_schema(&transaction)?;
-    transaction.pragma_update(None, "user_version", seal_version)?;
+    transaction.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+    let mut fk_check = transaction.prepare("PRAGMA foreign_key_check")?;
+    if fk_check.query([])?.next()?.is_some() {
+        return Err(WorkspaceStoreError::DamagedSchema {
+            detail: "foreign-key check failed after v78 schema migration".to_owned(),
+        });
+    }
+    drop(fk_check);
+    validate_schema_shape(&transaction)?;
     transaction.commit()?;
-    Ok(())
-}
-
-fn migrate_reconciliation_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V37)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_agent_assignments::add_credit_budget_column(&transaction)?;
-    workspace_agent_session_reconciliation::create_schema(&transaction)?;
-    workspace_agent_departure_reconciliation::create_schema(&transaction)?;
-    workspace_effect_fact_outbox::create_schema(&transaction)?;
-    workspace_semantic_events::create_schema(&transaction)?;
-    workspace_admission_envelopes::create_legacy_schema(&transaction)?;
-    workspace_agent_migration::install_delegated_fences(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-fn migrate_departure_reconciliation_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V38)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_agent_assignments::add_credit_budget_column(&transaction)?;
-    workspace_agent_departure_reconciliation::create_schema(&transaction)?;
-    workspace_effect_fact_outbox::create_schema(&transaction)?;
-    workspace_semantic_events::create_schema(&transaction)?;
-    workspace_admission_envelopes::create_legacy_schema(&transaction)?;
-    workspace_agent_migration::install_delegated_fences(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-fn migrate_effect_fact_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V39)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_agent_assignments::add_credit_budget_column(&transaction)?;
-    workspace_effect_fact_outbox::create_schema(&transaction)?;
-    workspace_semantic_events::create_schema(&transaction)?;
-    workspace_admission_envelopes::create_legacy_schema(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-fn migrate_change_set_fact_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V40)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_agent_assignments::add_credit_budget_column(&transaction)?;
-    workspace_effect_fact_outbox::create_change_set_schema(&transaction)?;
-    workspace_effect_fact_outbox::create_work_credit_schema(&transaction)?;
-    workspace_effect_fact_outbox::create_assignment_offered_schema(&transaction)?;
-    workspace_effect_fact_outbox::create_assignment_submitted_schema(&transaction)?;
-    workspace_semantic_events::create_schema(&transaction)?;
-    workspace_admission_envelopes::create_legacy_schema(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-fn migrate_work_credit_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V41)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_agent_assignments::add_credit_budget_column(&transaction)?;
-    workspace_effect_fact_outbox::add_change_set_producer_columns(&transaction)?;
-    workspace_effect_fact_outbox::create_work_credit_schema(&transaction)?;
-    workspace_effect_fact_outbox::create_assignment_offered_schema(&transaction)?;
-    workspace_effect_fact_outbox::create_assignment_submitted_schema(&transaction)?;
-    workspace_semantic_events::create_schema(&transaction)?;
-    workspace_admission_envelopes::create_legacy_schema(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-/// Direct v42 -> current migration path: create both post-v42 assignment
-/// payload tables and the semantic event stream. No durable row is rewritten
-/// or fabricated.
-fn migrate_assignment_offered_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V42)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_effect_fact_outbox::add_change_set_producer_columns(&transaction)?;
-    workspace_effect_fact_outbox::create_assignment_offered_schema(&transaction)?;
-    workspace_effect_fact_outbox::create_assignment_submitted_schema(&transaction)?;
-    workspace_semantic_events::create_schema(&transaction)?;
-    workspace_admission_envelopes::create_legacy_schema(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-/// One additive v43 -> current migration step: create the assignment-submitted
-/// payload table and the semantic event stream. No durable row is rewritten or
-/// fabricated.
-fn migrate_assignment_submitted_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V43)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_effect_fact_outbox::add_change_set_producer_columns(&transaction)?;
-    workspace_effect_fact_outbox::create_assignment_submitted_schema(&transaction)?;
-    workspace_semantic_events::create_schema(&transaction)?;
-    workspace_admission_envelopes::create_legacy_schema(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-/// Direct v44 -> current migration path: add producer attribution, source-ref
-/// durability, and the semantic event stream. No durable row is rewritten or
-/// fabricated.
-fn migrate_semantic_events_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V44)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_effect_fact_outbox::add_change_set_producer_columns(&transaction)?;
-    workspace_effect_fact_outbox::add_assignment_submitted_source_refs(&transaction)?;
-    workspace_semantic_events::create_schema(&transaction)?;
-    workspace_admission_envelopes::create_legacy_schema(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-/// Direct v45 -> current migration path: add producer attribution, source-ref
-/// durability, and the execution admission envelope journal. No durable row is
-/// rewritten or fabricated.
-fn migrate_admission_envelope_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V45)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_effect_fact_outbox::add_change_set_producer_columns(&transaction)?;
-    workspace_effect_fact_outbox::add_assignment_submitted_source_refs(&transaction)?;
-    workspace_admission_envelopes::create_legacy_schema(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-/// Direct v46 -> current migration path: add change-set producer attribution
-/// and submitted source-ref durability. No durable row is rewritten or
-/// fabricated; legacy rows keep a `NULL` producer and marker `0`.
-fn migrate_change_set_producer_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V46)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_effect_fact_outbox::add_change_set_producer_columns(&transaction)?;
-    workspace_effect_fact_outbox::add_assignment_submitted_source_refs(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-/// Direct v47 -> current migration path: record the marker, immutable
-/// submitted provenance child table, and Goal mutation receipt schema. Legacy
-/// rows keep the default marker `0`; no child or receipt rows are fabricated.
-fn migrate_source_refs_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V47)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_effect_fact_outbox::add_assignment_submitted_source_refs(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-/// One additive v48 -> v49 migration step: create the immutable Goal mutation
-/// receipt journal. No legacy rows can be reconstructed, so this migration
-/// creates only the canonical empty receipt schema.
-fn migrate_goal_mutation_receipts_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V48)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-/// One additive v49 -> v50 migration step: fence the legacy
-/// approval-authority tables behind the open-migration boundary.  No legacy
-/// row is rewritten or fabricated.
-fn migrate_approval_authority_fence_schema(
-    connection: &mut Connection,
-    busy_timeout: Duration,
-) -> Result<(), WorkspaceStoreError> {
-    validate_schema_shape_for_version(connection, WorkspaceSchemaShape::V49)?;
-    configure_connection(connection, busy_timeout)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-/// Append the terminal `ChangeSet` and Diff semantic events inside the exact
-/// transaction that terminalized them, mirroring the effect-fact hook sites.
-fn append_change_set_semantic_events(
-    transaction: &Transaction<'_>,
-    change_set: &forge_domain::RegisteredChangeSet,
-    diff: &forge_domain::RegisteredDiffEvidence,
-) -> Result<(), WorkspaceStoreError> {
-    workspace_semantic_events::append_semantic_event(
-        transaction,
-        &workspace_semantic_events::SemanticEventAppend::new(
-            workspace_semantic_events::SemanticEventKind::ChangeSetTerminal,
-            change_set.workspace_id(),
-            workspace_semantic_events::SemanticEventSubjects {
-                change_set_id: Some(change_set.id()),
-                ..workspace_semantic_events::SemanticEventSubjects::NONE
-            },
-            change_set.revision().get(),
-            change_set.updated_at(),
-        ),
-    )?;
-    workspace_semantic_events::append_semantic_event(
-        transaction,
-        &workspace_semantic_events::SemanticEventAppend::new(
-            workspace_semantic_events::SemanticEventKind::DiffTerminal,
-            diff.workspace_id(),
-            workspace_semantic_events::SemanticEventSubjects {
-                change_set_id: Some(diff.change_set_id()),
-                diff_id: Some(diff.id()),
-                ..workspace_semantic_events::SemanticEventSubjects::NONE
-            },
-            diff.revision().get(),
-            diff.updated_at(),
-        ),
-    )?;
-    Ok(())
-}
-
-fn create_assignment_deletion_schema(connection: &Connection) -> Result<(), WorkspaceStoreError> {
-    workspace_agent_assignments::create_schema(connection)?;
-    workspace_goal_deletion::create_schema(connection)?;
-    Ok(())
-}
-
-fn create_pre_home_assignment_deletion_schema(
-    connection: &Connection,
-) -> Result<(), WorkspaceStoreError> {
-    workspace_agent_assignments::create_schema_pre_home_handoff(connection)?;
-    workspace_goal_deletion::create_schema(connection)?;
-    Ok(())
-}
-
-fn create_delegated_effect_schema(connection: &Connection) -> Result<(), WorkspaceStoreError> {
-    workspace_agent_effect_outbox::create_schema(connection)?;
-    workspace_effect_fact_outbox::create_schema(connection)?;
-    workspace_agent_delegation::create_schema(connection)?;
-    workspace_agent_binding_activation::create_schema(connection)?;
-    workspace_agent_session_reconciliation::create_schema(connection)?;
-    workspace_agent_departure_reconciliation::create_schema(connection)?;
-    workspace_semantic_events::create_schema(connection)?;
-    workspace_admission_envelopes::create_legacy_schema(connection)?;
-    workspace_agent_migration::install_delegated_fences(connection)?;
-    Ok(())
-}
-
-fn migrate_previous_schema(connection: &mut Connection) -> Result<(), WorkspaceStoreError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_executions::migrate_output_events_to_v31(&transaction)?;
-    workspace_verification::migrate_to_v31(&transaction)?;
-    workspace_activity_successors::create_schema(&transaction)?;
-    workspace_queue_settings::create_schema(&transaction)?;
-    create_pre_home_assignment_deletion_schema(&transaction)?;
-    workspace_agent_migration::create_schema(&transaction)?;
-    workspace_agent_binding_reservations::create_schema(&transaction)?;
-    create_delegated_effect_schema(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-fn migrate_current_schema(connection: &mut Connection) -> Result<(), WorkspaceStoreError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_activity_successors::create_schema(&transaction)?;
-    workspace_queue_settings::create_schema(&transaction)?;
-    create_pre_home_assignment_deletion_schema(&transaction)?;
-    workspace_agent_migration::create_schema(&transaction)?;
-    workspace_agent_binding_reservations::create_schema(&transaction)?;
-    create_delegated_effect_schema(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
-}
-
-fn migrate_previous_queue_settings_schema(
-    connection: &mut Connection,
-) -> Result<(), WorkspaceStoreError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    workspace_queue_settings::create_schema(&transaction)?;
-    create_pre_home_assignment_deletion_schema(&transaction)?;
-    workspace_agent_migration::create_schema(&transaction)?;
-    workspace_agent_binding_reservations::create_schema(&transaction)?;
-    create_delegated_effect_schema(&transaction)?;
-    workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_current_schema_migration(transaction)
+    Ok(true)
 }
 
 fn inspect_database(connection: &Connection) -> Result<DatabaseOwnership, WorkspaceStoreError> {
@@ -9457,349 +6970,41 @@ fn observe_root_fingerprint(path: &Path) -> Result<WorkspaceRootFingerprint, Wor
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkspaceSchemaShape {
-    V30,
-    V31,
-    V32,
-    V33,
-    V34,
-    V35,
-    V36,
-    V37,
-    V38,
-    V39,
-    V40,
-    V41,
-    V42,
-    V43,
-    V44,
-    V45,
-    V46,
-    V47,
-    V48,
-    V49,
-    V50,
-    V51,
-    V52,
-    V53,
-    V54,
-    V55,
-    V56,
-    V57,
-    V58,
-    V59,
-    V60,
-    V61,
-    V62,
-    V63,
-    V64,
-    V65,
-    V66,
-    V67,
-    V68,
-    V69,
-    V70,
-    V71,
-    V72,
-    V73,
-    V74,
-    V75,
-    V76,
+    Legacy { version: i64 },
     Current,
 }
 
 impl WorkspaceSchemaShape {
-    /// All listed feature introductions are additive. Keep the version
-    /// identity explicit once, rather than duplicating every later variant
-    /// in every feature predicate whenever a new schema is introduced.
     const fn version(self) -> i64 {
         match self {
-            Self::V30 => 30,
-            Self::V31 => 31,
-            Self::V32 => 32,
-            Self::V33 => 33,
-            Self::V34 => 34,
-            Self::V35 => 35,
-            Self::V36 => 36,
-            Self::V37 => 37,
-            Self::V38 => 38,
-            Self::V39 => 39,
-            Self::V40 => 40,
-            Self::V41 => 41,
-            Self::V42 => 42,
-            Self::V43 => 43,
-            Self::V44 => 44,
-            Self::V45 => 45,
-            Self::V46 => 46,
-            Self::V47 => 47,
-            Self::V48 => 48,
-            Self::V49 => 49,
-            Self::V50 => 50,
-            Self::V51 => 51,
-            Self::V52 => 52,
-            Self::V53 => 53,
-            Self::V54 => 54,
-            Self::V55 => 55,
-            Self::V56 => 56,
-            Self::V57 => 57,
-            Self::V58 => 58,
-            Self::V59 => 59,
-            Self::V60 => 60,
-            Self::V61 => 61,
-            Self::V62 => 62,
-            Self::V63 => 63,
-            Self::V64 => 64,
-            Self::V65 => 65,
-            Self::V66 => 66,
-            Self::V67 => 67,
-            Self::V68 => 68,
-            Self::V69 => 69,
-            Self::V70 => 70,
-            Self::V71 => 71,
-            Self::V72 => 72,
-            Self::V73 => 73,
-            Self::V74 => 74,
-            Self::V75 => 75,
-            Self::V76 => 76,
+            Self::Legacy { version } => version,
             Self::Current => CURRENT_SCHEMA_VERSION,
         }
     }
 
-    const fn includes_agent_session(self) -> bool {
-        self.version() >= 30
-    }
-    const fn includes_verification(self) -> bool {
-        self.version() >= 31
-    }
-    const fn includes_activity_successor(self) -> bool {
-        self.version() >= 32
-    }
     const fn includes_queue_settings(self) -> bool {
         self.version() >= 33
     }
+
     const fn includes_assignments_and_deletion(self) -> bool {
         self.version() >= 34
     }
-    const fn includes_agent_operations_migration(self) -> bool {
-        self.version() >= 35
-    }
-    const fn includes_binding_reservations(self) -> bool {
-        self.version() >= 36
-    }
-    const fn includes_delegated_effects(self) -> bool {
-        self.version() >= 37
-    }
-    const fn includes_session_reconciliation(self) -> bool {
-        self.version() >= 38
-    }
-    const fn includes_departure_reconciliation(self) -> bool {
-        self.version() >= 39
-    }
-    const fn includes_effect_fact_outbox(self) -> bool {
-        self.version() >= 40
-    }
-    const fn includes_change_set_fact(self) -> bool {
-        self.version() >= 41
-    }
-    const fn includes_work_credit(self) -> bool {
-        self.version() >= 42
-    }
-    const fn includes_assignment_offered(self) -> bool {
-        self.version() >= 43
-    }
-    const fn includes_assignment_submitted(self) -> bool {
-        self.version() >= 44
-    }
-    const fn includes_semantic_events(self) -> bool {
-        self.version() >= 45
-    }
-    const fn includes_admission_envelopes(self) -> bool {
-        self.version() >= 46
-    }
-    const fn includes_change_set_producer(self) -> bool {
-        self.version() >= 47
-    }
-    const fn includes_assignment_submitted_source_refs(self) -> bool {
-        self.version() >= 48
-    }
-    const fn includes_goal_mutation_receipts(self) -> bool {
-        self.version() >= 49
-    }
-    const fn includes_approval_authority_fences(self) -> bool {
-        self.version() >= 50
-    }
-    const fn includes_coordinator_recovery(self) -> bool {
-        self.version() >= 51
-    }
-    const fn includes_goal_creation_watermarks(self) -> bool {
-        self.version() >= 52
-    }
-    const fn includes_offer_seals(self) -> bool {
-        self.version() >= 53
-    }
-    const fn includes_work_cuts(self) -> bool {
-        self.version() >= 54
-    }
-    const fn includes_work_cut_continuations(self) -> bool {
-        self.version() >= 55
-    }
-    const fn includes_unlimited_auto_approval(self) -> bool {
-        self.version() >= 56
-    }
-    const fn includes_execution_stops(self) -> bool {
-        self.version() >= 57
-    }
-    const fn includes_stop_authority(self) -> bool {
-        self.version() >= 58
-    }
-    const fn includes_native_closure(self) -> bool {
-        self.version() >= 59
-    }
-    const fn includes_stop_settlement(self) -> bool {
-        self.version() >= 60
-    }
-    const fn includes_recovery_runs(self) -> bool {
-        self.version() >= 61
-    }
-
-    const fn includes_root_recovery_receipts(self) -> bool {
-        self.version() >= PREVIOUS_DELEGATED_ROOT_RECOVERY_SCHEMA_VERSION
-    }
-
-    const fn includes_delegated_root_recovery_receipts(self) -> bool {
-        self.version() >= PREVIOUS_EXPIRED_ACTIVITY_RECOVERY_SCHEMA_VERSION
-    }
-
-    const fn includes_expired_activity_recovery(self) -> bool {
-        self.version() >= PREVIOUS_BINDING_REJECTION_SCHEMA_VERSION
-    }
-
-    const fn includes_binding_rejections(self) -> bool {
-        self.version() >= PREVIOUS_UNSTARTED_ACTIVITY_CONTINUATION_SCHEMA_VERSION
-    }
-
-    const fn includes_unstarted_activity_continuation(self) -> bool {
-        self.version() >= PREVIOUS_STARTED_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION
-    }
-    const fn includes_started_activity_lease_resume(self) -> bool {
-        self.version() >= PREVIOUS_ADMISSION_IDENTITY_SCHEMA_VERSION
-    }
-    const fn includes_quiescent_activity_lease_resume(self) -> bool {
-        self.version() >= PREVIOUS_EVALUATION_EVIDENCE_SCHEMA_VERSION
-    }
-    const fn includes_evaluation_evidence(self) -> bool {
-        self.version() >= PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION
-    }
-    const fn includes_home_transfer_source(self) -> bool {
-        self.version() > PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION
-    }
-    const fn includes_home_artifacts(self) -> bool {
-        self.version() > PREVIOUS_HOME_ARTIFACT_SCHEMA_VERSION
-    }
-    const fn includes_home_handoffs(self) -> bool {
-        self.version() > PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION
-    }
-    const fn includes_dag_node_completion_receipts(self) -> bool {
-        self.version() > PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION
-    }
-    const fn includes_dag_node_verification(self) -> bool {
-        self.version() > PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION
-    }
-    const fn includes_dag_node_candidates(self) -> bool {
-        self.version() > PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION
-    }
-    const fn includes_home_reservation_retirement(self) -> bool {
-        self.version() > PREVIOUS_HOME_TRANSFER_RESERVATION_RETIREMENT_SCHEMA_VERSION
-    }
-    const fn includes_approval_agent_provenance(self) -> bool {
-        self.version() > PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION
-    }
 }
-/// Map one inspected database to the schema shape its version must exhibit.
+
 fn read_only_schema_shape(
     ownership: DatabaseOwnership,
 ) -> Result<WorkspaceSchemaShape, WorkspaceStoreError> {
     match ownership {
         DatabaseOwnership::Current => Ok(WorkspaceSchemaShape::Current),
         DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_HOME_ARTIFACT_SCHEMA_VERSION =>
+            if (MIN_SUPPORTED_LEGACY_SCHEMA_VERSION..CURRENT_SCHEMA_VERSION).contains(&version) =>
         {
-            Ok(WorkspaceSchemaShape::V72)
+            Ok(WorkspaceSchemaShape::Legacy { version })
         }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_HOME_HANDOFF_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V73)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_DAG_NODE_COMPLETION_RECEIPTS_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V74)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_DAG_NODE_VERIFICATION_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V75)
-        }
-        DatabaseOwnership::Outdated { version }
-            if version == PREVIOUS_DAG_NODE_CANDIDATES_SCHEMA_VERSION =>
-        {
-            Ok(WorkspaceSchemaShape::V76)
-        }
-        DatabaseOwnership::Outdated { version } => match version {
-            PREVIOUS_HOME_TRANSFER_RESERVATION_RETIREMENT_SCHEMA_VERSION => {
-                Ok(WorkspaceSchemaShape::V71)
-            }
-            PREVIOUS_DELEGATED_ROOT_RECOVERY_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V62),
-            PREVIOUS_EXPIRED_ACTIVITY_RECOVERY_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V63),
-            PREVIOUS_BINDING_REJECTION_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V64),
-            PREVIOUS_UNSTARTED_ACTIVITY_CONTINUATION_SCHEMA_VERSION => {
-                Ok(WorkspaceSchemaShape::V65)
-            }
-            PREVIOUS_STARTED_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V66),
-            PREVIOUS_ADMISSION_IDENTITY_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V67),
-            PREVIOUS_QUIESCENT_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION => {
-                Ok(WorkspaceSchemaShape::V68)
-            }
-            PREVIOUS_EVALUATION_EVIDENCE_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V69),
-            PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V70),
-            PREVIOUS_ROOT_RECOVERY_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V61),
-            PREVIOUS_RECOVERY_RUNS_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V60),
-            PREVIOUS_STOP_SETTLEMENT_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V59),
-            PREVIOUS_NATIVE_CLOSURE_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V58),
-            PREVIOUS_STOP_AUTHORITY_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V57),
-            PREVIOUS_EXECUTION_STOPS_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V56),
-            PREVIOUS_AUTO_APPROVAL_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V55),
-            PREVIOUS_WORK_CUT_CONTINUATIONS_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V54),
-            PREVIOUS_WORK_CUTS_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V53),
-            PREVIOUS_ASSIGNMENT_OFFER_SEALS_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V52),
-            PREVIOUS_GOAL_CREATION_WATERMARK_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V51),
-            PREVIOUS_COORDINATOR_RECOVERY_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V50),
-
-            PREVIOUS_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V30),
-            PREVIOUS_MODERN_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V31),
-            PREVIOUS_LATEST_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V32),
-            PREVIOUS_QUEUE_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V33),
-            PREVIOUS_OPERATIONS_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V34),
-            PREVIOUS_BINDING_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V35),
-            PREVIOUS_DELEGATED_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V36),
-            PREVIOUS_RECONCILIATION_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V37),
-            PREVIOUS_DEPARTURE_RECONCILIATION_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V38),
-            PREVIOUS_EFFECT_FACT_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V39),
-            PREVIOUS_CHANGE_SET_FACT_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V40),
-            PREVIOUS_WORK_CREDIT_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V41),
-            PREVIOUS_ASSIGNMENT_OFFERED_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V42),
-            PREVIOUS_ASSIGNMENT_SUBMITTED_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V43),
-            PREVIOUS_SEMANTIC_EVENTS_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V44),
-            PREVIOUS_ADMISSION_ENVELOPE_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V45),
-            PREVIOUS_CHANGE_SET_PRODUCER_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V46),
-            PREVIOUS_SOURCE_REFS_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V47),
-            PREVIOUS_GOAL_MUTATION_RECEIPTS_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V48),
-            PREVIOUS_APPROVAL_AUTHORITY_FENCE_SCHEMA_VERSION => Ok(WorkspaceSchemaShape::V49),
-            actual => Err(WorkspaceStoreError::OutdatedSchema {
-                actual,
-                current: CURRENT_SCHEMA_VERSION,
-            }),
-        },
+        DatabaseOwnership::Outdated { version } => Err(WorkspaceStoreError::OutdatedSchema {
+            actual: version,
+            current: CURRENT_SCHEMA_VERSION,
+        }),
         DatabaseOwnership::Fresh => Err(WorkspaceStoreError::FreshDatabase),
     }
 }
@@ -9810,251 +7015,138 @@ fn validate_schema_shape(connection: &Connection) -> Result<(), WorkspaceStoreEr
 
 #[allow(
     clippy::too_many_lines,
-    reason = "One reviewed arm per supported schema shape keeps validation legible."
+    reason = "Validating every owned v78 table/index/trigger keeps schema integrity explicit."
 )]
 fn validate_schema_shape_for_version(
     connection: &Connection,
     shape: WorkspaceSchemaShape,
 ) -> Result<(), WorkspaceStoreError> {
-    validate_schema_objects(connection, shape)?;
-    if shape.includes_dag_node_completion_receipts() {
-        crate::workspace_dag_node_receipts::validate_schema(connection).map_err(|error| {
-            WorkspaceStoreError::DamagedSchema {
-                detail: error.to_string(),
-            }
-        })?;
-    }
-    if shape.includes_dag_node_verification() {
-        crate::workspace_dags::validate_node_verification_schema(connection)?;
-    }
-    if shape.includes_dag_node_candidates() {
-        crate::workspace_dag_node_candidates::validate_schema(connection).map_err(|error| {
-            WorkspaceStoreError::DamagedSchema {
-                detail: error.to_string(),
-            }
-        })?;
-    }
-    if shape.includes_native_closure() {
-        workspace_executions::native_closure::validate_schema(connection)?;
-    }
-    if shape.includes_recovery_runs() {
-        crate::workspace_recovery_runs::validate_schema(connection)?;
-    }
-    if shape.includes_root_recovery_receipts() {
-        if shape.includes_delegated_root_recovery_receipts() {
-            root_recovery::validate_schema(connection)?;
-        } else {
-            root_recovery::validate_schema_v62(connection)?;
+    match shape {
+        WorkspaceSchemaShape::Legacy { version } => {
+            validate_legacy_schema_shape(connection, version)
         }
-    }
-    if shape.includes_expired_activity_recovery() {
-        crate::workspace_expired_activity_recovery::validate_schema(connection).map_err(
-            |error| WorkspaceStoreError::DamagedSchema {
-                detail: error.to_string(),
-            },
-        )?;
-    }
-    if shape.includes_binding_rejections() {
-        crate::workspace_agent_binding_rejections::validate_schema(connection).map_err(
-            |error| WorkspaceStoreError::DamagedSchema {
-                detail: error.to_string(),
-            },
-        )?;
-    }
-    if shape.includes_unstarted_activity_continuation() {
-        crate::workspace_unstarted_activity_continuation::validate_schema(connection).map_err(
-            |error| WorkspaceStoreError::DamagedSchema {
-                detail: error.to_string(),
-            },
-        )?;
-    }
-    let validate_started_activity_lease_resume = if shape.includes_started_activity_lease_resume() {
-        crate::workspace_started_activity_lease_resumes::validate_schema(connection)
-    } else {
-        crate::workspace_started_activity_lease_resumes::validate_schema_if_present(connection)
-    };
-    validate_started_activity_lease_resume.map_err(|error| WorkspaceStoreError::DamagedSchema {
-        detail: error.to_string(),
-    })?;
-    let validate_quiescent_activity_lease_resume = if shape
-        .includes_quiescent_activity_lease_resume()
-    {
-        crate::workspace_quiescent_activity_lease_resumes::validate_schema(connection)
-    } else {
-        crate::workspace_quiescent_activity_lease_resumes::validate_schema_if_present(connection)
-    };
-    validate_quiescent_activity_lease_resume.map_err(|error| {
-        WorkspaceStoreError::DamagedSchema {
-            detail: error.to_string(),
-        }
-    })?;
-    if shape.includes_evaluation_evidence() {
-        crate::workspace_evaluation_evidence::validate_schema(connection)
-            .map_err(|error| WorkspaceStoreError::EvaluationEvidence(Box::new(error)))?;
-    }
-    if shape.includes_home_transfer_source() {
-        crate::workspace_home_transfers::schema::validate_schema(connection)?;
-    }
-    if shape.includes_home_reservation_retirement() {
-        crate::workspace_home_transfers::retirements::schema::validate_schema(connection)?;
-    }
-    if shape.includes_home_artifacts() {
-        crate::workspace_home_transfers::artifacts::schema::validate_schema(connection)
-            .map_err(|error| WorkspaceStoreError::HomeArtifact(Box::new(error)))?;
-    }
-    if shape.includes_home_handoffs() {
-        crate::workspace_home_transfers::handoffs::validate_schema(connection)
-            .map_err(|error| WorkspaceStoreError::HomeHandoffProposal(Box::new(error)))?;
-        crate::workspace_home_transfers::validate_home_handoff_application_schema(connection)
-            .map_err(|error| WorkspaceStoreError::HomeHandoffApplication(Box::new(error)))?;
-    }
-    if shape.includes_approval_agent_provenance() {
-        workspace_approvals::agent_provenance::schema::validate_schema(connection)?;
-    }
-    if shape.includes_stop_authority() {
-        workspace_approvals::cleanup::stop_receipts::validate_schema(connection)?;
-    }
-    if shape.includes_execution_stops() {
-        if shape.includes_stop_settlement() {
-            workspace_execution_stops::validate_schema(connection)?;
-            workspace_execution_stops::settlement::validate_schema(connection)?;
-        } else {
-            workspace_execution_stops::validate_schema_v59(connection)?;
-        }
-    }
-    if shape.includes_work_cuts() {
-        workspace_work_cuts::validate_schema(connection)?;
-    }
-    if shape.includes_work_cut_continuations() {
-        workspace_work_cuts::validate_continuation_schema(connection)?;
-    }
-    validate_agent_authority_schema(connection, shape)?;
-    if shape.includes_effect_fact_outbox() {
-        if shape.includes_assignment_submitted_source_refs() {
-            workspace_effect_fact_outbox::validate_schema(connection)?;
-        } else if shape.includes_change_set_producer() {
-            workspace_effect_fact_outbox::validate_schema_pre_source_refs(connection)?;
-        } else if shape.includes_assignment_submitted() {
-            workspace_effect_fact_outbox::validate_schema_pre_producer(connection)?;
-        } else if shape.includes_assignment_offered() {
-            workspace_effect_fact_outbox::validate_assignment_offered_schema(connection)?;
-        } else if shape.includes_work_credit() {
-            workspace_effect_fact_outbox::validate_work_credit_schema(connection)?;
-        } else if shape.includes_change_set_fact() {
-            workspace_effect_fact_outbox::validate_change_set_schema(connection)?;
-        } else {
-            workspace_effect_fact_outbox::validate_base_schema(connection)?;
-        }
-    }
-    if shape.includes_semantic_events() {
-        workspace_semantic_events::validate_schema(connection)?;
-    }
-    if shape.includes_admission_envelopes() {
-        if shape.version() >= PREVIOUS_QUIESCENT_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION {
-            workspace_admission_envelopes::validate_schema(connection)?;
-        } else {
-            workspace_admission_envelopes::validate_legacy_schema(connection)?;
-        }
-    }
-    if shape.includes_goal_mutation_receipts() {
-        workspace_goal_mutations::validate_schema(connection)?;
-    }
-    if shape.includes_goal_creation_watermarks() {
-        workspace_goal_creation_watermarks::validate_schema(connection)?;
-    }
-    if shape.includes_agent_operations_migration() {
-        workspace_agent_migration::validate_schema(connection)?;
-    }
-    if shape.includes_assignments_and_deletion() {
-        if shape.includes_work_credit() {
-            if shape.includes_offer_seals() {
-                if shape.includes_home_handoffs() {
-                    workspace_agent_assignments::validate_schema(connection)?;
-                } else {
-                    workspace_agent_assignments::validate_schema_pre_home_handoff(connection)?;
+        WorkspaceSchemaShape::Current => {
+            validate_schema_objects(connection)?;
+            validate_workspace_table_shape(connection)?;
+            validate_activity_table_shape(connection)?;
+            validate_activity_index_shape(connection)?;
+            validate_activity_lease_index_shape(connection)?;
+            validate_activity_foreign_key_shape(connection)?;
+            workspace_diffs::validate_schema(connection)?;
+            workspace_executions::validate_schema(connection)?;
+            workspace_executions::native_closure::validate_schema(connection)?;
+            workspace_verification::validate_schema(connection)?;
+            workspace_approvals::validate_schema(connection)?;
+            workspace_approvals::agent_provenance::schema::validate_schema(connection)?;
+            workspace_goals::validate_schema(connection)?;
+            workspace_dags::validate_schema(connection)?;
+            workspace_dags::validate_node_verification_schema(connection)?;
+            crate::workspace_dag_node_receipts::validate_schema(connection).map_err(|error| {
+                WorkspaceStoreError::DamagedSchema {
+                    detail: error.to_string(),
                 }
-            } else {
-                workspace_agent_assignments::validate_schema_pre_offer_seals(connection)?;
-            }
-        } else {
-            workspace_agent_assignments::validate_schema_pre_work_credit(connection)?;
+            })?;
+            crate::workspace_dag_node_candidates::validate_schema(connection).map_err(|error| {
+                WorkspaceStoreError::DamagedSchema {
+                    detail: error.to_string(),
+                }
+            })?;
+            workspace_recovery::validate_schema(connection)?;
+            crate::workspace_recovery_runs::validate_schema(connection)?;
+            workspace_agents::validate_schema(connection)?;
+            workspace_agent_events::validate_schema(connection)?;
+            workspace_writer_leases::validate_schema(connection)?;
+            workspace_coordinators::validate_schema(connection)?;
+            workspace_agent_dag::validate_schema(connection)?;
+            workspace_activity_successors::validate_schema(connection)?;
+            workspace_queue_settings::validate_schema(connection)?;
+            workspace_agent_assignments::validate_schema(connection)?;
+            workspace_goal_deletion::validate_schema(connection)?;
+            workspace_agent_migration::validate_schema(connection)?;
+            workspace_agent_binding_reservations::validate_schema(connection)?;
+            workspace_agent_delegation::validate_schema(connection)?;
+            workspace_agent_binding_activation::validate_schema(connection)?;
+            crate::workspace_agent_binding_rejections::validate_schema(connection).map_err(
+                |error| WorkspaceStoreError::DamagedSchema {
+                    detail: error.to_string(),
+                },
+            )?;
+            workspace_agent_departure_reconciliation::validate_schema(connection)?;
+            workspace_effect_fact_outbox::validate_schema(connection)?;
+            workspace_semantic_events::validate_schema(connection)?;
+            workspace_admission_envelopes::validate_schema(connection)?;
+            workspace_goal_mutations::validate_schema(connection)?;
+            workspace_goal_creation_watermarks::validate_schema(connection)?;
+            crate::workspace_evaluation_evidence::validate_schema(connection)
+                .map_err(|error| WorkspaceStoreError::EvaluationEvidence(Box::new(error)))?;
+            crate::workspace_home_transfers::schema::validate_schema(connection)?;
+            Ok(())
         }
-        workspace_goal_deletion::validate_schema(connection)?;
     }
-    if shape.includes_activity_successor() {
-        workspace_activity_successors::validate_schema(connection)?;
-    }
-    if shape.includes_queue_settings() {
-        workspace_queue_settings::validate_schema(connection)?;
-    }
+}
+
+fn validate_legacy_schema_shape(
+    connection: &Connection,
+    version: i64,
+) -> Result<(), WorkspaceStoreError> {
+    const FORWARD_VERSION_GATES: &[(i64, &str)] = &[
+        (33, "workspace_queue_settings"),
+        (34, "agent_assignments"),
+        (59, "execution_native_closures"),
+        (61, "recovery_runs"),
+        (65, "agent_binding_rejections"),
+        (70, "workspace_evaluation_source_state"),
+        (71, "home_transfer_source_operations"),
+        (75, "dag_node_completion_receipts"),
+        (76, "goal_dag_node_verification_declarations"),
+        (77, "dag_node_candidates"),
+    ];
+    validate_schema_metadata_bounds(connection)?;
     validate_workspace_table_shape(connection)?;
     validate_activity_table_shape(connection)?;
     validate_activity_index_shape(connection)?;
     validate_activity_lease_index_shape(connection)?;
     validate_activity_foreign_key_shape(connection)?;
-    workspace_changesets::validate_schema(connection)?;
-    workspace_changesets::validate_source_tree_request_schema(connection)?;
-    workspace_diffs::validate_schema(connection)?;
-    if shape.includes_verification() {
-        workspace_executions::validate_schema(connection)?;
-    } else if shape.includes_agent_session() {
-        workspace_executions::validate_schema_v30(connection)?;
-    } else {
-        workspace_executions::validate_schema_v29(connection)?;
-    }
-    if shape.includes_verification() {
-        workspace_verification::validate_schema(connection)?;
-    }
-    if shape.includes_agent_session() {
-        if shape.includes_unlimited_auto_approval() {
-            workspace_approvals::validate_schema(connection)?;
-        } else {
-            workspace_approvals::validate_schema_v55(connection)?;
-        }
-    } else {
-        workspace_approvals::validate_schema_v29(connection)?;
-    }
-    workspace_checkpoints::validate_schema(connection)?;
-    workspace_goals::validate_schema(connection)?;
-    workspace_dags::validate_schema(connection)?;
     workspace_recovery::validate_schema(connection)?;
-    if shape.includes_agent_session() {
-        workspace_agents::validate_schema(connection)?;
-    } else {
-        workspace_agents::validate_schema_v29(connection)?;
+    if version >= 33 {
+        workspace_queue_settings::validate_schema(connection)?;
     }
-    workspace_writer_leases::validate_schema(connection)?;
-    workspace_coordinators::validate_schema(connection)?;
-    if shape.includes_agent_session() {
-        workspace_agent_events::validate_schema(connection)?;
-        workspace_agent_dag::validate_schema(connection)?;
-    } else {
-        workspace_agent_dag::validate_schema_v29(connection)?;
+    if version >= 34 {
+        workspace_goal_deletion::validate_schema(connection)?;
+    }
+    for &(introduced_version, table) in FORWARD_VERSION_GATES {
+        if version < introduced_version && table_exists(connection, table)? {
+            return Err(WorkspaceStoreError::DamagedSchema {
+                detail: format!(
+                    "legacy schema v{version} unexpectedly contains v{introduced_version} table {table}"
+                ),
+            });
+        }
     }
     Ok(())
 }
 
-/// Validate versioned Agent attachment, delegation and recovery authority.
-fn validate_agent_authority_schema(
-    connection: &Connection,
-    shape: WorkspaceSchemaShape,
-) -> Result<(), WorkspaceStoreError> {
-    if shape.includes_coordinator_recovery() {
-        workspace_coordinator_recovery::validate_schema(connection)?;
-    }
-    if shape.includes_binding_reservations() {
-        workspace_agent_binding_reservations::validate_schema(connection)?;
-    }
-    if shape.includes_delegated_effects() {
-        workspace_agent_delegation::validate_schema(connection)?;
-        workspace_agent_binding_activation::validate_schema(connection)?;
-        workspace_agent_effect_outbox::validate_schema(connection)?;
-    }
-    if shape.includes_session_reconciliation() {
-        workspace_agent_session_reconciliation::validate_schema(connection)?;
-    }
-    if shape.includes_departure_reconciliation() {
-        workspace_agent_departure_reconciliation::validate_schema(connection)?;
+fn validate_schema_metadata_bounds(connection: &Connection) -> Result<(), WorkspaceStoreError> {
+    let mut statement = connection.prepare(
+        "SELECT length(CAST(name AS BLOB)), length(CAST(sql AS BLOB))
+         FROM sqlite_schema
+         WHERE name NOT LIKE 'sqlite_%'",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut count = 0usize;
+    while let Some(row) = rows.next()? {
+        if count >= MAX_SCHEMA_METADATA_ROWS {
+            return Err(WorkspaceStoreError::SchemaMetadataTooLarge {
+                object: "schema objects",
+                actual: count + 1,
+                maximum: MAX_SCHEMA_METADATA_ROWS,
+            });
+        }
+        validate_schema_name_length(row.get::<_, i64>(0)?)?;
+        if let Some(sql_length) = row.get::<_, Option<i64>>(1)? {
+            validate_schema_sql_length("Workspace schema object", sql_length)?;
+        }
+        count += 1;
     }
     Ok(())
 }
@@ -10244,217 +7336,57 @@ fn validate_activity_foreign_key_shape(connection: &Connection) -> Result<(), Wo
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)]
-fn validate_schema_objects(
-    connection: &Connection,
-    shape: WorkspaceSchemaShape,
-) -> Result<(), WorkspaceStoreError> {
+fn validate_schema_objects(connection: &Connection) -> Result<(), WorkspaceStoreError> {
+    let migration_objects = workspace_agent_migration::schema_objects();
     let mut expected = Vec::from([
         ("table", "workspace"),
         ("table", "activities"),
         ("index", "activities_workspace_updated_idx"),
         ("index", "activities_workspace_lease_idx"),
     ]);
-    if shape.includes_assignments_and_deletion() {
-        if shape.includes_offer_seals() {
-            if shape.includes_home_handoffs() {
-                expected.extend(workspace_agent_assignments::schema_objects());
-            } else {
-                expected.extend(workspace_agent_assignments::schema_objects_v73());
-            }
-        } else {
-            expected.extend(workspace_agent_assignments::schema_objects_pre_offer_seals());
-        }
-        expected.extend(workspace_goal_deletion::schema_objects());
-    }
-    expected.extend(workspace_changesets::schema_objects());
-    expected.extend(workspace_changesets::source_tree_request_schema_objects());
+    expected.extend(workspace_agent_assignments::schema_objects());
+    expected.extend(workspace_goal_deletion::schema_objects());
     expected.extend(workspace_diffs::schema_objects());
-    if shape.includes_agent_session() {
-        expected.extend(workspace_executions::schema_objects());
-    } else {
-        expected.extend(workspace_executions::schema_objects_v29());
-    }
-    if shape.includes_verification() {
-        expected.extend(workspace_verification::schema_objects());
-    }
-    if shape.includes_activity_successor() {
-        expected.extend(workspace_activity_successors::schema_objects());
-    }
-    if shape.includes_queue_settings() {
-        expected.extend(workspace_queue_settings::schema_objects());
-    }
+    expected.extend(workspace_executions::schema_objects());
+    expected.extend(workspace_executions::native_closure::schema_objects());
+    expected.extend(workspace_verification::schema_objects());
+    expected.extend(workspace_activity_successors::schema_objects());
+    expected.extend(workspace_queue_settings::schema_objects());
     expected.extend(workspace_approvals::schema_objects());
-    expected.extend(workspace_checkpoints::schema_objects());
+    expected.extend(
+        workspace_approvals::agent_provenance::schema::schema_objects()
+            .into_iter()
+            .map(|(kind, name, _)| (kind, name)),
+    );
     expected.extend(workspace_goals::schema_objects());
     expected.extend(workspace_dags::schema_objects());
+    expected.extend(workspace_dags::node_verification_schema_objects());
+    expected.extend(crate::workspace_dag_node_receipts::schema_objects());
+    expected.extend(crate::workspace_dag_node_candidates::schema_objects());
     expected.extend(workspace_recovery::schema_objects());
-    if shape.includes_agent_session() {
-        expected.extend(workspace_agents::schema_objects());
-    } else {
-        expected.extend(workspace_agents::schema_objects_v29());
-    }
-    if shape.includes_agent_session() {
-        expected.extend(workspace_agent_events::schema_objects());
-    }
+    expected.extend(crate::workspace_recovery_runs::schema_objects());
+    expected.extend(workspace_agents::schema_objects());
+    expected.extend(workspace_agent_events::schema_objects());
     expected.extend(workspace_writer_leases::schema_objects());
     expected.extend(workspace_coordinators::schema_objects());
-    if shape.includes_coordinator_recovery() {
-        expected.extend(workspace_coordinator_recovery::schema_objects());
-    }
-    if shape.includes_goal_creation_watermarks() {
-        expected.extend(workspace_goal_creation_watermarks::schema_objects());
-    }
-    let dag_objects = workspace_agent_dag::schema_objects();
-    expected.extend(
-        dag_objects
-            .iter()
-            .take(if shape.includes_agent_session() {
-                dag_objects.len()
-            } else {
-                2
-            })
-            .map(|(kind, name)| (*kind, *name)),
-    );
-    let migration_objects = if shape.includes_approval_authority_fences() {
-        workspace_agent_migration::schema_objects()
-    } else if shape.includes_agent_operations_migration() {
-        workspace_agent_migration::schema_objects_pre_approval_fences()
-    } else {
-        Vec::new()
-    };
+    expected.extend(workspace_goal_creation_watermarks::schema_objects());
+    expected.extend(workspace_agent_dag::schema_objects());
     expected.extend(
         migration_objects
             .iter()
             .map(|(kind, name)| (*kind, name.as_str())),
     );
-    let binding_objects = if shape.includes_binding_reservations() {
-        workspace_agent_binding_reservations::schema_objects()
-    } else {
-        Vec::new()
-    };
-    expected.extend(binding_objects);
-    if shape.includes_delegated_effects() {
-        expected.extend(workspace_agent_delegation::schema_objects());
-        expected.extend(workspace_agent_binding_activation::schema_objects());
-        expected.extend(workspace_agent_effect_outbox::schema_objects());
-    }
-    if shape.includes_session_reconciliation() {
-        expected.extend(workspace_agent_session_reconciliation::schema_objects());
-    }
-    if shape.includes_departure_reconciliation() {
-        expected.extend(workspace_agent_departure_reconciliation::schema_objects());
-    }
-    if shape.includes_effect_fact_outbox() {
-        expected.extend(workspace_effect_fact_outbox::base_schema_objects());
-    }
-    if shape.includes_change_set_fact() {
-        expected.extend(workspace_effect_fact_outbox::change_set_schema_objects());
-    }
-    if shape.includes_work_credit() {
-        expected.extend(workspace_effect_fact_outbox::work_credit_schema_objects());
-    }
-    if shape.includes_assignment_offered() {
-        expected.extend(workspace_effect_fact_outbox::assignment_offered_schema_objects());
-    }
-    if shape.includes_assignment_submitted() {
-        if shape.includes_assignment_submitted_source_refs() {
-            expected.extend(workspace_effect_fact_outbox::assignment_submitted_schema_objects());
-        } else {
-            expected.extend(
-                workspace_effect_fact_outbox::assignment_submitted_schema_objects_pre_source_refs(),
-            );
-        }
-    }
-    if shape.includes_semantic_events() {
-        expected.extend(workspace_semantic_events::schema_objects());
-    }
-    if shape.includes_admission_envelopes() {
-        expected.extend(
-            if shape.version() >= PREVIOUS_QUIESCENT_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION {
-                workspace_admission_envelopes::schema_objects()
-            } else {
-                workspace_admission_envelopes::legacy_schema_objects()
-            },
-        );
-    }
-    if shape.includes_goal_mutation_receipts() {
-        expected.extend(workspace_goal_mutations::schema_objects());
-    }
-    if shape.includes_work_cuts() {
-        expected.extend(workspace_work_cuts::schema_objects());
-    }
-    if shape.includes_work_cut_continuations() {
-        expected.extend(workspace_work_cuts::continuation_schema_objects());
-    }
-    if shape.includes_execution_stops() {
-        expected.extend(workspace_execution_stops::schema_objects());
-    }
-    if shape.includes_stop_settlement() {
-        expected.extend(workspace_execution_stops::settlement::schema_objects());
-    }
-    if shape.includes_stop_authority() {
-        expected.extend(workspace_approvals::cleanup::stop_receipts::schema_objects());
-    }
-    if shape.includes_native_closure() {
-        expected.extend(workspace_executions::native_closure::schema_objects());
-    }
-    if shape.includes_recovery_runs() {
-        expected.extend(crate::workspace_recovery_runs::schema_objects());
-    }
-    if shape.includes_root_recovery_receipts() {
-        expected.extend(root_recovery::schema_objects_v62());
-    }
-    if shape.includes_delegated_root_recovery_receipts() {
-        expected.extend(root_recovery::delegation_schema_objects());
-    }
-    if shape.includes_expired_activity_recovery() {
-        expected.extend(crate::workspace_expired_activity_recovery::schema_objects());
-    }
-    if shape.includes_binding_rejections() {
-        expected.extend(crate::workspace_agent_binding_rejections::schema_objects());
-    }
-    if shape.includes_unstarted_activity_continuation() {
-        expected.extend(crate::workspace_unstarted_activity_continuation::schema_objects());
-    }
-    if shape.includes_started_activity_lease_resume() {
-        expected.extend(crate::workspace_started_activity_lease_resumes::schema_objects());
-    }
-    if shape.includes_quiescent_activity_lease_resume() {
-        expected.extend(crate::workspace_quiescent_activity_lease_resumes::schema_objects());
-    }
-    if shape.includes_evaluation_evidence() {
-        expected.extend(crate::workspace_evaluation_evidence::schema_objects());
-    }
-    if shape.includes_home_transfer_source() {
-        expected.extend(crate::workspace_home_transfers::schema::schema_objects());
-    }
-    if shape.includes_home_reservation_retirement() {
-        expected.extend(crate::workspace_home_transfers::retirements::schema::schema_objects());
-    }
-    if shape.includes_home_artifacts() {
-        expected.extend(crate::workspace_home_transfers::artifacts::schema::schema_objects());
-    }
-    if shape.includes_home_handoffs() {
-        expected.extend(crate::workspace_home_transfers::handoffs::schema_objects());
-        expected.extend(crate::workspace_home_transfers::home_handoff_application_schema_objects());
-    }
-    if shape.includes_dag_node_completion_receipts() {
-        expected.extend(crate::workspace_dag_node_receipts::schema_objects());
-    }
-    if shape.includes_dag_node_verification() {
-        expected.extend(crate::workspace_dags::node_verification_schema_objects());
-    }
-    if shape.includes_dag_node_candidates() {
-        expected.extend(crate::workspace_dag_node_candidates::schema_objects());
-    }
-    if shape.includes_approval_agent_provenance() {
-        expected.extend(
-            workspace_approvals::agent_provenance::schema::schema_objects()
-                .into_iter()
-                .map(|(kind, name, _)| (kind, name)),
-        );
-    }
+    expected.extend(workspace_agent_binding_reservations::schema_objects());
+    expected.extend(workspace_agent_delegation::schema_objects());
+    expected.extend(workspace_agent_binding_activation::schema_objects());
+    expected.extend(crate::workspace_agent_binding_rejections::schema_objects());
+    expected.extend(workspace_agent_departure_reconciliation::schema_objects());
+    expected.extend(workspace_effect_fact_outbox::schema_objects());
+    expected.extend(workspace_semantic_events::schema_objects());
+    expected.extend(workspace_admission_envelopes::schema_objects());
+    expected.extend(workspace_goal_mutations::schema_objects());
+    expected.extend(crate::workspace_evaluation_evidence::schema_objects());
+    expected.extend(crate::workspace_home_transfers::schema::schema_objects());
     validate_schema_objects_for(connection, &expected)
 }
 
@@ -10493,18 +7425,6 @@ fn validate_schema_objects_for(
             sql_length,
         ));
     }
-    // Rewind-only historical fixtures may retain a complete newer additive
-    // set; a partial optional set remains a damaged shape.
-    let optional_v64 = [
-        ("table", "expired_activity_recovery_receipts"),
-        ("table", "expired_activity_recovery_agents"),
-        ("index", "expired_activity_recovery_receipts_successor_uidx"),
-    ];
-    tolerate_complete_optional_schema_objects(&mut objects, expected, &optional_v64);
-    let optional_v67 = crate::workspace_started_activity_lease_resumes::schema_objects();
-    tolerate_complete_optional_schema_objects(&mut objects, expected, &optional_v67);
-    let optional_v69 = crate::workspace_quiescent_activity_lease_resumes::schema_objects();
-    tolerate_complete_optional_schema_objects(&mut objects, expected, &optional_v69);
     if objects.len() != expected.len() {
         let unexpected = objects
             .iter()
@@ -10515,12 +7435,22 @@ fn validate_schema_objects_for(
             })
             .map(|(kind, name, _, _)| format!("; first unexpected {kind} {name}"))
             .unwrap_or_default();
+        let missing = expected
+            .iter()
+            .find(|(expected_type, expected_name)| {
+                !objects.iter().any(|(object_type, name, _, _)| {
+                    expected_type == object_type && expected_name == name
+                })
+            })
+            .map(|(kind, name)| format!("; first missing {kind} {name}"))
+            .unwrap_or_default();
         return Err(WorkspaceStoreError::DamagedSchema {
             detail: format!(
-                "Workspace schema contains unexpected objects (actual {}, expected {}){}",
+                "Workspace schema object mismatch (actual {}, expected {}){}{}",
                 objects.len(),
                 expected.len(),
                 unexpected,
+                missing,
             ),
         });
     }
@@ -10535,35 +7465,6 @@ fn validate_schema_objects_for(
         }
     }
     Ok(())
-}
-
-fn tolerate_complete_optional_schema_objects(
-    objects: &mut Vec<(String, String, i64, Option<i64>)>,
-    expected: &[(&str, &str)],
-    optional: &[(&str, &str)],
-) {
-    let expected_present = optional.iter().all(|entry| {
-        expected
-            .iter()
-            .any(|candidate| candidate.0 == entry.0 && candidate.1 == entry.1)
-    });
-    let any_present = optional.iter().any(|entry| {
-        objects
-            .iter()
-            .any(|candidate| candidate.0 == entry.0 && candidate.1 == entry.1)
-    });
-    let complete_present = optional.iter().all(|entry| {
-        objects
-            .iter()
-            .any(|candidate| candidate.0 == entry.0 && candidate.1 == entry.1)
-    });
-    if !expected_present && any_present && complete_present {
-        objects.retain(|candidate| {
-            !optional
-                .iter()
-                .any(|entry| candidate.0 == entry.0 && candidate.1 == entry.1)
-        });
-    }
 }
 
 fn table_columns(
@@ -10764,18 +7665,13 @@ fn initialize_fresh_schema(connection: &mut Connection) -> Result<(), WorkspaceS
          CREATE INDEX activities_workspace_lease_idx
              ON activities(workspace_id, state, lease_until_ms, activity_id);",
     )?;
-    workspace_changesets::create_schema(&transaction)?;
-    workspace_changesets::create_source_tree_request_schema(&transaction)?;
     workspace_diffs::create_schema(&transaction)?;
     workspace_executions::create_schema(&transaction)?;
+    workspace_executions::native_closure::create_schema(&transaction)?;
     workspace_verification::create_schema(&transaction)?;
     workspace_approvals::create_schema(&transaction)?;
-    workspace_checkpoints::create_schema(&transaction)?;
     workspace_goals::create_schema(&transaction)?;
     workspace_dags::create_schema(&transaction)?;
-    workspace_dags::create_node_verification_schema(&transaction)?;
-    crate::workspace_dag_node_receipts::create_schema(&transaction)?;
-    crate::workspace_dag_node_candidates::create_schema(&transaction)?;
     workspace_recovery::create_schema(&transaction)?;
     workspace_agents::create_schema(&transaction)?;
     workspace_agent_events::create_schema(&transaction)?;
@@ -10784,14 +7680,45 @@ fn initialize_fresh_schema(connection: &mut Connection) -> Result<(), WorkspaceS
     workspace_agent_dag::create_schema(&transaction)?;
     workspace_activity_successors::create_schema(&transaction)?;
     workspace_queue_settings::create_schema(&transaction)?;
-    create_assignment_deletion_schema(&transaction)?;
+    workspace_agent_assignments::create_schema(&transaction)?;
+    workspace_goal_deletion::create_schema(&transaction)?;
     workspace_agent_migration::create_schema(&transaction)?;
     workspace_agent_binding_reservations::create_schema(&transaction)?;
-    create_delegated_effect_schema(&transaction)?;
+    workspace_agent_delegation::create_schema(&transaction)?;
+    workspace_agent_binding_activation::create_schema(&transaction)?;
+    crate::workspace_agent_binding_rejections::create_schema(&transaction).map_err(|error| {
+        WorkspaceStoreError::DamagedSchema {
+            detail: error.to_string(),
+        }
+    })?;
+    workspace_agent_departure_reconciliation::create_schema(&transaction)?;
+    workspace_effect_fact_outbox::create_schema(&transaction)?;
+    workspace_semantic_events::create_schema(&transaction)?;
+    workspace_admission_envelopes::create_schema(&transaction)?;
+    workspace_agent_migration::install_delegated_fences(&transaction)?;
     workspace_goal_mutations::create_schema(&transaction)?;
-    workspace_agent_migration::install_approval_authority_fences(&transaction)?;
-    workspace_coordinator_recovery::create_schema(&transaction)?;
-    commit_fresh_current_schema_migration(transaction)
+    workspace_goal_creation_watermarks::create_schema(&transaction)?;
+    workspace_goal_creation_watermarks::backfill(&transaction)?;
+    crate::workspace_recovery_runs::create_schema(&transaction)?;
+    crate::workspace_evaluation_evidence::create_schema(&transaction)
+        .map_err(|error| WorkspaceStoreError::EvaluationEvidence(Box::new(error)))?;
+    crate::workspace_home_transfers::schema::create_schema(&transaction)?;
+    workspace_approvals::agent_provenance::schema::create_schema(&transaction)?;
+    crate::workspace_dag_node_receipts::create_schema(&transaction).map_err(|error| {
+        WorkspaceStoreError::DamagedSchema {
+            detail: error.to_string(),
+        }
+    })?;
+    workspace_dags::create_node_verification_schema(&transaction)?;
+    crate::workspace_dag_node_candidates::create_schema(&transaction).map_err(|error| {
+        WorkspaceStoreError::DamagedSchema {
+            detail: error.to_string(),
+        }
+    })?;
+    transaction.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+    validate_schema_shape(&transaction)?;
+    transaction.commit()?;
+    Ok(())
 }
 
 fn inspect_read_only_workspace_identity(
@@ -10815,7 +7742,7 @@ fn inspect_read_only_workspace_identity(
     if ownership == DatabaseOwnership::Fresh {
         return Err(WorkspaceStoreError::FreshDatabase);
     }
-    let read_shape = compatible_read_only_shape(ownership)?;
+    let read_shape = read_only_schema_shape(ownership)?;
     let schema_version = schema_version(&database.connection)?;
     let application_id = application_id(&database.connection)?;
     validate_schema_shape_for_version(&database.connection, read_shape)?;
@@ -11240,53 +8167,8 @@ fn validate_goal_actor(
 pub enum WorkspaceStoreError {
     #[error("Workspace relocation blocked: {0}")]
     RelocationBlocked(&'static str),
-    #[error("started Activity lease resume {request_id} committed; exact GET readback is required")]
-    StartedActivityLeaseResumeCommittedUnconfirmed {
-        request_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error(transparent)]
-    StartedActivityLeaseResume(
-        #[from]
-        crate::workspace_store::started_activity_lease_resume::StartedActivityLeaseResumeStoreError,
-    ),
-    #[error("quiescent Activity lease resume {request_id} committed; exact GET readback is required")]
-    QuiescentActivityLeaseResumeCommittedUnconfirmed {
-        request_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error(transparent)]
-    QuiescentActivityLeaseResume(
-        #[from]
-        crate::workspace_store::quiescent_activity_lease_resume::QuiescentActivityLeaseResumeStoreError,
-    ),
-    #[error("unstarted Activity continuation {request_id:?} committed; exact GET readback is required")]
-    UnstartedActivityContinuationCommittedUnconfirmed {
-        request_id: forge_domain::UnstartedActivityContinuationRequestId,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error(transparent)]
-    UnstartedActivityContinuation(
-        #[from] crate::workspace_store::unstarted_activity_continuation::UnstartedActivityContinuationStoreError,
-    ),
-    #[error(transparent)]
-    ExpiredActivityRecovery(
-        #[from]
-        crate::workspace_store::expired_activity_recovery::ExpiredActivityRecoveryStoreError,
-    ),
     #[error(transparent)]
     RecoveryRun(#[from] crate::workspace_recovery_runs::RecoveryRunStoreError),
-    #[error(transparent)]
-    CoordinatorRecovery(#[from] crate::CoordinatorRecoveryStoreError),
-    #[error("Coordinator recovery {recovery_id} requires durable readback")]
-    CoordinatorRecoveryReadbackRequired {
-        recovery_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
 
     #[error(transparent)]
     AgentBindingReservation(#[from] crate::AgentBindingReservationError),
@@ -11315,14 +8197,6 @@ pub enum WorkspaceStoreError {
         source: Box<WorkspaceStoreError>,
     },
     #[error(transparent)]
-    AgentSessionReconciliation(#[from] crate::AgentSessionReconciliationError),
-    #[error("Agent session reconciliation {request_id} commit requires durable readback")]
-    AgentSessionReconciliationReadbackRequired {
-        request_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error(transparent)]
     AgentDepartureReconciliation(#[from] crate::AgentDepartureReconciliationError),
     #[error("Agent departure reconciliation {request_id} commit requires durable readback")]
     AgentDepartureReconciliationReadbackRequired {
@@ -11336,8 +8210,6 @@ pub enum WorkspaceStoreError {
         #[source]
         source: Box<WorkspaceStoreError>,
     },
-    #[error(transparent)]
-    AgentEffectOutbox(#[from] crate::AgentEffectOutboxError),
     #[error(transparent)]
     EffectFactOutbox(#[from] crate::EffectFactOutboxError),
     #[error(transparent)]
@@ -11380,7 +8252,9 @@ pub enum WorkspaceStoreError {
         #[source]
         source: Box<WorkspaceStoreError>,
     },
-    #[error("evaluation source mutation {identity:?} may have committed; exact readback is required")]
+    #[error(
+        "evaluation source mutation {identity:?} may have committed; exact readback is required"
+    )]
     EvaluationEvidenceCommittedUnconfirmed {
         identity: EvaluationEvidenceMutationIdentity,
         #[source]
@@ -11390,63 +8264,14 @@ pub enum WorkspaceStoreError {
     EvaluationEvidence(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
     #[error(transparent)]
     HomeTransfer(#[from] crate::HomeTransferStoreError),
-    #[error(transparent)]
-    HomeHandoffProposal(#[from] Box<crate::HomeHandoffProposalStoreError>),
-    #[error(transparent)]
-    HomeHandoffApplication(#[from] Box<crate::HomeHandoffApplicationStoreError>),
-    #[error(
-        "Home handoff proposal {proposal_id} for handoff {handoff_id} committed, but its live binding could not be confirmed; exact readback is required"
-    )]
-    HomeHandoffProposalReadbackRequired {
-        handoff_id: Uuid,
-        proposal_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error("Home handoff acceptance {acceptance_id} requires exact durable readback")]
-    HomeHandoffAcceptanceReadbackRequired {
-        acceptance_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error(transparent)]
-    HomeArtifact(#[from] Box<crate::workspace_home_transfers::artifacts::HomeArtifactJournalError>),
-    #[error(transparent)]
-    HomeArtifactObjectStore(#[from] Box<forge_workspace::HomeArtifactStoreError>),
     #[error("Home-transfer source preparation {preparation_id} requires durable readback")]
     HomeTransferReadbackRequired {
         preparation_id: Uuid,
         #[source]
         source: Box<WorkspaceStoreError>,
     },
-    #[error("Home reservation {reservation_request_id} retirement under preparation {preparation_id} requires durable readback")]
-    HomeReservationRetirementReadbackRequired {
-        preparation_id: Uuid,
-        reservation_request_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
     #[error(transparent)]
     AgentAssignment(#[from] crate::AgentAssignmentStoreError),
-    #[error(transparent)]
-    WorkInventory(#[from] crate::WorkInventoryError),
-    #[error(transparent)]
-    WorkCut(#[from] crate::WorkCutError),
-    #[error("work cut {cut_id} preparation outcome requires durable readback")]
-    WorkCutReadbackRequired {
-        cut_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error(
-        "assignment continuation for successor {successor_id:?} committed, but its live binding could not be confirmed; durable readback required"
-    )]
-    AssignmentContinuationReadbackRequired {
-        successor_id: forge_domain::AgentAssignmentId,
-        request_id: Option<Uuid>,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
     #[error(transparent)]
     GoalDeletion(#[from] workspace_goal_deletion::GoalDeletionStoreError),
     #[error("Workspace queue preference committed, but its live binding could not be confirmed")]
@@ -11487,19 +8312,6 @@ pub enum WorkspaceStoreError {
         #[source]
         source: Box<WorkspaceStoreError>,
     },
-    #[error("execution-stop capture requires exact durable readback")]
-    ExecutionStopCommittedUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error("execution-stop rollback could not be confirmed; durable readback required")]
-    ExecutionStopRollbackUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-        rollback: rusqlite::Error,
-    },
-    #[error(transparent)]
-    ExecutionStop(#[from] crate::workspace_execution_stops::ExecutionStopStoreError),
     #[error(transparent)]
     StateGate(#[from] WorkspaceStateGateError),
     #[error("Workspace state belongs to Location {actual}, not requested Location {expected}")]
@@ -11532,8 +8344,6 @@ pub enum WorkspaceStoreError {
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
-    ChangeSet(#[from] ChangeSetStoreError),
-    #[error(transparent)]
     Diff(#[from] DiffStoreError),
     #[error(transparent)]
     Execution(#[from] ExecutionStoreError),
@@ -11541,8 +8351,6 @@ pub enum WorkspaceStoreError {
     Verification(#[from] VerificationStoreError),
     #[error(transparent)]
     Approval(#[from] ApprovalStoreError),
-    #[error(transparent)]
-    Checkpoint(#[from] CheckpointStoreError),
     #[error(transparent)]
     Goal(#[from] GoalStoreError),
     #[error(transparent)]
@@ -11853,32 +8661,14 @@ pub enum WorkspaceStoreError {
 #[cfg(test)]
 mod tests {
     mod admission_identity;
-    mod assignment_continuation;
     mod binding_rejection;
     mod evaluation_evidence_migration;
-    mod execution_stop;
-    mod expired_successor_recovery;
-    mod home_artifact;
-    mod home_artifact_retention;
-    mod home_handoff_migration;
-    mod home_handoff_proposals;
-    mod home_source_continuation;
     mod home_source_migration;
     mod home_source_owner;
     mod native_closure;
-    mod owned_stop_authority;
-    mod quiescent_activity_lease_resume;
     mod recovery_maintenance;
     mod recovery_runs;
-    mod started_activity_lease_resume;
-    mod stop_settlement;
-    mod supervised_activity_lease_renew;
-    mod unstarted_activity_continuation;
-    mod unstarted_activity_continuation_agent_metadata;
-    mod unstarted_activity_continuation_live_snapshot;
-    mod unstarted_activity_continuation_provenance;
-    mod unstarted_activity_continuation_recovery_runs;
-    mod work_cut_admission;
+    mod v78_cleanup_migration;
 
     use std::fs;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -11890,28 +8680,16 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use forge_domain::{
-        AbandonDiffEvidence, ActivityId, ActivityLeaseRevision, ActivityListLimit,
-        ActivityRevision, ActivityState, AgentDeclaredRole, AgentDisplayName, AgentInstanceId,
-        AgentInstanceRevision, AgentSessionId, AgentTransportKind, AuthenticatedPrincipal,
-        BeginDiffEvidence, BeginDiffPurge, BeginFileMutation, BeginFileMutationStatus,
-        BootstrapActivity, ChangeSetAttribution, ChangeSetId, ChangeSetProducer, ChangeSetRevision,
-        ChangeSetState, ChangeSetTimestamps, ClaimRecoveryLease, CloseActivity,
-        CompleteDiffEvidence, CompleteDiffPurge, CompleteFileMutation, CreateActivity,
-        DagAcceptanceCriterion, DagNodeDefinition, DagNodeId, DagNodeObjective, DagNodeOrdinal,
-        DagNodeTitle, DagRevision, DagRevisionId, DagRevisionNumber, DiffArtifactRelativePath,
-        DiffAttribution, DiffByteCount, DiffChangeKind, DiffContractVersions, DiffEntrySubject,
-        DiffEntrySummary, DiffEvidenceState, DiffEvidenceTimestamps, DiffId, DiffLineCount,
-        DiffPayloadHash, DiffPayloadProjection, DiffPurgeStatus, DiffRenderKind,
-        DiffRetentionKeepCount, DiffRetentionPlanLimit, DiffRevision, EstablishWorkspace,
-        FailFileMutation, FileByteCount, FileContentHash, FileMutationFailureCode, FileMutationId,
-        FileMutationIdentity, FileMutationKind, FileMutationPlan, FileMutationRevision,
-        FileMutationScope, FilePathState, FilePrecondition, GoalContract, GoalEvidenceRef, GoalId,
+        ActivityId, ActivityLeaseRevision, ActivityListLimit, ActivityRevision, ActivityState,
+        AgentDeclaredRole, AgentDisplayName, AgentInstanceId, AgentInstanceRevision,
+        AgentSessionId, AgentTransportKind, AuthenticatedPrincipal, BootstrapActivity,
+        ClaimRecoveryLease, CloseActivity, CreateActivity, DagAcceptanceCriterion,
+        DagNodeDefinition, DagNodeId, DagNodeObjective, DagNodeOrdinal, DagNodeTitle, DagRevision,
+        DagRevisionId, DagRevisionNumber, EstablishWorkspace, GoalContract, GoalId,
         GoalNodeAttribution, GoalObjective, GoalStatement, GoalWorkAttribution, LocationId,
         ReconcileExpiredActivities, RecoveryLeaseDurationMillis, RecoveryLeaseTransitionError,
-        RegisteredActivity, RegisteredChangeSet, RegisteredDagNode, RegisteredDiffEvidence,
-        RegisteredGoal, ReleaseActivityLease, RenewActivityLease, RuntimeInstanceId,
-        SourceWriteAuthority, TimestampMillis, TreeChangeSetAdmissionStatus, TreeChangeSetDraft,
-        TreeChangeSetIntent, TreeMutationDraft, TreeMutationId, TreeMutationPlan, WorkspaceId,
+        RegisteredActivity, RegisteredDagNode, RegisteredGoal, ReleaseActivityLease,
+        RenewActivityLease, RuntimeInstanceId, SourceWriteAuthority, TimestampMillis, WorkspaceId,
         WorkspaceRelativePath, WorkspaceRevision, WorkspaceRoot, WriterLeaseId,
         WriterLeaseRevision,
     };
@@ -11945,21 +8723,13 @@ mod tests {
 
     use super::{
         BUSY_TIMEOUT, CURRENT_SCHEMA_VERSION, EXPECTED_ACTIVITIES_TABLE_SQL,
-        MAX_DOCTOR_SNAPSHOT_BYTES, PREVIOUS_ASSIGNMENT_OFFER_SEALS_SCHEMA_VERSION,
-        PREVIOUS_ASSIGNMENT_SUBMITTED_SCHEMA_VERSION, PREVIOUS_COORDINATOR_RECOVERY_SCHEMA_VERSION,
-        PREVIOUS_EVALUATION_EVIDENCE_SCHEMA_VERSION,
-        PREVIOUS_GOAL_CREATION_WATERMARK_SCHEMA_VERSION,
-        PREVIOUS_GOAL_MUTATION_RECEIPTS_SCHEMA_VERSION,
-        PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION, PREVIOUS_MODERN_SCHEMA_VERSION,
-        PREVIOUS_SCHEMA_VERSION, PREVIOUS_SOURCE_REFS_SCHEMA_VERSION,
-        PREVIOUS_WORK_CUT_CONTINUATIONS_SCHEMA_VERSION, PREVIOUS_WORK_CUTS_SCHEMA_VERSION,
-        WORKSPACE_APPLICATION_ID, WorkspaceDoctorIntegrity, WorkspaceDoctorOutcome,
-        WorkspaceSchemaShape, WorkspaceStateRemovalBlocker, WorkspaceStore, WorkspaceStoreError,
+        MAX_DOCTOR_SNAPSHOT_BYTES, MIN_SUPPORTED_LEGACY_SCHEMA_VERSION, WORKSPACE_APPLICATION_ID,
+        WorkspaceDoctorIntegrity, WorkspaceDoctorOutcome, WorkspaceSchemaShape,
+        WorkspaceStateRemovalBlocker, WorkspaceStore, WorkspaceStoreError,
         validate_doctor_snapshot_size, validate_schema_shape_for_version,
     };
-    use crate::workspace_executions;
     use crate::workspace_goals;
-    use crate::{DiffStoreError, RecoveryLeaseClaimStatus, RecoveryStoreError};
+    use crate::{RecoveryLeaseClaimStatus, RecoveryStoreError};
     use forge_workspace::{FORGE_GIT_PROGRAM, WorkspaceStateExclusiveGate, WorkspaceStateLayout};
 
     fn unique_root(label: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -12000,23 +8770,12 @@ mod tests {
         Ok(TimestampMillis::new(value)?)
     }
 
-    fn test_clock_timestamp(value: i64) -> Result<TimestampMillis, WorkspaceStoreError> {
-        TimestampMillis::new(value).map_err(|_| WorkspaceStoreError::CorruptRecord {
-            field: "test_source_clock",
-            detail: "invalid test clock timestamp".to_owned(),
-        })
-    }
-
     fn insert_stale_doctor_records(
         store: &mut WorkspaceStore,
         workspace: &EstablishWorkspace,
         activity: &RegisteredActivity,
-    ) -> Result<(Uuid, Uuid), Box<dyn std::error::Error>> {
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
         let execution_id = Uuid::from_u128(0xD013);
-        let changeset_id = Uuid::from_u128(0xD014);
-        let mutation_id = Uuid::from_u128(0xD015);
-        let checkpoint_id = Uuid::from_u128(0xD016);
-        let restore_id = Uuid::from_u128(0xD017);
         let workspace_id = workspace.id().into_uuid();
         let activity_id = activity.id().into_uuid();
         store.connection.execute(
@@ -12032,128 +8791,7 @@ mod tests {
                 [7_u8; 32].as_slice(),
             ],
         )?;
-        store.connection.execute(
-            "INSERT INTO change_sets (
-                changeset_id, workspace_id, activity_id, runtime_instance_id,
-                activity_lease_revision, workspace_revision, state, failure_code,
-                created_at_ms, updated_at_ms, revision
-             ) VALUES (?1, ?2, ?3, ?4, 1, 1, 0, NULL, 20, 20, 1)",
-            params![
-                changeset_id.as_bytes(),
-                workspace_id.as_bytes(),
-                activity_id.as_bytes(),
-                [8_u8; 16].as_slice(),
-            ],
-        )?;
-        store.connection.execute(
-            "INSERT INTO file_mutations (
-                mutation_id, changeset_id, ordinal, relative_path, kind, precondition,
-                expected_hash, intended_hash, pre_state, pre_hash, pre_size,
-                post_state, post_hash, post_size, revision
-             ) VALUES (?1, ?2, 0, ?3, 0, 0, NULL, ?4, 0, NULL, NULL, NULL, NULL, NULL, 1)",
-            params![
-                mutation_id.as_bytes(),
-                changeset_id.as_bytes(),
-                b"doctor.txt".as_slice(),
-                [9_u8; 32].as_slice(),
-            ],
-        )?;
-        store.connection.execute(
-            "INSERT INTO checkpoints (
-                checkpoint_id, changeset_id, workspace_id, activity_id, workspace_revision,
-                relative_path, object_format, state, pre_state, pre_blob, pre_hash,
-                pre_size, pre_mode, pre_commit, post_state, post_blob, post_hash,
-                post_size, post_mode, post_commit, created_at_ms, updated_at_ms, revision
-             ) VALUES (?1, ?2, ?3, ?4, 1, ?5, 0, 0, 0, NULL, NULL, NULL, NULL, ?6,
-                       NULL, NULL, NULL, NULL, NULL, NULL, 20, 20, 1)",
-            params![
-                checkpoint_id.as_bytes(),
-                changeset_id.as_bytes(),
-                workspace_id.as_bytes(),
-                activity_id.as_bytes(),
-                b"doctor.txt".as_slice(),
-                [4_u8; 20].as_slice(),
-            ],
-        )?;
-        store.connection.execute(
-            "INSERT INTO checkpoint_restores (
-                restore_id, checkpoint_id, workspace_id, expected_checkpoint_revision,
-                initiator_runtime_instance_id, activity_id, approval_request_id,
-                maintenance_owner, maintenance_lease_epoch,
-                expected_post_state, expected_post_hash, expected_post_size, expected_post_mode,
-                inverse_kind, inverse_blob, inverse_hash, inverse_size, inverse_mode, state,
-                failure_code, created_at_ms, updated_at_ms, revision
-             ) VALUES (?1, ?2, ?3, 1, ?4, ?5, NULL, NULL, NULL,
-                       0, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL,
-                       0, NULL, 20, 20, 1)",
-            params![
-                restore_id.as_bytes(),
-                checkpoint_id.as_bytes(),
-                workspace_id.as_bytes(),
-                activity_id.as_bytes(),
-                activity_id.as_bytes(),
-            ],
-        )?;
-        Ok((execution_id, restore_id))
-    }
-
-    fn summary_diff_intent(
-        command: &BeginFileMutation,
-    ) -> Result<BeginDiffEvidence, Box<dyn std::error::Error>> {
-        let kind = match command.kind() {
-            FileMutationKind::Create => DiffChangeKind::Created,
-            FileMutationKind::Replace => DiffChangeKind::Modified,
-            FileMutationKind::Delete => DiffChangeKind::Deleted,
-        };
-        Ok(BeginDiffEvidence::new(
-            DiffAttribution::for_file_mutation(
-                DiffId::for_change_set(command.change_set_id()),
-                command.workspace_id(),
-                command.activity_id(),
-                command.change_set_id(),
-                command.mutation_id(),
-            ),
-            vec![DiffEntrySummary::new(
-                DiffEntrySubject::File,
-                command.path().clone(),
-                None,
-                kind,
-                DiffLineCount::new(0),
-                DiffLineCount::new(0),
-            )?],
-            DiffPayloadProjection::IntentSummary {
-                render_kind: DiffRenderKind::Binary,
-            },
-            command.observed_at(),
-            DiffContractVersions::V1,
-        )?)
-    }
-
-    fn summary_completion(
-        identity: FileMutationIdentity,
-        post_hash: FileContentHash,
-        observed_at: i64,
-    ) -> Result<(CompleteFileMutation, CompleteDiffEvidence), Box<dyn std::error::Error>> {
-        Ok((
-            CompleteFileMutation::new(
-                identity,
-                ChangeSetRevision::INITIAL,
-                FileMutationRevision::INITIAL,
-                FilePathState::Regular {
-                    hash: post_hash,
-                    size: FileByteCount::new(7),
-                },
-                timestamp(observed_at)?,
-            ),
-            CompleteDiffEvidence::new(
-                DiffId::for_change_set(identity.change_set_id()),
-                DiffRevision::INITIAL,
-                DiffPayloadProjection::SummaryOnly {
-                    render_kind: DiffRenderKind::Binary,
-                },
-                timestamp(observed_at)?,
-            )?,
-        ))
+        Ok(execution_id)
     }
 
     fn insert_file_test_goal(
@@ -12233,95 +8871,6 @@ mod tests {
         .into())
     }
 
-    fn insert_two_node_file_test_goal(
-        store: &mut WorkspaceStore,
-        workspace_id: WorkspaceId,
-        goal_activity_id: forge_domain::ActivityId,
-        seed: u128,
-    ) -> Result<Vec<GoalWorkAttribution>, Box<dyn std::error::Error>> {
-        let goal = RegisteredGoal::create(
-            GoalId::from_uuid(Uuid::from_u128(seed)),
-            workspace_id,
-            goal_activity_id,
-            GoalContract::new(
-                GoalObjective::new("Apply attributed file mutations".to_owned())?,
-                vec![GoalStatement::new("Each ChangeSet is durable".to_owned())?],
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            )?,
-            timestamp(19)?,
-        );
-        let _ = workspace_goals::insert_goal(&mut store.connection, &goal)?;
-        let definitions = vec![
-            DagNodeDefinition::new(
-                DagNodeId::from_uuid(Uuid::from_u128(seed + 1)),
-                DagNodeOrdinal::new(0)?,
-                DagNodeTitle::new("Apply mutation 0".to_owned())?,
-                DagNodeObjective::new("Apply attributed mutation 0".to_owned())?,
-                vec![DagAcceptanceCriterion::new(
-                    "ChangeSet is durable".to_owned(),
-                )?],
-            )?,
-            DagNodeDefinition::new(
-                DagNodeId::from_uuid(Uuid::from_u128(seed + 2)),
-                DagNodeOrdinal::new(1)?,
-                DagNodeTitle::new("Apply mutation 1".to_owned())?,
-                DagNodeObjective::new("Apply attributed mutation 1".to_owned())?,
-                vec![DagAcceptanceCriterion::new(
-                    "ChangeSet is durable".to_owned(),
-                )?],
-            )?,
-        ];
-        let dag = DagRevision::new(
-            DagRevisionId::from_uuid(Uuid::from_u128(seed + 3)),
-            goal.id(),
-            goal.revision(),
-            DagRevisionNumber::INITIAL,
-            None,
-            definitions.clone(),
-            Vec::new(),
-            timestamp(19)?,
-        )?;
-        let mut nodes = Vec::with_capacity(definitions.len());
-        for definition in definitions {
-            nodes.push(RegisteredDagNode::create(
-                goal.id(),
-                dag.number(),
-                definition,
-                timestamp(19)?,
-            ));
-        }
-        let _ = store.insert_dag_revision(&dag, &nodes, &[], None)?;
-        let mut attributions = Vec::with_capacity(nodes.len());
-        for node in nodes {
-            let active = store.start_dag_node(crate::DagNodeTransition::new(
-                crate::DagTransitionScope::new(
-                    goal.workspace_id(),
-                    goal.activity_id(),
-                    goal.id(),
-                    goal.revision(),
-                    dag.number(),
-                ),
-                node.id(),
-                node.revision(),
-                timestamp(19)?,
-            ))?;
-            attributions.push(
-                GoalNodeAttribution::new(
-                    goal.id(),
-                    goal.revision(),
-                    dag.number(),
-                    active.id(),
-                    active.revision(),
-                )
-                .into(),
-            );
-        }
-        Ok(attributions)
-    }
-
     fn seed_test_source_write_authority(
         store: &mut WorkspaceStore,
         workspace_id: WorkspaceId,
@@ -12384,194 +8933,6 @@ mod tests {
             WriterLeaseRevision::INITIAL,
             session_id,
         ))
-    }
-
-    fn assert_stale_file_goal_attribution_rolls_back(
-        store: &mut WorkspaceStore,
-        workspace_id: WorkspaceId,
-        activity: &RegisteredActivity,
-        owner: RuntimeInstanceId,
-        attribution: GoalWorkAttribution,
-        post_hash: FileContentHash,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let identity = FileMutationIdentity::new(
-            ChangeSetId::from_uuid(Uuid::from_u128(0xB109)),
-            FileMutationId::from_uuid(Uuid::from_u128(0xB10A)),
-        );
-        let begin = BeginFileMutation::new(
-            identity,
-            FileMutationScope::new(
-                workspace_id,
-                WorkspaceRevision::INITIAL,
-                activity.id(),
-                owner,
-                activity.lease_revision(),
-            ),
-            FileMutationPlan::new(
-                WorkspaceRelativePath::new(PathBuf::from("src/other.rs"))?,
-                FileMutationKind::Create,
-                FilePrecondition::Absent,
-            ),
-            Some(post_hash),
-            FilePathState::Absent,
-            timestamp(23)?,
-        )?;
-        let diff = summary_diff_intent(&begin)?;
-        let node = attribution.node().ok_or("node attribution missing")?;
-        let stale = GoalNodeAttribution::new(
-            node.goal_id(),
-            node.expected_goal_revision().checked_next()?,
-            node.dag_revision(),
-            node.node_id(),
-            node.expected_node_revision(),
-        );
-        let authority = seed_test_source_write_authority(
-            store,
-            workspace_id,
-            activity,
-            attribution,
-            begin.path(),
-            0xB10D,
-        )?;
-        assert!(matches!(
-            store.begin_file_mutation_for_goal(&begin, &diff, Some(stale.into()), authority),
-            Err(WorkspaceStoreError::Goal(
-                crate::GoalStoreError::RevisionConflict
-            ))
-        ));
-        assert!(store.get_file_mutation(identity.change_set_id())?.is_none());
-        Ok(())
-    }
-
-    fn assert_changeset_node_evidence_linked(
-        store: &WorkspaceStore,
-        change_set_id: ChangeSetId,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let count: i64 = store.connection.query_row(
-            "SELECT COUNT(*) FROM goal_dag_node_evidence_refs WHERE evidence_kind = 0 AND evidence_id = ?1",
-            params![change_set_id.into_uuid().as_bytes()],
-            |row| row.get(0),
-        )?;
-        assert_eq!(count, 1);
-        Ok(())
-    }
-
-    struct TextDiffTestScope {
-        workspace_id: WorkspaceId,
-        activity: RegisteredActivity,
-        owner: RuntimeInstanceId,
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn apply_text_diff(
-        store: &mut WorkspaceStore,
-        scope: &TextDiffTestScope,
-        seed: u128,
-        observed_at: i64,
-    ) -> Result<RegisteredDiffEvidence, Box<dyn std::error::Error>> {
-        let seed_byte = u8::try_from(seed & u128::from(u8::MAX))?;
-        let identity = FileMutationIdentity::new(
-            ChangeSetId::from_uuid(Uuid::from_u128(seed)),
-            FileMutationId::from_uuid(Uuid::from_u128(seed + 1)),
-        );
-        let content_hash = FileContentHash::from_bytes([seed_byte; 32]);
-        let begin = BeginFileMutation::new(
-            identity,
-            FileMutationScope::new(
-                scope.workspace_id,
-                WorkspaceRevision::INITIAL,
-                scope.activity.id(),
-                scope.owner,
-                scope.activity.lease_revision(),
-            ),
-            FileMutationPlan::new(
-                WorkspaceRelativePath::new(PathBuf::from(format!("file-{seed}.txt")))?,
-                FileMutationKind::Create,
-                FilePrecondition::Absent,
-            ),
-            Some(content_hash),
-            FilePathState::Absent,
-            timestamp(observed_at)?,
-        )?;
-        let diff_id = DiffId::for_change_set(identity.change_set_id());
-        let compressed_hash = DiffPayloadHash::from_bytes([seed_byte.wrapping_add(2); 32]);
-        let uncompressed_hash = DiffPayloadHash::from_bytes([seed_byte.wrapping_add(3); 32]);
-        let final_path =
-            DiffArtifactRelativePath::new(PathBuf::from(format!("diffs/diff_{diff_id}.diff.zst")))?;
-        let diff_begin = BeginDiffEvidence::new(
-            DiffAttribution::for_file_mutation(
-                diff_id,
-                scope.workspace_id,
-                scope.activity.id(),
-                identity.change_set_id(),
-                identity.mutation_id(),
-            ),
-            vec![DiffEntrySummary::new(
-                DiffEntrySubject::File,
-                begin.path().clone(),
-                None,
-                DiffChangeKind::Created,
-                DiffLineCount::new(1),
-                DiffLineCount::new(0),
-            )?],
-            DiffPayloadProjection::IntentText {
-                pending_relative_path: DiffArtifactRelativePath::new(PathBuf::from(format!(
-                    "diffs/.diff-{diff_id}.pending"
-                )))?,
-                final_relative_path: final_path.clone(),
-                compressed_hash,
-                uncompressed_hash,
-                compressed_size: DiffByteCount::new(20),
-                uncompressed_size: DiffByteCount::new(40),
-            },
-            timestamp(observed_at)?,
-            DiffContractVersions::V1,
-        )?;
-        let hidden_goal = insert_file_test_goal_seeded(
-            store,
-            scope.workspace_id,
-            scope.activity.id(),
-            seed + 0x1000,
-        )?;
-        let authority = seed_test_source_write_authority(
-            store,
-            scope.workspace_id,
-            &scope.activity,
-            hidden_goal,
-            begin.path(),
-            seed + 0x2000,
-        )?;
-        let started = store.begin_file_mutation(&begin, &diff_begin, authority)?;
-        let producer = forge_domain::ChangeSetProducer::new(
-            AgentInstanceId::from_uuid(Uuid::from_u128(seed + 0x2000)),
-            AgentSessionId::from_uuid(Uuid::from_u128(seed + 0x2002)),
-        );
-        let complete_file = CompleteFileMutation::new(
-            identity,
-            started.record().change_set().revision(),
-            started.record().mutation().revision(),
-            FilePathState::Regular {
-                hash: content_hash,
-                size: FileByteCount::new(7),
-            },
-            timestamp(observed_at + 1)?,
-        );
-        let complete_diff = CompleteDiffEvidence::new(
-            diff_id,
-            started.diff().ok_or("Diff intent missing")?.revision(),
-            DiffPayloadProjection::Ready {
-                relative_path: final_path,
-                compressed_hash,
-                uncompressed_hash,
-                compressed_size: DiffByteCount::new(20),
-                uncompressed_size: DiffByteCount::new(40),
-            },
-            timestamp(observed_at + 1)?,
-        )?;
-        Ok(store
-            .complete_file_mutation(&complete_file, &complete_diff, producer)?
-            .diff()
-            .clone())
     }
 
     fn command(
@@ -13053,19 +9414,19 @@ mod tests {
         let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
         let database = existing.database_path();
         let connection = Connection::open(&database)?;
-        connection.pragma_update(None, "user_version", PREVIOUS_SCHEMA_VERSION)?;
+        connection.pragma_update(None, "user_version", MIN_SUPPORTED_LEGACY_SCHEMA_VERSION)?;
         drop(connection);
 
         assert!(matches!(
             WorkspaceStore::open_existing_journal(&existing, &binding),
             Err(WorkspaceStoreError::OutdatedSchema {
-                actual: PREVIOUS_SCHEMA_VERSION,
+                actual: MIN_SUPPORTED_LEGACY_SCHEMA_VERSION,
                 current: CURRENT_SCHEMA_VERSION,
             })
         ));
         let connection = Connection::open(&database)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, PREVIOUS_SCHEMA_VERSION);
+        assert_eq!(version, MIN_SUPPORTED_LEGACY_SCHEMA_VERSION);
         drop(connection);
         fs::remove_dir_all(root)?;
         Ok(())
@@ -13509,577 +9870,6 @@ mod tests {
     }
 
     #[test]
-    fn schema_v52_adds_empty_assignment_offer_seals_without_backfill()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_root("assignment-offer-seal-v52")?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        let expected_workspace_id = workspace_id(0xB500);
-        let workspace_command = command(&layout, expected_workspace_id, location_id(0xB501), 1)?;
-        let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-        let activity_id = activity_id(0xB502);
-        store.bootstrap_activity(&forge_domain::BootstrapActivity::new(
-            activity_id,
-            expected_workspace_id,
-            WorkspaceRevision::INITIAL,
-            forge_domain::RuntimeInstanceId::from_uuid(Uuid::from_u128(0xB503)),
-            timestamp(100)?,
-            timestamp(2)?,
-        ))?;
-        let old_assignment = seed_assignment_for_offer_seal_migration(
-            &mut store,
-            expected_workspace_id,
-            activity_id,
-        )?;
-        drop(store);
-
-        let database = layout.database_path();
-        let connection = Connection::open(&database)?;
-        connection.pragma_update(None, "journal_mode", "DELETE")?;
-        remove_assignment_offer_seal_and_work_cut_schema(&connection)?;
-        connection.pragma_update(
-            None,
-            "user_version",
-            PREVIOUS_ASSIGNMENT_OFFER_SEALS_SCHEMA_VERSION,
-        )?;
-        let old_assignment_count: i64 = connection.query_row(
-            "SELECT COUNT(*) FROM agent_assignments WHERE assignment_id = ?1",
-            params![old_assignment.id().into_uuid().as_bytes()],
-            |row| row.get(0),
-        )?;
-        assert_eq!(
-            old_assignment_count, 1,
-            "the v52 input must include an Assignment"
-        );
-        drop(connection);
-        for sidecar in [
-            super::sidecar_path(&database, "-wal"),
-            super::sidecar_path(&database, "-shm"),
-        ] {
-            if sidecar.exists() {
-                fs::remove_file(sidecar)?;
-            }
-        }
-
-        let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("Workspace missing")?;
-        assert!(matches!(
-            WorkspaceStore::inspect_existing_read_only(&existing),
-            Err(WorkspaceStoreError::OutdatedSchema {
-                actual: PREVIOUS_ASSIGNMENT_OFFER_SEALS_SCHEMA_VERSION,
-                current: CURRENT_SCHEMA_VERSION,
-            })
-        ));
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(migrated.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(
-            migrated.get_agent_assignment(old_assignment.id())?,
-            Some(old_assignment.clone()),
-            "schema upgrade must preserve an existing Assignment unchanged"
-        );
-        let connection = Connection::open(&database)?;
-        let seal_count: i64 = connection.query_row(
-            "SELECT COUNT(*) FROM agent_assignment_offer_seals",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(seal_count, 0, "schema upgrade must not fabricate seals");
-        drop(connection);
-        drop(migrated);
-        let reopened = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(
-            reopened.get_agent_assignment(old_assignment.id())?,
-            Some(old_assignment.clone()),
-            "the migrated Assignment remains available after a second reopen"
-        );
-        assert!(
-            reopened
-                .get_agent_assignment_offer_seal_local(
-                    expected_workspace_id,
-                    activity_id,
-                    old_assignment.id(),
-                )?
-                .is_none(),
-            "a prior Assignment must not be converted into a fabricated seal"
-        );
-        drop(reopened);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[allow(
-        clippy::too_many_lines,
-        reason = "One v53 migration regression preserves the canonical inventory snapshot."
-    )]
-    #[test]
-    fn schema_v53_adds_empty_work_cut_journal_without_changing_canonical_inventory()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, layout, mut store, activity_id) =
-            store_with_live_activity("work-cut-schema-v53")?;
-        let workspace_id = store.workspace()?.id();
-        let agent = inventory_seeded_agent(&store, workspace_id, activity_id, 0xD301)?;
-        let session_id = agent
-            .session_id()
-            .ok_or("work-cut migration fixture Agent is unbound")?;
-        let coordinator = store.claim_activity_coordinator(
-            forge_domain::ClaimActivityCoordinator::new(
-                workspace_id,
-                activity_id,
-                agent.id(),
-                agent.principal(),
-                timestamp(4)?,
-                session_id,
-            ),
-            timestamp(99)?,
-        )?;
-        let actor = forge_domain::ActivityCoordinatorActor::new(
-            workspace_id,
-            activity_id,
-            agent.id(),
-            coordinator.revision(),
-            agent.principal(),
-            session_id,
-        );
-        let attribution =
-            insert_file_test_goal_seeded(&mut store, workspace_id, activity_id, 0xD311)?;
-        let node = attribution
-            .node()
-            .ok_or("Started node attribution missing")?;
-        let focus = forge_domain::AgentFocus::new(
-            Some(forge_domain::GoalAttribution::new(
-                node.goal_id(),
-                node.expected_goal_revision(),
-            )),
-            Some(node.dag_revision()),
-            Some(forge_domain::AgentFocusNode::new(
-                node.node_id(),
-                node.expected_node_revision(),
-            )),
-        )?;
-        let current_agent = store
-            .get_agent(agent.id())?
-            .ok_or("work-cut migration fixture Agent disappeared")?;
-        let _focused = store.set_agent_focus(
-            actor,
-            &forge_domain::SetAgentFocus::new(
-                agent.id(),
-                activity_id,
-                current_agent.revision(),
-                focus,
-                timestamp(20)?,
-            ),
-            timestamp(99)?,
-        )?;
-        let delegation = install_delegation_seal(&mut store, 0xD321, 21)?;
-        let (elected_session, binding) =
-            inventory_endpoint(&agent, forge_domain::WorkCutSide::Elected)?;
-        let request = work_cut_request_for_inventory(
-            &store,
-            delegation.destination_id(),
-            0xD331,
-            vec![
-                forge_domain::WorkCutSession::new(
-                    forge_domain::WorkCutSide::Incumbent,
-                    forge_domain::AgentSessionId::from_uuid(Uuid::from_u128(0xD30F)),
-                )?,
-                elected_session,
-            ],
-            vec![binding],
-            forge_domain::WorkCutScope::Workspace,
-        )?;
-        let before_migration = store.observe_leadership_work_inventory(&request)?;
-        assert_eq!(before_migration.nodes().len(), 1);
-        assert!(before_migration.nodes()[0].direct_focus());
-        drop(store);
-
-        let database = layout.database_path();
-        let connection = Connection::open(&database)?;
-        connection.pragma_update(None, "journal_mode", "DELETE")?;
-        remove_work_cut_schema(&connection)?;
-        connection.pragma_update(None, "user_version", PREVIOUS_WORK_CUTS_SCHEMA_VERSION)?;
-        drop(connection);
-        for sidecar in [
-            super::sidecar_path(&database, "-wal"),
-            super::sidecar_path(&database, "-shm"),
-        ] {
-            if sidecar.exists() {
-                fs::remove_file(sidecar)?;
-            }
-        }
-
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace missing before v53 migration")?;
-        assert!(matches!(
-            WorkspaceStore::inspect_existing_read_only(&existing),
-            Err(WorkspaceStoreError::OutdatedSchema {
-                actual: PREVIOUS_WORK_CUTS_SCHEMA_VERSION,
-                current: CURRENT_SCHEMA_VERSION,
-            })
-        ));
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(migrated.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(
-            migrated.observe_leadership_work_inventory(&request)?,
-            before_migration,
-            "schema migration must preserve the canonical inventory snapshot"
-        );
-        assert!(
-            migrated
-                .get_leadership_work_cut(request.cut_id())?
-                .is_none()
-        );
-        for (kind, table) in crate::workspace_work_cuts::schema_objects()
-            .into_iter()
-            .filter(|(kind, _)| *kind == "table")
-        {
-            let count: i64 = migrated.connection.query_row(
-                &format!("SELECT COUNT(*) FROM {table}"),
-                [],
-                |row| row.get(0),
-            )?;
-            assert_eq!(
-                count, 0,
-                "migration must not fabricate rows in {kind} {table}"
-            );
-        }
-        for (kind, table) in crate::workspace_work_cuts::continuation_schema_objects()
-            .into_iter()
-            .filter(|(kind, _)| *kind == "table")
-        {
-            let count: i64 = migrated.connection.query_row(
-                &format!("SELECT COUNT(*) FROM {table}"),
-                [],
-                |row| row.get(0),
-            )?;
-            assert_eq!(
-                count, 0,
-                "v53 migration must not fabricate continuation rows in {kind} {table}"
-            );
-        }
-        drop(migrated);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[allow(
-        clippy::too_many_lines,
-        reason = "One custody round trip covers prepare, retry, readback, and the actor fence."
-    )]
-    #[test]
-    fn leadership_work_cut_prepare_round_trips_readback_and_fences_the_actor()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, _layout, mut store, activity_id) =
-            store_with_live_activity("work-cut-prepare-round-trip")?;
-        let workspace_id = store.workspace()?.id();
-        let agent = inventory_seeded_agent(&store, workspace_id, activity_id, 0xD401)?;
-        let session_id = agent
-            .session_id()
-            .ok_or("work-cut fixture Agent is unbound")?;
-        let coordinator = store.claim_activity_coordinator(
-            forge_domain::ClaimActivityCoordinator::new(
-                workspace_id,
-                activity_id,
-                agent.id(),
-                agent.principal(),
-                timestamp(4)?,
-                session_id,
-            ),
-            timestamp(99)?,
-        )?;
-        let actor = forge_domain::ActivityCoordinatorActor::new(
-            workspace_id,
-            activity_id,
-            agent.id(),
-            coordinator.revision(),
-            agent.principal(),
-            session_id,
-        );
-        let attribution =
-            insert_file_test_goal_seeded(&mut store, workspace_id, activity_id, 0xD411)?;
-        let node = attribution
-            .node()
-            .ok_or("work-cut fixture Started node missing")?;
-        let focus = forge_domain::AgentFocus::new(
-            Some(forge_domain::GoalAttribution::new(
-                node.goal_id(),
-                node.expected_goal_revision(),
-            )),
-            Some(node.dag_revision()),
-            Some(forge_domain::AgentFocusNode::new(
-                node.node_id(),
-                node.expected_node_revision(),
-            )),
-        )?;
-        let current_agent = store
-            .get_agent(agent.id())?
-            .ok_or("work-cut fixture Agent disappeared")?;
-        let _focused = store.set_agent_focus(
-            actor,
-            &forge_domain::SetAgentFocus::new(
-                agent.id(),
-                activity_id,
-                current_agent.revision(),
-                focus,
-                timestamp(20)?,
-            ),
-            timestamp(99)?,
-        )?;
-        let delegation = install_delegation_seal(&mut store, 0xD421, 21)?;
-        let incumbent_session = forge_domain::WorkCutSession::new(
-            forge_domain::WorkCutSide::Incumbent,
-            forge_domain::AgentSessionId::from_uuid(Uuid::from_u128(0xD40F)),
-        )?;
-        let (elected_session, binding) =
-            inventory_endpoint(&agent, forge_domain::WorkCutSide::Elected)?;
-        let request = work_cut_request_for_inventory(
-            &store,
-            delegation.destination_id(),
-            0xD431,
-            vec![incumbent_session, elected_session],
-            vec![binding],
-            forge_domain::WorkCutScope::Workspace,
-        )?;
-        let issuer = forge_domain::OrchestrationIssuerId::from_uuid(Uuid::from_u128(0xD441));
-        let grant = forge_domain::WorkCutGrant::new(
-            issuer,
-            request.request_digest(),
-            timestamp(30)?,
-            timestamp(90)?,
-        )?;
-        let now = timestamp(40)?;
-
-        let outcome = store.prepare_leadership_work_cut(
-            &request,
-            grant,
-            issuer,
-            request.backend_id(),
-            now,
-        )?;
-        let record = match outcome {
-            crate::WorkCutPrepareOutcome::Prepared(record) => record,
-            crate::WorkCutPrepareOutcome::Existing(_) => {
-                return Err("first prepare must not resolve to Existing".into());
-            }
-        };
-        assert_eq!(record.state(), crate::WorkCutState::Held);
-        assert_eq!(record.revision(), 1);
-        assert_eq!(record.inventory().nodes().len(), 1);
-        assert!(record.inventory().nodes()[0].direct_focus());
-        assert_eq!(record.issuer(), issuer);
-
-        let retried = store.prepare_leadership_work_cut(
-            &request,
-            grant,
-            issuer,
-            request.backend_id(),
-            now,
-        )?;
-        match retried {
-            crate::WorkCutPrepareOutcome::Existing(existing) => assert_eq!(existing, record),
-            crate::WorkCutPrepareOutcome::Prepared(_) => {
-                return Err("exact retry must resolve to Existing".into());
-            }
-        }
-
-        let stored = store
-            .get_leadership_work_cut(request.cut_id())?
-            .ok_or("prepared cut missing from readback")?;
-        assert_eq!(stored, record);
-
-        let fenced = store.set_agent_focus(
-            actor,
-            &forge_domain::SetAgentFocus::new(
-                agent.id(),
-                activity_id,
-                current_agent.revision(),
-                focus,
-                timestamp(60)?,
-            ),
-            timestamp(99)?,
-        );
-        assert!(matches!(
-            fenced,
-            Err(WorkspaceStoreError::Agent(crate::AgentStoreError::WorkCut(
-                _
-            )))
-        ));
-
-        drop(store);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[allow(
-        clippy::too_many_lines,
-        reason = "One v51 migration regression distinguishes all authoritative backfill sources."
-    )]
-    #[test]
-    fn schema_v51_backfills_live_goal_created_event_and_pending_cleanup_watermarks()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, layout, mut store, command) = goal_mutation_fixture("goal-watermark-v51")?;
-        release_goal_mutation_fixture_lease(&mut store, &command)?;
-        let live_goal = store
-            .get_goal(command.goal_id())?
-            .ok_or("fixture Goal missing")?;
-        let created = fixture_goal(&store, &command, 0xCE92, 30)?;
-        assert_eq!(
-            store.insert_goal(command.actor(), &created, timestamp(99)?)?,
-            created
-        );
-        let update = forge_domain::GoalMutationCommand::new(
-            forge_domain::GoalMutationRequestId::from_uuid(Uuid::from_u128(0xCE93)),
-            command.actor(),
-            store.workspace()?.revision(),
-            created.id(),
-            Some(forge_domain::GoalRevision::INITIAL),
-            timestamp(35)?,
-            forge_domain::GoalMutationAction::Transition(forge_domain::GoalLifecycleAction::Pause),
-        )?;
-        let _transition = store.apply_goal_mutation(&update, None, timestamp(99)?)?;
-        let updated = store
-            .get_goal(created.id())?
-            .ok_or("created Goal missing after update")?;
-        assert_eq!(updated.timestamps().created_at(), timestamp(30)?);
-        assert_eq!(updated.timestamps().updated_at(), timestamp(35)?);
-        drop(store);
-
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace missing before Goal deletion")?;
-        let gate = WorkspaceStateExclusiveGate::acquire(
-            existing.workspace_root(),
-            existing.root_fingerprint()?,
-        )?;
-        let mut deletion = WorkspaceStore::open_goal_deletion(&existing, &gate)?;
-        let request = forge_domain::GoalDeletionRequest::new(
-            forge_domain::GoalDeletionTarget::Goal,
-            updated.workspace_id(),
-            updated.activity_id(),
-            updated.id(),
-            updated.timestamps().created_at(),
-            updated.revision(),
-            None,
-        );
-        let crate::GoalDeletionAdmission::Staged(stage) =
-            deletion.stage_local(request, timestamp(40)?)?
-        else {
-            return Err("SQL-only Goal deletion unexpectedly resumed cleanup".into());
-        };
-        assert!(stage.cleanup_id().is_none());
-        drop(deletion);
-        drop(gate);
-
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace missing after Goal deletion")?;
-        let mut store = WorkspaceStore::open_existing(&existing)?;
-        store.connection.execute(
-            "DELETE FROM semantic_events
-             WHERE event_kind = 'goal_created' AND subject_goal_id = ?1",
-            params![live_goal.id().into_uuid().as_bytes()],
-        )?;
-
-        let workspace_bytes = live_goal.workspace_id().into_uuid().into_bytes();
-        let activity_bytes = live_goal.activity_id().into_uuid().into_bytes();
-        let pending_goal_id = Uuid::from_u128(0xCE94);
-        let pending_goal_bytes = pending_goal_id.into_bytes();
-        let cleanup_id = Uuid::from_u128(0xCE95);
-        let artifact_id = Uuid::from_u128(0xCE96);
-        let root_fingerprint = [0xA5_u8; 16];
-        let pending_created_at_ms = 50_i64;
-        let transaction = store
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute(
-            "INSERT INTO goal_deletion_cleanup_journal (
-                 cleanup_id, ordinal, workspace_id, activity_id, goal_id,
-                 goal_created_at_ms, expected_goal_revision, expected_dag_head_revision,
-                 target_kind, root_fingerprint, artifact_kind, artifact_id, relative_path,
-                 expected_hash, expected_size, requires_filesystem, created_at_ms
-             ) VALUES (?1, 0, ?2, ?3, ?4, ?5, 1, NULL, 0, ?6, 0, ?7, NULL, NULL, NULL, 1, 60)",
-            params![
-                cleanup_id.as_bytes(),
-                workspace_bytes.as_slice(),
-                activity_bytes.as_slice(),
-                pending_goal_bytes.as_slice(),
-                pending_created_at_ms,
-                root_fingerprint.as_slice(),
-                artifact_id.as_bytes(),
-            ],
-        )?;
-        transaction.commit()?;
-        drop(store);
-
-        let connection = Connection::open(layout.database_path())?;
-        connection.pragma_update(None, "journal_mode", "DELETE")?;
-        remove_assignment_offer_seal_and_work_cut_schema(&connection)?;
-        for (kind, name) in crate::workspace_goal_creation_watermarks::schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        connection.pragma_update(
-            None,
-            "user_version",
-            PREVIOUS_GOAL_CREATION_WATERMARK_SCHEMA_VERSION,
-        )?;
-        drop(connection);
-
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace missing before v51 migration")?;
-        assert!(matches!(
-            WorkspaceStore::inspect_existing_read_only(&existing),
-            Err(WorkspaceStoreError::OutdatedSchema {
-                actual: PREVIOUS_GOAL_CREATION_WATERMARK_SCHEMA_VERSION,
-                current: CURRENT_SCHEMA_VERSION
-            })
-        ));
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        let workspace_id = live_goal.workspace_id();
-        assert_eq!(migrated.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(
-            crate::workspace_goal_creation_watermarks::greatest_created_at_ms(
-                &migrated.connection,
-                workspace_id,
-                live_goal.id(),
-            )?,
-            Some(live_goal.timestamps().created_at().get()),
-            "a current Goal without a retained GoalCreated event uses its row"
-        );
-        assert_eq!(
-            crate::workspace_goal_creation_watermarks::greatest_created_at_ms(
-                &migrated.connection,
-                workspace_id,
-                updated.id(),
-            )?,
-            Some(updated.timestamps().created_at().get()),
-            "a deleted Goal uses only its retained GoalCreated timestamp, not GoalUpdated"
-        );
-        assert_eq!(
-            crate::workspace_goal_creation_watermarks::greatest_created_at_ms(
-                &migrated.connection,
-                workspace_id,
-                forge_domain::GoalId::from_uuid(pending_goal_id),
-            )?,
-            Some(pending_created_at_ms),
-            "a pending deletion contributes its exact stored creation timestamp"
-        );
-        drop(migrated);
-
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace missing after v51 migration")?;
-        let reopened = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(
-            crate::workspace_goal_creation_watermarks::greatest_created_at_ms(
-                &reopened.connection,
-                workspace_id,
-                updated.id(),
-            )?,
-            Some(updated.timestamps().created_at().get())
-        );
-        drop(reopened);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
     fn goal_receipt_failure_rolls_back_goal_and_semantic_event()
     -> Result<(), Box<dyn std::error::Error>> {
         let (root, _layout, mut store, command) = goal_mutation_fixture("goal-receipt-rollback")?;
@@ -14234,76 +10024,6 @@ mod tests {
     }
 
     #[test]
-    fn schema_v65_adds_empty_unstarted_continuation_ledger_and_preserves_activity()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, layout, store, activity_id) = store_with_activity("unstarted-continuation-v65")?;
-        let before = store.get_activity(activity_id)?.ok_or("Activity missing")?;
-        drop(store);
-
-        let connection = Connection::open(layout.database_path())?;
-        downgrade_admission_identity(&connection)?;
-        connection.execute_batch("DROP TABLE unstarted_activity_continuation_receipts")?;
-        connection.execute_batch("DROP TABLE started_activity_lease_resume_receipts")?;
-        connection.pragma_update(
-            None,
-            "user_version",
-            super::PREVIOUS_UNSTARTED_ACTIVITY_CONTINUATION_SCHEMA_VERSION,
-        )?;
-        drop(connection);
-
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace missing")?;
-        assert!(matches!(
-            WorkspaceStore::inspect_existing_read_only(&existing),
-            Err(WorkspaceStoreError::OutdatedSchema {
-                actual: super::PREVIOUS_UNSTARTED_ACTIVITY_CONTINUATION_SCHEMA_VERSION,
-                current: CURRENT_SCHEMA_VERSION,
-            })
-        ));
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(migrated.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(migrated.get_activity(activity_id)?, Some(before));
-        let receipt_count: i64 = migrated.connection.query_row(
-            "SELECT COUNT(*) FROM unstarted_activity_continuation_receipts",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(
-            receipt_count, 0,
-            "schema migration must not invent continuation history"
-        );
-        drop(migrated);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    fn remove_operations_migration_schema(
-        connection: &Connection,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        remove_delegated_effect_schema(connection)?;
-        connection.execute_batch("DROP TABLE IF EXISTS agent_binding_reservations")?;
-        // Names come only from the canonical closed schema object inventory.
-        for (kind, name) in crate::workspace_agent_migration::schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        Ok(())
-    }
-
-    fn remove_work_cut_schema(connection: &Connection) -> Result<(), Box<dyn std::error::Error>> {
-        remove_continuation_schema(connection)?;
-        for (kind, name) in crate::workspace_work_cuts::schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} IF EXISTS {name}"))?;
-        }
-        Ok(())
-    }
-
-    #[test]
     fn finite_scope_schema_upgrade_preserves_scope_and_reopens()
     -> Result<(), Box<dyn std::error::Error>> {
         let (root, layout, store, _) = store_with_activity("unlimited-scope-upgrade")?;
@@ -14319,7 +10039,8 @@ mod tests {
             [],
         )?;
         crate::workspace_approvals::rebuild_v55_auto_scopes_fixture(&connection)?;
-        remove_execution_stop_schema(&connection)?;
+        remove_recovery_runs_schema(&connection)?;
+        connection.execute_batch("DROP TABLE IF EXISTS execution_native_closures;")?;
         connection.pragma_update(None, "user_version", 55)?;
         drop(connection);
         let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
@@ -14352,99 +10073,18 @@ mod tests {
         Ok(())
     }
 
-    fn remove_continuation_schema(
-        connection: &Connection,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        remove_execution_stop_schema(connection)?;
-        crate::workspace_approvals::rebuild_v55_auto_scopes_fixture(connection)?;
-        for (kind, name) in crate::workspace_work_cuts::continuation_schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} IF EXISTS {name}"))?;
-        }
-        Ok(())
-    }
-
-    fn remove_stop_settlement_schema(
-        connection: &Connection,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        remove_recovery_runs_schema(connection)?;
-        connection.pragma_update(None, "foreign_keys", false)?;
-        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            connection.execute_batch(
-                "DROP TABLE IF EXISTS workspace_execution_stop_settlement_targets;
-                DROP TABLE IF EXISTS workspace_execution_stop_settlements;
-                DROP TABLE IF EXISTS workspace_execution_stop_fences;",
-            )?;
-            crate::workspace_execution_stops::rebuild_capture_v59_fixture(connection)?;
-            Ok(())
-        })();
-        connection.pragma_update(None, "foreign_keys", true)?;
-        result
-    }
-
-    fn remove_execution_stop_schema(
-        connection: &Connection,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        remove_recovery_runs_schema(connection)?;
-        connection.execute_batch(
-            "DROP TABLE IF EXISTS workspace_execution_stop_settlement_targets;
-             DROP TABLE IF EXISTS workspace_execution_stop_settlements;
-             DROP TABLE IF EXISTS workspace_execution_stop_fences;
-             DROP TABLE IF EXISTS execution_native_closures;
-             DROP TABLE IF EXISTS authority_stop_targets;
-             DROP TABLE IF EXISTS authority_stop_batches;
-             DROP TABLE IF EXISTS workspace_execution_stop_targets;
-             DROP TABLE IF EXISTS workspace_execution_stops;",
-        )?;
-        Ok(())
-    }
-
     fn remove_recovery_runs_schema(
         connection: &Connection,
     ) -> Result<(), Box<dyn std::error::Error>> {
         downgrade_admission_identity(connection)?;
         connection.execute_batch(
-            "DROP TABLE IF EXISTS unstarted_activity_continuation_receipts;
-            DROP TRIGGER IF EXISTS agent_binding_activations_block_rejection;
+            "DROP TRIGGER IF EXISTS agent_binding_activations_block_rejection;
             DROP TRIGGER IF EXISTS agent_binding_rejections_block_activation;
             DROP TABLE IF EXISTS agent_binding_rejections;
-            DROP INDEX IF EXISTS expired_activity_recovery_receipts_successor_uidx;
-            DROP TABLE IF EXISTS expired_activity_recovery_agents;
-            DROP TABLE IF EXISTS expired_activity_recovery_receipts;
             DROP TABLE IF EXISTS recovery_run_executions;
             DROP TABLE IF EXISTS recovery_run_activities;
-            DROP TABLE IF EXISTS recovery_runs;
-            DROP TABLE IF EXISTS root_recovery_delegation_receipts;
-            DROP TABLE IF EXISTS workspace_root_recovery_receipts;",
+            DROP TABLE IF EXISTS recovery_runs;",
         )?;
-        Ok(())
-    }
-
-    fn remove_assignment_offer_seal_and_work_cut_schema(
-        connection: &Connection,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        remove_work_cut_schema(connection)?;
-        for (kind, name) in crate::workspace_agent_assignments::offer_seal_schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        Ok(())
-    }
-
-    fn remove_goal_creation_watermark_schema(
-        connection: &Connection,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        remove_assignment_offer_seal_and_work_cut_schema(connection)?;
-        for (kind, name) in crate::workspace_goal_creation_watermarks::schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
         Ok(())
     }
 
@@ -14550,96 +10190,6 @@ mod tests {
         Ok(store.offer_agent_assignment(&offer, timestamp(99)?)?)
     }
 
-    fn remove_goal_mutation_receipts_schema(
-        connection: &Connection,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        remove_goal_creation_watermark_schema(connection)?;
-        for (kind, name) in crate::workspace_coordinator_recovery::schema_objects() {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        for (kind, name) in crate::workspace_goal_mutations::schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        Ok(())
-    }
-
-    fn remove_delegated_effect_schema(
-        connection: &Connection,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        remove_goal_mutation_receipts_schema(connection)?;
-        for (kind, name) in crate::workspace_effect_fact_outbox::base_schema_objects()
-            .into_iter()
-            .chain(crate::workspace_effect_fact_outbox::change_set_schema_objects())
-            .chain(crate::workspace_effect_fact_outbox::work_credit_schema_objects())
-            .chain(crate::workspace_effect_fact_outbox::assignment_offered_schema_objects())
-            .chain(crate::workspace_effect_fact_outbox::assignment_submitted_schema_objects())
-            .chain(crate::workspace_semantic_events::schema_objects())
-            .chain(crate::workspace_admission_envelopes::schema_objects())
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        for (kind, name) in crate::workspace_agent_departure_reconciliation::schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        for (kind, name) in crate::workspace_agent_session_reconciliation::schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        for (kind, name) in crate::workspace_agent_binding_activation::schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        for (kind, name) in crate::workspace_agent_effect_outbox::schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        for (kind, name) in crate::workspace_agent_delegation::schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        Ok(())
-    }
-
-    /// Revert the additive `WorkCredit` budget column so a fixture matches the
-    /// exact pre-v42 `agent_assignments` shape. `SQLite` restores the original
-    /// schema text when the added column is dropped again.
-    fn remove_work_credit_column(connection: &Connection) -> Result<(), rusqlite::Error> {
-        connection.execute_batch("ALTER TABLE agent_assignments DROP COLUMN credit_budget")
-    }
-
-    fn remove_change_set_producer_columns_from(
-        connection: &Connection,
-    ) -> Result<(), rusqlite::Error> {
-        connection.execute_batch(
-            "ALTER TABLE effect_fact_outbox_change_set DROP COLUMN producer_agent_id;
-             ALTER TABLE effect_fact_outbox_change_set DROP COLUMN producer_session_id;",
-        )
-    }
-
-    fn remove_assignment_submitted_source_refs_from(
-        connection: &Connection,
-    ) -> Result<(), rusqlite::Error> {
-        connection.execute_batch(
-            "DROP TABLE effect_fact_outbox_assignment_submitted_source_ref;
-             ALTER TABLE effect_fact_outbox_assignment_submitted DROP COLUMN source_refs_recorded;",
-        )
-    }
-
     fn migration_test_agent(
         workspace: WorkspaceId,
         activity: ActivityId,
@@ -14740,165 +10290,6 @@ mod tests {
     }
 
     #[test]
-    fn v35_upgrade_preserves_frozen_agent_history_and_adds_empty_reservations()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, layout, mut store, activity) = store_with_activity("binding-upgrade")?;
-        let agent = migration_test_agent(store.workspace()?.id(), activity, 0xBC200)?;
-        crate::legacy_agent_seed::seed_agent(
-            &store.connection,
-            &agent,
-            Some(forge_domain::AgentEventId::from_uuid(Uuid::from_u128(
-                0xBC202,
-            ))),
-        )?;
-        let frozen = store.freeze_agent_operations(&crate::AgentOperationsFreezeRequest::new(
-            Uuid::from_u128(0xBC203),
-            Uuid::from_u128(0xBC204),
-            timestamp(4)?,
-        )?)?;
-        drop(store);
-        let connection = Connection::open(layout.database_path())?;
-        // Drop the added column while every delegated-fence table it may be
-        // re-parsed against still exists.
-        remove_work_cut_schema(&connection)?;
-        remove_work_credit_column(&connection)?;
-        remove_delegated_effect_schema(&connection)?;
-        connection.execute_batch("DROP TABLE agent_binding_reservations")?;
-        crate::workspace_agent_migration::install_legacy_fences(&connection)?;
-        // Schema 50 added the approval-authority freeze fences; the v35 shape
-        // must not carry them.
-        for (kind, name) in crate::workspace_agent_migration::approval_authority_schema_objects() {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        connection.pragma_update(None, "user_version", 35)?;
-        drop(connection);
-        let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-        let store = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(store.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(store.get_agent(agent.id())?, Some(agent));
-        assert_eq!(
-            store.agent_operations_freeze(frozen.migration_id())?,
-            Some(frozen)
-        );
-        let count: i64 = store.connection.query_row(
-            "SELECT COUNT(*) FROM agent_binding_reservations",
-            [],
-            |r| r.get(0),
-        )?;
-        assert_eq!(count, 0);
-        drop(store);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn v36_upgrade_preserves_reservation_and_legacy_agent_history()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, layout, mut store, activity) = store_with_activity("delegated-upgrade")?;
-        let workspace = store.workspace()?.id();
-        let agent = migration_test_agent(workspace, activity, 0xBC300)?;
-        crate::legacy_agent_seed::seed_agent(
-            &store.connection,
-            &agent,
-            Some(forge_domain::AgentEventId::from_uuid(Uuid::from_u128(
-                0xBC302,
-            ))),
-        )?;
-        let attached = agent.clone();
-        let frozen = store.freeze_agent_operations(&crate::AgentOperationsFreezeRequest::new(
-            Uuid::from_u128(0xBC303),
-            Uuid::from_u128(0xBC304),
-            timestamp(4)?,
-        )?)?;
-        let request = crate::AgentBindingReservationRequest::new(
-            Uuid::from_u128(0xBC305),
-            activity,
-            AgentInstanceId::from_uuid(Uuid::from_u128(0xBC306)),
-            AgentSessionId::from_uuid(Uuid::from_u128(0xBC307)),
-            AuthenticatedPrincipal::TrustedStdio,
-            timestamp(5)?,
-        )?;
-        let reservation = store.reserve_agent_binding(&frozen, &request, timestamp(6)?)?;
-        let legacy_counts = ["agent_presence", "agent_events", "agent_inbox"]
-            .into_iter()
-            .map(|table| {
-                store
-                    .connection
-                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                        row.get::<_, i64>(0)
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(store);
-
-        let connection = Connection::open(layout.database_path())?;
-        // Drop the added column while every delegated-fence table it may be
-        // re-parsed against still exists.
-        remove_work_cut_schema(&connection)?;
-        remove_work_credit_column(&connection)?;
-        remove_delegated_effect_schema(&connection)?;
-        crate::workspace_agent_migration::install_legacy_fences(&connection)?;
-        // Schema 50 added the approval-authority freeze fences; the v36 shape
-        // must not carry them.
-        for (kind, name) in crate::workspace_agent_migration::approval_authority_schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        connection.pragma_update(None, "user_version", 36_i64)?;
-        crate::workspace_agent_migration::validate_schema(&connection)?;
-        let blocked_write = connection.execute(
-            "UPDATE agent_instances SET display_name = 'must remain fenced' WHERE agent_id = ?1",
-            params![attached.id().into_uuid().as_bytes()],
-        );
-        assert!(blocked_write.is_err(), "v36 freeze fence was not restored");
-        drop(connection);
-
-        let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(migrated.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(
-            migrated.agent_operations_freeze(frozen.migration_id())?,
-            Some(frozen)
-        );
-        assert_eq!(
-            migrated.agent_binding_reservation(request.request_id())?,
-            Some(reservation)
-        );
-        assert_eq!(migrated.get_agent(attached.id())?, Some(attached));
-        let migrated_counts = ["agent_presence", "agent_events", "agent_inbox"]
-            .into_iter()
-            .map(|table| {
-                migrated
-                    .connection
-                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                        row.get::<_, i64>(0)
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(migrated_counts, legacy_counts);
-        for table in [
-            "agent_operations_delegations",
-            "agent_binding_activations",
-            "agent_effect_outbox_entries",
-            "agent_effect_outbox_focus",
-            "agent_effect_outbox_transitions",
-            "agent_effect_outbox_recipients",
-        ] {
-            let count: i64 = migrated.connection.query_row(
-                &format!("SELECT COUNT(*) FROM {table}"),
-                [],
-                |row| row.get(0),
-            )?;
-            assert_eq!(count, 0, "new delegated object {table} must start empty");
-        }
-        drop(migrated);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
     fn operations_freeze_fences_stale_connections_and_survives_reopen()
     -> Result<(), Box<dyn std::error::Error>> {
         let (root, layout, mut store, activity) = store_with_activity("operations-freeze")?;
@@ -14964,42 +10355,6 @@ mod tests {
         drop(other);
         fs::remove_dir_all(root)?;
         fs::remove_dir_all(other_root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn v34_migration_preserves_participants_and_rejects_dropped_freeze_trigger()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, layout, store, activity) = store_with_activity("operations-upgrade")?;
-        let agent = migration_test_agent(store.workspace()?.id(), activity, 0xFB001)?;
-        crate::legacy_agent_seed::seed_agent(
-            &store.connection,
-            &agent,
-            Some(forge_domain::AgentEventId::from_uuid(Uuid::from_u128(
-                0xFB003,
-            ))),
-        )?;
-        drop(store);
-        let connection = Connection::open(layout.database_path())?;
-        remove_work_cut_schema(&connection)?;
-        remove_operations_migration_schema(&connection)?;
-        remove_work_credit_column(&connection)?;
-        connection.pragma_update(None, "user_version", 34)?;
-        drop(connection);
-        let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(migrated.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(migrated.get_agent(agent.id())?, Some(agent));
-        drop(migrated);
-        let connection = Connection::open(layout.database_path())?;
-        let (_, trigger) = crate::workspace_agent_migration::schema_objects()
-            .into_iter()
-            .find(|(kind, _)| *kind == "trigger")
-            .ok_or("trigger missing")?;
-        connection.execute_batch(&format!("DROP TRIGGER {trigger}"))?;
-        drop(connection);
-        assert!(WorkspaceStore::open_existing(&existing).is_err());
-        fs::remove_dir_all(root)?;
         Ok(())
     }
 
@@ -15949,378 +11304,6 @@ mod tests {
     }
 
     #[test]
-    fn coordinator_recovery_v50_migration_preserves_authority_without_inventing_receipts()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, layout, store, command) = goal_mutation_fixture("coordinator-recovery-v50")?;
-        let activity_id = command.actor().activity_id();
-        let before_activity = store.get_activity(activity_id)?;
-        let before_coordinator = store.get_activity_coordinator(activity_id)?;
-        let before_goal = store.get_goal(command.goal_id())?;
-        drop(store);
-        let connection = Connection::open(layout.database_path())?;
-        connection.pragma_update(None, "journal_mode", "DELETE")?;
-        remove_goal_creation_watermark_schema(&connection)?;
-        for (kind, name) in crate::workspace_coordinator_recovery::schema_objects() {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        connection.pragma_update(
-            None,
-            "user_version",
-            PREVIOUS_COORDINATOR_RECOVERY_SCHEMA_VERSION,
-        )?;
-        drop(connection);
-        let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-        assert!(matches!(
-            WorkspaceStore::inspect_existing_read_only(&existing),
-            Err(WorkspaceStoreError::OutdatedSchema {
-                actual: PREVIOUS_COORDINATOR_RECOVERY_SCHEMA_VERSION,
-                current: CURRENT_SCHEMA_VERSION
-            })
-        ));
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(migrated.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        crate::workspace_coordinator_recovery::validate_schema(&migrated.connection)?;
-        assert_eq!(migrated.get_activity(activity_id)?, before_activity);
-        assert_eq!(
-            migrated.get_activity_coordinator(activity_id)?,
-            before_coordinator
-        );
-        assert_eq!(migrated.get_goal(command.goal_id())?, before_goal);
-        assert!(
-            migrated
-                .coordinator_recovery_history(activity_id, 32)?
-                .is_empty()
-        );
-        drop(migrated);
-        let reopened = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(
-            reopened.get_activity_coordinator(activity_id)?,
-            before_coordinator
-        );
-        assert!(
-            reopened
-                .coordinator_recovery_history(activity_id, 32)?
-                .is_empty()
-        );
-        drop(reopened);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn previous_goal_mutation_receipt_schema_preserves_goals_without_fabrication()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, layout, mut store, activity_id) =
-            store_with_activity("goal-mutation-receipts-v48")?;
-        let workspace_id = store.workspace()?.id();
-        let goal = RegisteredGoal::create(
-            GoalId::from_uuid(Uuid::from_u128(0xD480)),
-            workspace_id,
-            activity_id,
-            GoalContract::new(
-                GoalObjective::new("Preserve the Goal across schema migration".to_owned())?,
-                vec![GoalStatement::new("No receipt row is inferred".to_owned())?],
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            )?,
-            timestamp(10)?,
-        );
-        let _ = workspace_goals::insert_goal(&mut store.connection, &goal)?;
-        drop(store);
-
-        let connection = Connection::open(layout.database_path())?;
-        connection.pragma_update(None, "journal_mode", "DELETE")?;
-        remove_goal_mutation_receipts_schema(&connection)?;
-        for (kind, name) in crate::workspace_agent_migration::approval_authority_schema_objects() {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        connection.pragma_update(
-            None,
-            "user_version",
-            PREVIOUS_GOAL_MUTATION_RECEIPTS_SCHEMA_VERSION,
-        )?;
-        drop(connection);
-
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace state layout disappeared before v48 fixture")?;
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(migrated.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(migrated.get_goal(goal.id())?, Some(goal));
-        let receipt_count: i64 = migrated.connection.query_row(
-            "SELECT COUNT(*) FROM goal_mutation_receipts",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(
-            receipt_count, 0,
-            "v48 migration must not fabricate receipts"
-        );
-        drop(migrated);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn previous_source_refs_schema_migrates_without_fabricating_refs()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, layout, store, activity_id) = store_with_activity("effect-fact-v47")?;
-        let workspace_id = store.workspace()?.id();
-        drop(store);
-
-        let migration = Uuid::from_u128(0xD470);
-        let destination = Uuid::from_u128(0xD471);
-        let assignment = Uuid::from_u128(0xD472);
-        let goal = Uuid::from_u128(0xD473);
-        let node = Uuid::from_u128(0xD474);
-        let target_agent = Uuid::from_u128(0xD475);
-        let connection = Connection::open(layout.database_path())?;
-        connection.pragma_update(None, "foreign_keys", true)?;
-        connection.execute(
-            "INSERT INTO effect_fact_outbox_entries(
-                migration_id, destination_id, workspace_id, fact_kind
-             ) VALUES(?1, ?2, ?3, 4)",
-            params![
-                migration.as_bytes(),
-                destination.as_bytes(),
-                workspace_id.into_uuid().as_bytes()
-            ],
-        )?;
-        let sequence = connection.last_insert_rowid();
-        connection.execute(
-            "INSERT INTO effect_fact_outbox_assignment_submitted(
-                outbox_sequence, migration_id, destination_id, workspace_id,
-                activity_id, assignment_id, goal_id, node_id, target_agent_id,
-                target_session_id, source_count, source_digests, source_kinds,
-                result_digest, submitted_at_ms
-             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, NULL, NULL, NULL, 12)",
-            params![
-                sequence,
-                migration.as_bytes(),
-                destination.as_bytes(),
-                workspace_id.into_uuid().as_bytes(),
-                activity_id.into_uuid().as_bytes(),
-                assignment.as_bytes(),
-                goal.as_bytes(),
-                node.as_bytes(),
-                target_agent.as_bytes(),
-                Option::<Vec<u8>>::None,
-            ],
-        )?;
-        connection.execute_batch(
-            "DROP TABLE effect_fact_outbox_assignment_submitted_source_ref;
-             ALTER TABLE effect_fact_outbox_assignment_submitted DROP COLUMN source_refs_recorded;",
-        )?;
-        remove_goal_mutation_receipts_schema(&connection)?;
-        for (kind, name) in crate::workspace_agent_migration::approval_authority_schema_objects() {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        connection.pragma_update(None, "user_version", PREVIOUS_SOURCE_REFS_SCHEMA_VERSION)?;
-        drop(connection);
-
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace state layout disappeared before v47 fixture")?;
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        let facts = migrated.effect_fact_outbox(0, 64)?;
-        assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].submitted_source_refs(), None);
-        let marker: i64 = migrated.connection.query_row(
-            "SELECT source_refs_recorded FROM effect_fact_outbox_assignment_submitted",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(marker, 0);
-        let child_count: i64 = migrated.connection.query_row(
-            "SELECT COUNT(*) FROM effect_fact_outbox_assignment_submitted_source_ref",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(child_count, 0);
-        drop(migrated);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn previous_effect_fact_schema_migrates_additively_without_fabrication()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, layout, store, activity_id) = store_with_activity("effect-fact-v39")?;
-        assert_eq!(store.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        assert!(store.effect_fact_outbox(0, 64)?.is_empty());
-        drop(store);
-
-        let base = crate::workspace_effect_fact_outbox::base_schema_objects();
-        let change_set = crate::workspace_effect_fact_outbox::change_set_schema_objects();
-        let work_credit = crate::workspace_effect_fact_outbox::work_credit_schema_objects();
-        let offered = crate::workspace_effect_fact_outbox::assignment_offered_schema_objects();
-        let submitted = crate::workspace_effect_fact_outbox::assignment_submitted_schema_objects();
-        let semantic = crate::workspace_semantic_events::schema_objects();
-        let admission = crate::workspace_admission_envelopes::schema_objects();
-
-        // The v39 outbox introduction arm creates the full current outbox shape
-        // (header plus all five payload tables) and the semantic event stream
-        // in one additive step.
-        downgrade_and_migrate(
-            &layout,
-            activity_id,
-            &concat_objects(&[
-                &base,
-                &change_set,
-                &work_credit,
-                &offered,
-                &submitted,
-                &semantic,
-                &admission,
-            ]),
-            true,
-            false,
-            39,
-            0,
-            "v39 -> current",
-        )?;
-        // A v40 database (effect facts without the ChangeSet payload table)
-        // gains exactly the missing tables.
-        downgrade_and_migrate(
-            &layout,
-            activity_id,
-            &concat_objects(&[
-                &change_set,
-                &work_credit,
-                &offered,
-                &submitted,
-                &semantic,
-                &admission,
-            ]),
-            true,
-            false,
-            40,
-            0,
-            "v40 -> current",
-        )?;
-        // A v41 database (ChangeSet facts without the assignment-review
-        // payload table or the WorkCredit budget column) gains exactly the
-        // missing column and tables, without rewriting assignment history.
-        downgrade_and_migrate(
-            &layout,
-            activity_id,
-            &concat_objects(&[&work_credit, &offered, &submitted, &semantic, &admission]),
-            true,
-            true,
-            41,
-            0,
-            "v41 -> current",
-        )?;
-        // A v42 database (WorkCredit facts without the assignment-offered
-        // payload table) gains both post-v42 payload tables on the direct
-        // path to the current schema.
-        downgrade_and_migrate(
-            &layout,
-            activity_id,
-            &concat_objects(&[&offered, &submitted, &semantic, &admission]),
-            false,
-            true,
-            42,
-            0,
-            "v42 -> current",
-        )?;
-        let previous_facts = seed_offered_fact_for_migration(&layout, activity_id)?;
-        // A v43 database (assignment-offered facts without the submitted
-        // payload table) gains only the new table.
-        downgrade_and_migrate(
-            &layout,
-            activity_id,
-            &concat_objects(&[&submitted, &semantic, &admission]),
-            false,
-            true,
-            43,
-            1,
-            "v43 -> current",
-        )?;
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace state layout disappeared after v43 migration")?;
-        let reopened = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(reopened.effect_fact_outbox(0, 64)?, previous_facts);
-        drop(reopened);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn previous_semantic_events_schema_migrates_additively_without_fabrication()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, layout, store, activity_id) = store_with_activity("semantic-events-v44")?;
-        assert_eq!(store.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        let workspace = store.workspace()?.id();
-        assert_eq!(
-            store.semantic_events_page(workspace, 0, 64)?.events().len(),
-            0
-        );
-        drop(store);
-
-        // A v44 database predates the semantic event stream: drop exactly the
-        // new objects, set the previous version, and migrate back. Workspace
-        // state and delegated effect facts must be preserved without
-        // fabricating events.
-        let semantic = crate::workspace_semantic_events::schema_objects();
-        let admission = crate::workspace_admission_envelopes::schema_objects();
-        let connection = Connection::open(layout.database_path())?;
-        remove_assignment_submitted_source_refs_from(&connection)?;
-        drop(connection);
-        downgrade_and_migrate(
-            &layout,
-            activity_id,
-            &concat_objects(&[&semantic, &admission]),
-            false,
-            true,
-            44,
-            0,
-            "v44 -> current",
-        )?;
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace state layout disappeared before v44 fixture")?;
-        let reopened = WorkspaceStore::open_existing(&existing)?;
-        let page = reopened.semantic_events_page(workspace, 0, 64)?;
-        assert_eq!(
-            page.events().len(),
-            0,
-            "migration must not fabricate events"
-        );
-        assert_eq!(page.high_water(), 0);
-        assert_eq!(page.retained_low(), 0);
-        drop(reopened);
-
-        // A v45 database with one seeded event loses only the dropped stream
-        // objects; the migration must not reinvent the seeded row.
-        seed_semantic_event_for_migration(&layout, workspace)?;
-        let connection = Connection::open(layout.database_path())?;
-        for (kind, name) in semantic.iter().chain(admission.iter()).rev() {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        remove_assignment_submitted_source_refs_from(&connection)?;
-        remove_change_set_producer_columns_from(&connection)?;
-        remove_goal_mutation_receipts_schema(&connection)?;
-        for (kind, name) in crate::workspace_agent_migration::approval_authority_schema_objects() {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        connection.pragma_update(None, "user_version", 44_i64)?;
-        drop(connection);
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace state layout disappeared before v44 seeded fixture")?;
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(migrated.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        let page = migrated.semantic_events_page(workspace, 0, 64)?;
-        assert_eq!(
-            page.events().len(),
-            0,
-            "migration must not fabricate the dropped seeded event"
-        );
-        drop(migrated);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
     fn goal_transition_appends_monotonic_semantic_events_atomically()
     -> Result<(), Box<dyn std::error::Error>> {
         let (root, layout, mut store, activity_id) = store_with_activity("semantic-events-flow")?;
@@ -16420,1327 +11403,6 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM semantic_events", [], |row| row.get(0))?;
         assert_eq!(event_count, 2, "rollback must not leave a partial event");
         drop(store);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    /// Seed one semantic event row plus its high-water meta row exactly as a
-    /// v45 writer would, through the raw connection, for migration fixtures.
-    fn seed_semantic_event_for_migration(
-        layout: &WorkspaceStateLayout,
-        workspace_id: WorkspaceId,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace state layout disappeared before semantic event seed")?;
-        let seeded = WorkspaceStore::open_existing(&existing)?;
-        seeded.connection.execute(
-            "INSERT INTO semantic_events(
-                sequence, workspace_id, event_kind, subject_goal_id, subject_dag_revision,
-                subject_node_id, subject_execution_id, subject_change_set_id, subject_diff_id,
-                subject_verification, revision, payload_digest, observed_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, NULL, NULL, NULL, NULL, NULL, NULL, ?5, ?6, ?7)",
-            params![
-                1_i64,
-                workspace_id.into_uuid().as_bytes(),
-                "goal_created",
-                workspace_id.into_uuid().as_bytes(),
-                1_i64,
-                [7_u8; 32],
-                8_i64,
-            ],
-        )?;
-        seeded.connection.execute(
-            "INSERT INTO semantic_events_meta(workspace_id, high_water_seq, retained_low)
-             VALUES (?1, 1, 0)",
-            params![workspace_id.into_uuid().as_bytes()],
-        )?;
-        Ok(())
-    }
-
-    fn seed_offered_fact_for_migration(
-        layout: &WorkspaceStateLayout,
-        activity_id: ActivityId,
-    ) -> Result<Vec<crate::EffectFactOutboxEntry>, Box<dyn std::error::Error>> {
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace state layout disappeared before v43 fixture")?;
-        let seeded = WorkspaceStore::open_existing(&existing)?;
-        let workspace_uuid = seeded.workspace()?.id().into_uuid();
-        let activity_uuid = activity_id.into_uuid();
-        let migration_uuid = Uuid::from_u128(0xD440);
-        let destination_uuid = Uuid::from_u128(0xD441);
-        let assignment_uuid = Uuid::from_u128(0xD442);
-        let goal_uuid = Uuid::from_u128(0xD443);
-        let node_uuid = Uuid::from_u128(0xD444);
-        let target_agent_uuid = Uuid::from_u128(0xD445);
-        seeded.connection.execute(
-            "INSERT INTO effect_fact_outbox_entries(
-                migration_id, destination_id, workspace_id, fact_kind
-             ) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                migration_uuid.as_bytes(),
-                destination_uuid.as_bytes(),
-                workspace_uuid.as_bytes(),
-                3_i64,
-            ],
-        )?;
-        let sequence = seeded.connection.last_insert_rowid();
-        seeded.connection.execute(
-            "INSERT INTO effect_fact_outbox_assignment_offered(
-                outbox_sequence, migration_id, destination_id, workspace_id,
-                activity_id, assignment_id, goal_id, node_id, target_agent_id,
-                target_session_id, credit_budget, offered_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                sequence,
-                migration_uuid.as_bytes(),
-                destination_uuid.as_bytes(),
-                workspace_uuid.as_bytes(),
-                activity_uuid.as_bytes(),
-                assignment_uuid.as_bytes(),
-                goal_uuid.as_bytes(),
-                node_uuid.as_bytes(),
-                target_agent_uuid.as_bytes(),
-                Option::<Vec<u8>>::None,
-                1_i64,
-                8_i64,
-            ],
-        )?;
-        Ok(seeded.effect_fact_outbox(0, 64)?)
-    }
-
-    #[test]
-    fn assignment_submitted_schema_rejects_damaged_previous_and_current_shapes()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, layout, store, _) = store_with_activity("submitted-shape-current")?;
-        drop(store);
-        let (_, submitted_table) =
-            crate::workspace_effect_fact_outbox::assignment_submitted_schema_objects()[0];
-        let connection = Connection::open(layout.database_path())?;
-        connection.execute_batch(&format!("DROP TABLE {submitted_table}"))?;
-        drop(connection);
-        let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-        assert!(matches!(
-            WorkspaceStore::open_existing(&existing),
-            Err(WorkspaceStoreError::DamagedSchema { .. })
-        ));
-        fs::remove_dir_all(root)?;
-
-        let (root, layout, store, _) = store_with_activity("submitted-shape-previous")?;
-        drop(store);
-        let (_, offered_table) =
-            crate::workspace_effect_fact_outbox::assignment_offered_schema_objects()[0];
-        let (_, submitted_table) =
-            crate::workspace_effect_fact_outbox::assignment_submitted_schema_objects()[0];
-        let connection = Connection::open(layout.database_path())?;
-        connection.execute_batch(&format!(
-            "DROP TABLE {submitted_table}; DROP TABLE {offered_table}"
-        ))?;
-        connection.pragma_update(
-            None,
-            "user_version",
-            PREVIOUS_ASSIGNMENT_SUBMITTED_SCHEMA_VERSION,
-        )?;
-        drop(connection);
-        let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-        assert!(matches!(
-            WorkspaceStore::open_existing(&existing),
-            Err(WorkspaceStoreError::DamagedSchema { .. })
-        ));
-        let connection = Connection::open(layout.database_path())?;
-        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, PREVIOUS_ASSIGNMENT_SUBMITTED_SCHEMA_VERSION);
-        let submitted_exists: i64 = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
-            params![submitted_table],
-            |row| row.get(0),
-        )?;
-        assert_eq!(submitted_exists, 0);
-        drop(connection);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    /// Degrade the current database to `version` by removing exactly the
-    /// outbox objects that version predates, then migrate it back and prove
-    /// the additive step preserved state without fabricating facts.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    fn downgrade_and_migrate(
-        layout: &WorkspaceStateLayout,
-        activity_id: ActivityId,
-        objects: &[(&'static str, &'static str)],
-        remove_credit_column: bool,
-        remove_change_set_producer_columns: bool,
-        version: i64,
-        expected_effect_facts: usize,
-        label: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let connection = Connection::open(layout.database_path())?;
-        connection.pragma_update(None, "foreign_keys", true)?;
-        remove_goal_mutation_receipts_schema(&connection)?;
-        // Every downgraded target here predates schema 50, so the
-        // approval-authority freeze fences must not remain either.
-        for (kind, name) in crate::workspace_agent_migration::approval_authority_schema_objects() {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        for (kind, name) in objects.iter().rev() {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        if remove_credit_column {
-            remove_work_credit_column(&connection)?;
-        }
-        if remove_change_set_producer_columns {
-            remove_change_set_producer_columns_from(&connection)?;
-        }
-        connection.pragma_update(None, "user_version", version)?;
-        drop(connection);
-
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or_else(|| format!("Workspace state layout disappeared before {label}"))?;
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(migrated.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(
-            migrated
-                .get_activity(activity_id)?
-                .map(|activity| activity.id()),
-            Some(activity_id),
-            "{label} must preserve pre-existing Workspace state"
-        );
-        assert_eq!(
-            migrated.effect_fact_outbox(0, 64)?.len(),
-            expected_effect_facts,
-            "{label} must preserve source facts without fabrication"
-        );
-        let submitted_count: i64 = migrated.connection.query_row(
-            "SELECT COUNT(*) FROM effect_fact_outbox_assignment_submitted",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(
-            submitted_count, 0,
-            "{label} must not fabricate submitted facts"
-        );
-        drop(migrated);
-        Ok(())
-    }
-
-    fn concat_objects(
-        parts: &[&[(&'static str, &'static str)]],
-    ) -> Vec<(&'static str, &'static str)> {
-        parts.iter().flat_map(|part| part.iter().copied()).collect()
-    }
-
-    fn install_delegation_seal(
-        store: &mut WorkspaceStore,
-        seed: u128,
-        at: i64,
-    ) -> Result<crate::AgentOperationsDelegation, Box<dyn std::error::Error>> {
-        let freeze = store.freeze_agent_operations(&crate::AgentOperationsFreezeRequest::new(
-            Uuid::from_u128(seed),
-            Uuid::from_u128(seed + 1),
-            timestamp(at)?,
-        )?)?;
-        Ok(store.delegate_agent_operations(&freeze, [0x5C; 32], timestamp(at + 1)?)?)
-    }
-
-    struct FileFactFixture {
-        root: PathBuf,
-        layout: WorkspaceStateLayout,
-        store: WorkspaceStore,
-        activity: RegisteredActivity,
-        owner: RuntimeInstanceId,
-    }
-
-    struct DelegatedFileFactFixture {
-        fixture: FileFactFixture,
-        delegation: crate::AgentOperationsDelegation,
-    }
-
-    fn delegated_file_fixture(
-        label: &str,
-        seed: u128,
-    ) -> Result<DelegatedFileFactFixture, Box<dyn std::error::Error>> {
-        let mut fixture = file_fact_fixture(label, seed)?;
-        let delegation = install_delegation_seal(&mut fixture.store, seed + 0x10, 20)?;
-        Ok(DelegatedFileFactFixture {
-            fixture,
-            delegation,
-        })
-    }
-
-    fn file_fact_fixture(
-        label: &str,
-        seed: u128,
-    ) -> Result<FileFactFixture, Box<dyn std::error::Error>> {
-        let root = unique_root(label)?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        let workspace_command = command(&layout, workspace_id(seed), location_id(seed + 1), 1)?;
-        let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-        let owner = runtime_id(seed + 2);
-        let activity = store.bootstrap_activity(&BootstrapActivity::new(
-            activity_id(seed + 3),
-            workspace_command.id(),
-            WorkspaceRevision::INITIAL,
-            owner,
-            timestamp(1_000)?,
-            timestamp(10)?,
-        ))?;
-        Ok(FileFactFixture {
-            root,
-            layout,
-            store,
-            activity,
-            owner,
-        })
-    }
-
-    struct SeededFileMutation {
-        identity: FileMutationIdentity,
-    }
-
-    struct FileMutationSeed {
-        identity: FileMutationIdentity,
-        path: &'static str,
-        kind: FileMutationKind,
-        precondition: FilePrecondition,
-        intended_hash: Option<FileContentHash>,
-        pre_state: FilePathState,
-        goal_seed: u128,
-        authority_seed: u128,
-        observed_at: i64,
-    }
-
-    fn seed_and_begin_file_mutation(
-        store: &mut WorkspaceStore,
-        workspace: WorkspaceId,
-        activity: &RegisteredActivity,
-        owner: RuntimeInstanceId,
-        seed: &FileMutationSeed,
-    ) -> Result<SeededFileMutation, Box<dyn std::error::Error>> {
-        let begin = BeginFileMutation::new(
-            seed.identity,
-            FileMutationScope::new(
-                workspace,
-                WorkspaceRevision::INITIAL,
-                activity.id(),
-                owner,
-                activity.lease_revision(),
-            ),
-            FileMutationPlan::new(
-                WorkspaceRelativePath::new(PathBuf::from(seed.path))?,
-                seed.kind,
-                seed.precondition,
-            ),
-            seed.intended_hash,
-            seed.pre_state,
-            timestamp(seed.observed_at)?,
-        )?;
-        let diff_begin = summary_diff_intent(&begin)?;
-        let goal = insert_file_test_goal_seeded(store, workspace, activity.id(), seed.goal_seed)?;
-        let authority = seed_test_source_write_authority(
-            store,
-            workspace,
-            activity,
-            goal,
-            begin.path(),
-            seed.authority_seed,
-        )?;
-        assert_eq!(
-            store
-                .begin_file_mutation(&begin, &diff_begin, authority)?
-                .status(),
-            BeginFileMutationStatus::Started
-        );
-        Ok(SeededFileMutation {
-            identity: seed.identity,
-        })
-    }
-
-    struct TreeIntentFixture {
-        draft: TreeChangeSetDraft,
-        intent: TreeChangeSetIntent,
-        diff_begin: BeginDiffEvidence,
-        completion: CompleteDiffEvidence,
-        path: WorkspaceRelativePath,
-    }
-
-    fn tree_update_intent_fixture(
-        workspace: WorkspaceId,
-        activity_id: ActivityId,
-        owner: RuntimeInstanceId,
-        lease_revision: ActivityLeaseRevision,
-        change_set_id: ChangeSetId,
-        mutation_id: TreeMutationId,
-    ) -> Result<TreeIntentFixture, Box<dyn std::error::Error>> {
-        let path = WorkspaceRelativePath::new(PathBuf::from("src/tree.rs"))?;
-        let diff_id = DiffId::for_change_set(change_set_id);
-        let expected_hash = FileContentHash::from_bytes([8; FileContentHash::BYTE_LEN]);
-        let intended_hash = FileContentHash::from_bytes([9; FileContentHash::BYTE_LEN]);
-        let attribution = ChangeSetAttribution::new(
-            change_set_id,
-            workspace,
-            WorkspaceRevision::INITIAL,
-            activity_id,
-            owner,
-            lease_revision,
-        );
-        let draft = TreeChangeSetDraft::new(&[TreeMutationDraft::new(
-            mutation_id,
-            TreeMutationPlan::UpdateFile {
-                path: path.clone(),
-                expected_hash,
-                intended_hash,
-            },
-        )])?;
-        let intent = TreeChangeSetIntent::from_draft(attribution, &draft, timestamp(30)?)?;
-        let compressed_hash = DiffPayloadHash::from_bytes([11; 32]);
-        let uncompressed_hash = DiffPayloadHash::from_bytes([12; 32]);
-        let final_relative_path =
-            DiffArtifactRelativePath::new(PathBuf::from(format!("diffs/diff_{diff_id}.diff.zst")))?;
-        let diff_begin = BeginDiffEvidence::new(
-            DiffAttribution::for_tree_change_set(diff_id, workspace, activity_id, change_set_id),
-            intent.diff_entries().to_vec(),
-            DiffPayloadProjection::IntentText {
-                pending_relative_path: DiffArtifactRelativePath::new(PathBuf::from(format!(
-                    "diffs/.diff-{diff_id}.pending"
-                )))?,
-                final_relative_path: final_relative_path.clone(),
-                compressed_hash,
-                uncompressed_hash,
-                compressed_size: DiffByteCount::new(20),
-                uncompressed_size: DiffByteCount::new(40),
-            },
-            timestamp(30)?,
-            DiffContractVersions::V2,
-        )?;
-        let completion = CompleteDiffEvidence::new(
-            diff_id,
-            DiffRevision::INITIAL,
-            DiffPayloadProjection::Ready {
-                relative_path: final_relative_path,
-                compressed_hash,
-                uncompressed_hash,
-                compressed_size: DiffByteCount::new(20),
-                uncompressed_size: DiffByteCount::new(40),
-            },
-            timestamp(31)?,
-        )?;
-        Ok(TreeIntentFixture {
-            draft,
-            intent,
-            diff_begin,
-            completion,
-            path,
-        })
-    }
-
-    fn fabricated_terminal_change_set(
-        change_set_id: ChangeSetId,
-        workspace: WorkspaceId,
-        activity: ActivityId,
-        owner: RuntimeInstanceId,
-        lease_revision: ActivityLeaseRevision,
-        observed_at: i64,
-    ) -> Result<RegisteredChangeSet, Box<dyn std::error::Error>> {
-        Ok(RegisteredChangeSet::from_parts(
-            ChangeSetAttribution::new(
-                change_set_id,
-                workspace,
-                WorkspaceRevision::INITIAL,
-                activity,
-                owner,
-                lease_revision,
-            ),
-            ChangeSetState::Applied,
-            ChangeSetTimestamps::new(timestamp(observed_at)?, timestamp(observed_at + 1)?),
-            ChangeSetRevision::INITIAL,
-            None,
-        ))
-    }
-
-    fn fabricated_terminal_diff(
-        diff_id: DiffId,
-        workspace: WorkspaceId,
-        activity: ActivityId,
-        change_set_id: ChangeSetId,
-        revision: i64,
-    ) -> Result<RegisteredDiffEvidence, Box<dyn std::error::Error>> {
-        Ok(RegisteredDiffEvidence::from_parts(
-            DiffAttribution::for_file_mutation(
-                diff_id,
-                workspace,
-                activity,
-                change_set_id,
-                FileMutationId::from_uuid(Uuid::from_u128(0xF121)),
-            ),
-            vec![DiffEntrySummary::new(
-                DiffEntrySubject::File,
-                WorkspaceRelativePath::new(PathBuf::from("src/lib.rs"))?,
-                None,
-                DiffChangeKind::Created,
-                DiffLineCount::new(1),
-                DiffLineCount::new(0),
-            )?],
-            DiffPayloadProjection::SummaryOnly {
-                render_kind: DiffRenderKind::Binary,
-            },
-            DiffEvidenceTimestamps::new(timestamp(30)?, timestamp(31)?),
-            DiffContractVersions::V1,
-            DiffRevision::new(revision)?,
-        ))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn assert_replayed_change_set_fact(
-        fact: &crate::ChangeSetTerminalEffectFact,
-        change_set_id: ChangeSetId,
-        workspace: WorkspaceId,
-        activity_id: ActivityId,
-        owner: RuntimeInstanceId,
-        lease_revision: ActivityLeaseRevision,
-        diff_id: DiffId,
-        producer_agent: AgentInstanceId,
-        producer_session: AgentSessionId,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(fact.change_set_id(), change_set_id);
-        assert_eq!(fact.workspace_id(), workspace);
-        assert_eq!(fact.workspace_revision(), WorkspaceRevision::INITIAL);
-        assert_eq!(fact.activity_id(), activity_id);
-        assert_eq!(fact.runtime_instance_id(), owner);
-        assert_eq!(fact.activity_lease_revision(), lease_revision);
-        assert_eq!(fact.change_set_revision(), ChangeSetRevision::INITIAL);
-        assert_eq!(fact.state(), ChangeSetState::Applied);
-        assert_eq!(fact.failure_code(), None);
-        assert_eq!(fact.diff_id(), diff_id);
-        assert_eq!(fact.diff_state(), DiffEvidenceState::SummaryOnly);
-        assert_eq!(fact.diff_revision(), DiffRevision::new(2)?);
-        assert_eq!(fact.observed_at(), timestamp(31)?);
-        assert_eq!(
-            fact.producer_agent_id(),
-            Some(producer_agent),
-            "the kind-1 fact must carry the Writer Lease holder as producer"
-        );
-        assert_eq!(fact.producer_session_id(), Some(producer_session));
-        Ok(())
-    }
-
-    fn assert_change_set_facts_are_workspace_scoped() -> Result<(), Box<dyn std::error::Error>> {
-        // Facts stay inside their Workspace scope: another bound Workspace
-        // observes none of them.
-        let other_root = unique_root("changeset-fact-other-workspace")?;
-        let other_layout = WorkspaceStateLayout::initialize(&other_root)?;
-        let other_command = command(&other_layout, workspace_id(0xF3F0), location_id(0xF3F1), 1)?;
-        let other_store = WorkspaceStore::open(&other_layout, &other_command)?;
-        assert!(other_store.effect_fact_outbox(0, 64)?.is_empty());
-        drop(other_store);
-        fs::remove_dir_all(other_root)?;
-        Ok(())
-    }
-
-    fn assert_terminal_change_set_fact(
-        entry: &crate::EffectFactOutboxEntry,
-        change_set_id: ChangeSetId,
-        state: ChangeSetState,
-        failure_code: Option<FileMutationFailureCode>,
-        diff_state: DiffEvidenceState,
-        observed_at: i64,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        match entry.fact() {
-            crate::EffectFact::ChangeSetTerminal(fact) => {
-                assert_eq!(fact.change_set_id(), change_set_id);
-                assert_eq!(fact.state(), state);
-                assert_eq!(fact.failure_code(), failure_code);
-                assert_eq!(fact.diff_state(), diff_state);
-                assert_eq!(fact.change_set_revision(), ChangeSetRevision::new(2)?);
-                assert_eq!(fact.diff_revision(), DiffRevision::new(2)?);
-                assert_eq!(fact.observed_at(), timestamp(observed_at)?);
-            }
-            crate::EffectFact::ExecutionTerminal(_) => {
-                unreachable!("unexpected execution fact")
-            }
-            crate::EffectFact::AssignmentReviewed(_) => {
-                unreachable!("file work must not produce an assignment-review fact")
-            }
-            crate::EffectFact::AssignmentOffered(_) => {
-                unreachable!("file work must not produce an assignment-offer fact")
-            }
-            crate::EffectFact::AssignmentSubmitted(_) => {
-                unreachable!("file work must not produce an assignment-submission fact")
-            }
-            crate::EffectFact::DagSettled(_) => {
-                unreachable!("file work must not produce a dag-settled fact")
-            }
-            crate::EffectFact::SwarmSettled(_) => {
-                unreachable!("file work must not produce a swarm-settled fact")
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn change_set_effect_fact_exact_replay_is_idempotent_and_conflicts_on_change()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let delegated = delegated_file_fixture("changeset-fact-replay", 0xF100)?;
-        let FileFactFixture {
-            root,
-            layout,
-            store,
-            activity,
-            owner,
-        } = delegated.fixture;
-        let delegation = delegated.delegation;
-        let workspace = workspace_id(0xF100);
-        let change_set_id = ChangeSetId::from_uuid(Uuid::from_u128(0xF120));
-        let diff_id = DiffId::for_change_set(change_set_id);
-        let terminal = fabricated_terminal_change_set(
-            change_set_id,
-            workspace,
-            activity.id(),
-            owner,
-            activity.lease_revision(),
-            30,
-        )?;
-        let diff = fabricated_terminal_diff(diff_id, workspace, activity.id(), change_set_id, 2)?;
-
-        let mut fact_connection = Connection::open(layout.database_path())?;
-        fact_connection.pragma_update(None, "foreign_keys", true)?;
-        let fact_transaction =
-            fact_connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let producer = forge_domain::ChangeSetProducer::new(
-            AgentInstanceId::from_uuid(Uuid::from_u128(0xF126)),
-            AgentSessionId::from_uuid(Uuid::from_u128(0xF127)),
-        );
-        crate::workspace_effect_fact_outbox::append_change_set_terminal(
-            &fact_transaction,
-            &terminal,
-            &diff,
-            producer,
-        )?;
-        crate::workspace_effect_fact_outbox::append_change_set_terminal(
-            &fact_transaction,
-            &terminal,
-            &diff,
-            producer,
-        )?;
-        fact_transaction.commit()?;
-
-        let effect_facts = store.effect_fact_outbox(0, 64)?;
-        assert_eq!(
-            effect_facts.len(),
-            1,
-            "exact replay must not duplicate facts"
-        );
-        let effect_entry = &effect_facts[0];
-        assert_eq!(effect_entry.migration_id(), delegation.migration_id());
-        assert_eq!(effect_entry.destination_id(), delegation.destination_id());
-        assert_eq!(effect_entry.workspace_id(), workspace);
-        match effect_entry.fact() {
-            crate::EffectFact::ChangeSetTerminal(fact) => assert_replayed_change_set_fact(
-                fact,
-                change_set_id,
-                workspace,
-                activity.id(),
-                owner,
-                activity.lease_revision(),
-                diff_id,
-                AgentInstanceId::from_uuid(Uuid::from_u128(0xF126)),
-                AgentSessionId::from_uuid(Uuid::from_u128(0xF127)),
-            )?,
-            crate::EffectFact::ExecutionTerminal(_) => {
-                unreachable!("ChangeSet work must not produce an execution fact")
-            }
-            crate::EffectFact::AssignmentReviewed(_) => {
-                unreachable!("file work must not produce an assignment-review fact")
-            }
-            crate::EffectFact::AssignmentOffered(_) => {
-                unreachable!("file work must not produce an assignment-offer fact")
-            }
-            crate::EffectFact::AssignmentSubmitted(_) => {
-                unreachable!("file work must not produce an assignment-submission fact")
-            }
-            crate::EffectFact::DagSettled(_) => {
-                unreachable!("file work must not produce a dag-settled fact")
-            }
-            crate::EffectFact::SwarmSettled(_) => {
-                unreachable!("file work must not produce a swarm-settled fact")
-            }
-        }
-        assert!(
-            store
-                .effect_fact_outbox(effect_entry.sequence(), 64)?
-                .is_empty(),
-            "the source cursor must advance strictly after the observed fact"
-        );
-
-        let changed_diff =
-            fabricated_terminal_diff(diff_id, workspace, activity.id(), change_set_id, 3)?;
-        let conflict_transaction =
-            fact_connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        assert!(matches!(
-            crate::workspace_effect_fact_outbox::append_change_set_terminal(
-                &conflict_transaction,
-                &terminal,
-                &changed_diff,
-                producer,
-            ),
-            Err(crate::EffectFactOutboxError::ReplayConflict)
-        ));
-        drop(conflict_transaction);
-        drop(fact_connection);
-        assert_eq!(
-            store.effect_fact_outbox(0, 64)?.len(),
-            1,
-            "conflicting replay must not add a fact"
-        );
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn change_set_producer_columns_migrate_additively_and_stay_exact()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let FileFactFixture {
-            root,
-            layout,
-            mut store,
-            activity,
-            owner,
-        } = file_fact_fixture("changeset-producer-migration", 0xF500)?;
-        let workspace = workspace_id(0xF500);
-        let producer = ChangeSetProducer::new(
-            AgentInstanceId::from_uuid(Uuid::from_u128(0xF520)),
-            AgentSessionId::from_uuid(Uuid::from_u128(0xF522)),
-        );
-        // Seed and begin before the delegation seal freezes the writer tables;
-        // the terminal fact append itself requires the sealed delegation.
-        let applied = seed_and_begin_file_mutation(
-            &mut store,
-            workspace,
-            &activity,
-            owner,
-            &FileMutationSeed {
-                identity: FileMutationIdentity::new(
-                    ChangeSetId::from_uuid(Uuid::from_u128(0xF504)),
-                    FileMutationId::from_uuid(Uuid::from_u128(0xF505)),
-                ),
-                path: "src/lib.rs",
-                kind: FileMutationKind::Create,
-                precondition: FilePrecondition::Absent,
-                intended_hash: Some(FileContentHash::from_bytes([7; FileContentHash::BYTE_LEN])),
-                pre_state: FilePathState::Absent,
-                goal_seed: 0xF506,
-                authority_seed: 0xF520,
-                observed_at: 20,
-            },
-        )?;
-        let delegation = install_delegation_seal(&mut store, 0xF510, 20)?;
-        let (file_completion, diff_completion) = summary_completion(
-            applied.identity,
-            FileContentHash::from_bytes([7; FileContentHash::BYTE_LEN]),
-            21,
-        )?;
-        let record = store.complete_file_mutation(&file_completion, &diff_completion, producer)?;
-        assert_eq!(record.change_set().state(), ChangeSetState::Applied);
-        assert_eq!(
-            store.effect_fact_outbox(0, 64)?[0].migration_id(),
-            delegation.migration_id()
-        );
-        assert_eq!(store.effect_fact_outbox(0, 64)?.len(), 1);
-        drop(store);
-
-        // Downgrade in place: drop the producer columns and claim v46. The
-        // durable fact row survives with a NULL producer.
-        let raw = Connection::open(layout.database_path())?;
-        raw.pragma_update(None, "foreign_keys", true)?;
-        raw.execute_batch(
-            "ALTER TABLE effect_fact_outbox_change_set DROP COLUMN producer_agent_id;
-             ALTER TABLE effect_fact_outbox_change_set DROP COLUMN producer_session_id;",
-        )?;
-        remove_assignment_submitted_source_refs_from(&raw)?;
-        remove_goal_mutation_receipts_schema(&raw)?;
-        for (kind, name) in crate::workspace_agent_migration::approval_authority_schema_objects() {
-            raw.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        raw.pragma_update(None, "user_version", 46_i64)?;
-        drop(raw);
-
-        let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-            .ok_or("Workspace state layout disappeared before v46 fixture")?;
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(migrated.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
-        let facts = migrated.effect_fact_outbox(0, 64)?;
-        assert_eq!(
-            facts.len(),
-            1,
-            "the v46 -> v47 migration must preserve durable facts"
-        );
-        match facts[0].fact() {
-            crate::EffectFact::ChangeSetTerminal(fact) => {
-                assert_eq!(
-                    fact.producer_agent_id(),
-                    None,
-                    "legacy pre-attribution rows decode without a producer"
-                );
-                assert_eq!(fact.producer_session_id(), None);
-            }
-            _ => unreachable!("unexpected fact kind"),
-        }
-
-        // A legacy row can never be re-admitted under the attribution
-        // contract: the retry conflicts instead of fabricating a producer.
-        let terminal = fabricated_terminal_change_set(
-            ChangeSetId::from_uuid(Uuid::from_u128(0xF504)),
-            workspace,
-            activity.id(),
-            owner,
-            activity.lease_revision(),
-            30,
-        )?;
-        let diff = fabricated_terminal_diff(
-            DiffId::for_change_set(ChangeSetId::from_uuid(Uuid::from_u128(0xF504))),
-            workspace,
-            activity.id(),
-            ChangeSetId::from_uuid(Uuid::from_u128(0xF504)),
-            2,
-        )?;
-        let mut raw = Connection::open(layout.database_path())?;
-        raw.pragma_update(None, "foreign_keys", true)?;
-        let transaction = raw.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        assert!(matches!(
-            crate::workspace_effect_fact_outbox::append_change_set_terminal(
-                &transaction,
-                &terminal,
-                &diff,
-                producer,
-            ),
-            Err(crate::EffectFactOutboxError::ReplayConflict)
-        ));
-        drop(transaction);
-        drop(raw);
-        assert_eq!(
-            migrated.effect_fact_outbox(0, 64)?.len(),
-            1,
-            "legacy replay conflict must not add a fact"
-        );
-        drop(migrated);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn change_set_fact_append_failure_rolls_back_file_terminalization()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let FileFactFixture {
-            root,
-            layout,
-            mut store,
-            activity,
-            owner,
-        } = file_fact_fixture("changeset-fact-rollback", 0xF200)?;
-        let post_hash = FileContentHash::from_bytes([7; FileContentHash::BYTE_LEN]);
-        let seeded = seed_and_begin_file_mutation(
-            &mut store,
-            workspace_id(0xF200),
-            &activity,
-            owner,
-            &FileMutationSeed {
-                identity: FileMutationIdentity::new(
-                    ChangeSetId::from_uuid(Uuid::from_u128(0xF204)),
-                    FileMutationId::from_uuid(Uuid::from_u128(0xF205)),
-                ),
-                path: "src/lib.rs",
-                kind: FileMutationKind::Create,
-                precondition: FilePrecondition::Absent,
-                intended_hash: Some(post_hash),
-                pre_state: FilePathState::Absent,
-                goal_seed: 0xF206,
-                authority_seed: 0xF220,
-                observed_at: 20,
-            },
-        )?;
-
-        // Remove the delegation authority the fact protocol depends on while the
-        // database still claims a current schema. Terminalization must fail
-        // closed and roll back the ChangeSet/Diff terminal state with it.
-        let raw = Connection::open(layout.database_path())?;
-        raw.execute_batch("DROP TABLE agent_operations_delegations")?;
-        drop(raw);
-        let (file_completion, diff_completion) =
-            summary_completion(seeded.identity, post_hash, 21)?;
-        let Err(error) = store.complete_file_mutation(
-            &file_completion,
-            &diff_completion,
-            ChangeSetProducer::new(
-                AgentInstanceId::from_uuid(Uuid::from_u128(0xF220)),
-                AgentSessionId::from_uuid(Uuid::from_u128(0xF222)),
-            ),
-        ) else {
-            return Err(std::io::Error::other(
-                "missing effect-fact authority unexpectedly succeeded",
-            )
-            .into());
-        };
-        assert!(matches!(error, WorkspaceStoreError::EffectFactOutbox(_)));
-
-        let conn = Connection::open(layout.database_path())?;
-        let (state, revision): (i64, i64) = conn.query_row(
-            "SELECT state, revision FROM change_sets WHERE changeset_id = ?1",
-            params![
-                seeded
-                    .identity
-                    .change_set_id()
-                    .into_uuid()
-                    .as_bytes()
-                    .as_slice()
-            ],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        assert_eq!((state, revision), (0, 1), "ChangeSet must remain Starting");
-        let diff_state: i64 = conn.query_row(
-            "SELECT state FROM diff_evidence WHERE diff_id = ?1",
-            params![
-                DiffId::for_change_set(seeded.identity.change_set_id())
-                    .into_uuid()
-                    .as_bytes()
-                    .as_slice()
-            ],
-            |row| row.get(0),
-        )?;
-        assert_eq!(
-            diff_state, 0,
-            "Diff evidence must remain a non-terminal intent"
-        );
-        let fact_rows: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM effect_fact_outbox_entries",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(fact_rows, 0, "no fact rows may survive the rollback");
-        drop(conn);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn delegated_file_completion_and_failure_emit_scoped_change_set_facts()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let FileFactFixture {
-            root,
-            layout: _layout,
-            mut store,
-            activity,
-            owner,
-        } = file_fact_fixture("changeset-fact-file-paths", 0xF300)?;
-        let workspace = workspace_id(0xF300);
-        let post_hash = FileContentHash::from_bytes([7; FileContentHash::BYTE_LEN]);
-        let applied = seed_and_begin_file_mutation(
-            &mut store,
-            workspace,
-            &activity,
-            owner,
-            &FileMutationSeed {
-                identity: FileMutationIdentity::new(
-                    ChangeSetId::from_uuid(Uuid::from_u128(0xF304)),
-                    FileMutationId::from_uuid(Uuid::from_u128(0xF305)),
-                ),
-                path: "src/lib.rs",
-                kind: FileMutationKind::Create,
-                precondition: FilePrecondition::Absent,
-                intended_hash: Some(post_hash),
-                pre_state: FilePathState::Absent,
-                goal_seed: 0xF306,
-                authority_seed: 0xF320,
-                observed_at: 20,
-            },
-        )?;
-        let failed = seed_and_begin_file_mutation(
-            &mut store,
-            workspace,
-            &activity,
-            owner,
-            &FileMutationSeed {
-                identity: FileMutationIdentity::new(
-                    ChangeSetId::from_uuid(Uuid::from_u128(0xF308)),
-                    FileMutationId::from_uuid(Uuid::from_u128(0xF309)),
-                ),
-                path: "src/old.rs",
-                kind: FileMutationKind::Delete,
-                precondition: FilePrecondition::Matches(post_hash),
-                intended_hash: None,
-                pre_state: FilePathState::Regular {
-                    hash: post_hash,
-                    size: FileByteCount::new(7),
-                },
-                goal_seed: 0xF30A,
-                authority_seed: 0xF322,
-                observed_at: 23,
-            },
-        )?;
-        let delegation = install_delegation_seal(&mut store, 0xF310, 19)?;
-
-        let (file_completion, diff_completion) =
-            summary_completion(applied.identity, post_hash, 21)?;
-        let completed = store.complete_file_mutation(
-            &file_completion,
-            &diff_completion,
-            ChangeSetProducer::new(
-                AgentInstanceId::from_uuid(Uuid::from_u128(0xF320)),
-                AgentSessionId::from_uuid(Uuid::from_u128(0xF322)),
-            ),
-        )?;
-        assert_eq!(completed.change_set().state(), ChangeSetState::Applied);
-        let failed_record = store.fail_file_mutation(
-            &FailFileMutation::new(
-                failed.identity,
-                ChangeSetRevision::INITIAL,
-                FileMutationRevision::INITIAL,
-                FileMutationFailureCode::StaleWrite,
-                timestamp(24)?,
-            ),
-            AbandonDiffEvidence::new(
-                DiffId::for_change_set(failed.identity.change_set_id()),
-                DiffRevision::INITIAL,
-                timestamp(24)?,
-            ),
-            ChangeSetProducer::new(
-                AgentInstanceId::from_uuid(Uuid::from_u128(0xF322)),
-                AgentSessionId::from_uuid(Uuid::from_u128(0xF324)),
-            ),
-        )?;
-        assert_eq!(failed_record.change_set().state(), ChangeSetState::Failed);
-
-        let facts = store.effect_fact_outbox(0, 64)?;
-        assert_eq!(facts.len(), 2, "each terminal path emits exactly one fact");
-        for entry in &facts {
-            assert_eq!(entry.migration_id(), delegation.migration_id());
-            assert_eq!(entry.destination_id(), delegation.destination_id());
-            assert_eq!(entry.workspace_id(), workspace);
-        }
-        assert_terminal_change_set_fact(
-            &facts[0],
-            applied.identity.change_set_id(),
-            ChangeSetState::Applied,
-            None,
-            DiffEvidenceState::SummaryOnly,
-            21,
-        )?;
-        assert_terminal_change_set_fact(
-            &facts[1],
-            failed.identity.change_set_id(),
-            ChangeSetState::Failed,
-            Some(FileMutationFailureCode::StaleWrite),
-            DiffEvidenceState::Abandoned,
-            24,
-        )?;
-
-        assert_change_set_facts_are_workspace_scoped()?;
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn delegated_tree_completion_emits_one_scoped_change_set_fact()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let FileFactFixture {
-            root,
-            layout: _layout,
-            mut store,
-            activity,
-            owner,
-        } = file_fact_fixture("changeset-fact-tree-path", 0xF400)?;
-        let workspace = workspace_id(0xF400);
-        let change_set_id = ChangeSetId::from_uuid(Uuid::from_u128(0xF404));
-        let tree = tree_update_intent_fixture(
-            workspace,
-            activity.id(),
-            owner,
-            activity.lease_revision(),
-            change_set_id,
-            TreeMutationId::from_uuid(Uuid::from_u128(0xF405)),
-        )?;
-        let hidden_goal =
-            insert_file_test_goal_seeded(&mut store, workspace, activity.id(), 0xF406)?;
-        let authority = seed_test_source_write_authority(
-            &mut store,
-            workspace,
-            &activity,
-            hidden_goal,
-            &tree.path,
-            0xF420,
-        )?;
-        let delegation = install_delegation_seal(&mut store, 0xF410, 19)?;
-
-        let admission = store.begin_tree_change_set(&tree.intent, &tree.diff_begin, authority)?;
-        assert_eq!(admission.status(), TreeChangeSetAdmissionStatus::Started);
-        for id in tree.draft.mutation_ids() {
-            store.mark_tree_mutation_applied(change_set_id, *id)?;
-        }
-        let completed = store.complete_tree_change_set(
-            change_set_id,
-            &tree.completion,
-            timestamp(31)?,
-            ChangeSetProducer::new(
-                AgentInstanceId::from_uuid(Uuid::from_u128(0xF420)),
-                AgentSessionId::from_uuid(Uuid::from_u128(0xF422)),
-            ),
-        )?;
-        assert_eq!(completed.state(), ChangeSetState::Applied);
-
-        let facts = store.effect_fact_outbox(0, 64)?;
-        assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].migration_id(), delegation.migration_id());
-        assert_eq!(facts[0].destination_id(), delegation.destination_id());
-        assert_eq!(facts[0].workspace_id(), workspace);
-        match facts[0].fact() {
-            crate::EffectFact::ChangeSetTerminal(fact) => {
-                assert_eq!(fact.change_set_id(), change_set_id);
-                assert_eq!(fact.workspace_id(), workspace);
-                assert_eq!(fact.activity_id(), activity.id());
-                assert_eq!(fact.runtime_instance_id(), owner);
-                assert_eq!(fact.change_set_revision(), ChangeSetRevision::new(2)?);
-                assert_eq!(fact.state(), ChangeSetState::Applied);
-                assert_eq!(fact.failure_code(), None);
-                assert_eq!(fact.diff_id(), tree.completion.id());
-                assert_eq!(fact.diff_state(), DiffEvidenceState::Ready);
-                assert_eq!(fact.diff_revision(), DiffRevision::new(2)?);
-                assert_eq!(fact.observed_at(), timestamp(31)?);
-                assert_eq!(
-                    fact.producer_agent_id(),
-                    Some(AgentInstanceId::from_uuid(Uuid::from_u128(0xF420))),
-                    "tree completion facts carry the lease holder as producer"
-                );
-                assert_eq!(
-                    fact.producer_session_id(),
-                    Some(AgentSessionId::from_uuid(Uuid::from_u128(0xF422)))
-                );
-            }
-            crate::EffectFact::ExecutionTerminal(_) => {
-                unreachable!("unexpected execution fact")
-            }
-            crate::EffectFact::AssignmentReviewed(_) => {
-                unreachable!("tree work must not produce an assignment-review fact")
-            }
-            crate::EffectFact::AssignmentOffered(_) => {
-                unreachable!("tree work must not produce an assignment-offer fact")
-            }
-            crate::EffectFact::AssignmentSubmitted(_) => {
-                unreachable!("tree work must not produce an assignment-submission fact")
-            }
-            crate::EffectFact::DagSettled(_) => {
-                unreachable!("tree work must not produce a dag-settled fact")
-            }
-            crate::EffectFact::SwarmSettled(_) => {
-                unreachable!("tree work must not produce a swarm-settled fact")
-            }
-        }
-        assert_eq!(facts.len(), 1);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn previous_workspace_schema_migrates_without_fabricating_verification()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_root("previous-verification-schema")?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        let expected_workspace_id = workspace_id(0xB100);
-        let workspace_command = command(&layout, expected_workspace_id, location_id(0xB101), 1)?;
-        let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-        let activity_id = activity_id(0xB102);
-        store.create_activity(&CreateActivity::new(
-            activity_id,
-            expected_workspace_id,
-            WorkspaceRevision::INITIAL,
-            timestamp(2)?,
-        ))?;
-        let execution_id = forge_domain::ExecutionId::from_uuid(Uuid::from_u128(0xB108));
-        store.connection.execute(
-            "INSERT INTO executions (
-            execution_id, workspace_id, activity_id, state, mode, request_digest, cwd,
-            timeout_ms, output_limit, workspace_read, workspace_write, network,
-            exit_code, signal, duration_ms, stdout, stdout_total_bytes, stdout_truncated,
-            stderr, stderr_total_bytes, stderr_truncated, failure_code,
-            created_at_ms, updated_at_ms, revision
-         ) VALUES (?1, ?2, ?3, 2, 0, ?4, NULL, 100, 1, 1, 0, 0,
-            0, NULL, 1, ?5, 0, 0, ?5, 0, 0, NULL, 3, 3, 1)",
-            params![
-                execution_id.into_uuid().as_bytes(),
-                expected_workspace_id.into_uuid().as_bytes(),
-                activity_id.into_uuid().as_bytes(),
-                [0xA6_u8; 32].as_slice(),
-                Vec::<u8>::new(),
-            ],
-        )?;
-        let database = layout.database_path();
-        drop(store);
-
-        let connection = Connection::open(&database)?;
-        connection.pragma_update(None, "journal_mode", "DELETE")?;
-        remove_work_cut_schema(&connection)?;
-        remove_operations_migration_schema(&connection)?;
-        connection.execute_batch(
-            "DROP TABLE verification_requirement_links;
-         DROP TABLE verification_runs;
-         DROP TABLE verification_inputs;
-         DROP TABLE activity_successors;
-         DROP TABLE workspace_queue_settings;
-         DROP TABLE agent_assignment_sources;
-         DROP TABLE agent_assignments;
-         DROP TABLE goal_deletion_cleanup_journal;
-         DROP TABLE execution_output_events;",
-        )?;
-        connection
-            .execute_batch(workspace_executions::EXPECTED_EXECUTION_OUTPUT_EVENTS_TABLE_SQL_V30)?;
-        connection.pragma_update(None, "user_version", PREVIOUS_SCHEMA_VERSION)?;
-        drop(connection);
-
-        let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-        assert!(matches!(
-            WorkspaceStore::inspect_existing_read_only(&existing),
-            Err(WorkspaceStoreError::OutdatedSchema {
-                actual: PREVIOUS_SCHEMA_VERSION,
-                current: CURRENT_SCHEMA_VERSION,
-            })
-        ));
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        assert_eq!(
-            migrated
-                .get_execution(execution_id)?
-                .map(|record| record.state()),
-            Some(forge_domain::ExecutionState::Completed)
-        );
-        drop(migrated);
-
-        let connection = Connection::open(&database)?;
-        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, CURRENT_SCHEMA_VERSION);
-        let fabricated_runs: i64 =
-            connection.query_row("SELECT COUNT(*) FROM verification_runs", [], |row| {
-                row.get(0)
-            })?;
-        assert_eq!(fabricated_runs, 0);
-        assert!(
-            connection
-                .execute(
-                    "INSERT INTO execution_output_events (
-                execution_id, sequence, event_kind, stream, bytes,
-                first_missing, last_missing, omitted_bytes, omitted_chunks, gap_cause
-             ) VALUES (?1, 3, 1, NULL, NULL, 1, 1, 4, 1, 0)",
-                    params![execution_id.into_uuid().as_bytes()],
-                )
-                .is_err()
-        );
-        drop(connection);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn previous_modern_schema_migrates_activity_successors_without_fabrication()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_root("previous-modern-successor-schema")?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        let workspace_command = command(&layout, workspace_id(0xB300), location_id(0xB301), 1)?;
-        let activity_id = activity_id(0xB302);
-        let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-        store.create_activity(&CreateActivity::new(
-            activity_id,
-            workspace_command.id(),
-            WorkspaceRevision::INITIAL,
-            timestamp(2)?,
-        ))?;
-        drop(store);
-
-        let database = layout.database_path();
-        let connection = Connection::open(&database)?;
-        connection.pragma_update(None, "journal_mode", "DELETE")?;
-        remove_work_cut_schema(&connection)?;
-        remove_operations_migration_schema(&connection)?;
-        connection.execute_batch(
-            "DROP TABLE activity_successors;
-             DROP TABLE workspace_queue_settings;
-             DROP TABLE agent_assignment_sources;
-             DROP TABLE agent_assignments;
-             DROP TABLE goal_deletion_cleanup_journal;",
-        )?;
-        connection.pragma_update(None, "user_version", PREVIOUS_MODERN_SCHEMA_VERSION)?;
-        drop(connection);
-        for sidecar in [
-            super::sidecar_path(&database, "-wal"),
-            super::sidecar_path(&database, "-shm"),
-        ] {
-            if sidecar.exists() {
-                fs::remove_file(sidecar)?;
-            }
-        }
-
-        let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-        assert!(matches!(
-            WorkspaceStore::inspect_existing_read_only(&existing),
-            Err(WorkspaceStoreError::OutdatedSchema {
-                actual: PREVIOUS_MODERN_SCHEMA_VERSION,
-                current: CURRENT_SCHEMA_VERSION,
-            })
-        ));
-        let migrated = WorkspaceStore::open_existing(&existing)?;
-        assert!(migrated.get_activity(activity_id)?.is_some());
-        drop(migrated);
-
-        let connection = Connection::open(&database)?;
-        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, CURRENT_SCHEMA_VERSION);
-        let relation_count: i64 =
-            connection.query_row("SELECT COUNT(*) FROM activity_successors", [], |row| {
-                row.get(0)
-            })?;
-        assert_eq!(relation_count, 0);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn downgraded_modern_workspace_schema_is_rejected_without_mutation()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_root("modern-schema-downgrade")?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        let workspace_command = command(&layout, workspace_id(0xB200), location_id(0xB201), 1)?;
-        drop(WorkspaceStore::open(&layout, &workspace_command)?);
-        let database = layout.database_path();
-        let connection = Connection::open(&database)?;
-        connection.pragma_update(None, "journal_mode", "DELETE")?;
-        remove_work_cut_schema(&connection)?;
-        connection.pragma_update(None, "user_version", PREVIOUS_SCHEMA_VERSION)?;
-        drop(connection);
-        for sidecar in [
-            super::sidecar_path(&database, "-wal"),
-            super::sidecar_path(&database, "-shm"),
-        ] {
-            if sidecar.exists() {
-                fs::remove_file(sidecar)?;
-            }
-        }
-
-        let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-        assert!(matches!(
-            WorkspaceStore::open_existing(&existing),
-            Err(WorkspaceStoreError::DamagedSchema { .. }
-                | WorkspaceStoreError::Agent(_)
-                | WorkspaceStoreError::Execution(_),)
-        ));
-        let connection = Connection::open(&database)?;
-        let observed: i64 =
-            connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(observed, PREVIOUS_SCHEMA_VERSION);
-        let session_column_exists: i64 = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agent_instances') WHERE name = 'session_id')",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(session_column_exists, 1);
-        drop(connection);
         fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -18468,8 +12130,6 @@ mod tests {
         assert_eq!(report.foreign_key_check(), WorkspaceDoctorIntegrity::Passed);
         assert_eq!(report.stale_executions().count(), 0);
         assert!(!report.stale_executions().truncated());
-        assert_eq!(report.stale_checkpoint_restores().count(), 0);
-        assert!(!report.stale_checkpoint_restores().truncated());
         assert!(report.diff_references().references().is_empty());
         assert!(!report.diff_references().truncated());
         assert_eq!(report.outcome(), WorkspaceDoctorOutcome::Healthy);
@@ -18573,17 +12233,11 @@ mod tests {
             timestamp(2)?,
         ))?;
         let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-        let (execution_id, restore_id) =
-            insert_stale_doctor_records(&mut store, &workspace_command, &activity)?;
+        let execution_id = insert_stale_doctor_records(&mut store, &workspace_command, &activity)?;
 
         let execution_before: (i64, i64) = store.connection.query_row(
             "SELECT state, revision FROM executions WHERE execution_id = ?1",
             params![execution_id.as_bytes()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let restore_before: (i64, i64) = store.connection.query_row(
-            "SELECT state, revision FROM checkpoint_restores WHERE restore_id = ?1",
-            params![restore_id.as_bytes()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let database_before = file_snapshot(&existing.database_path())?;
@@ -18595,8 +12249,6 @@ mod tests {
         assert_eq!(report.foreign_key_check(), WorkspaceDoctorIntegrity::Passed);
         assert_eq!(report.stale_executions().count(), 1);
         assert!(!report.stale_executions().truncated());
-        assert_eq!(report.stale_checkpoint_restores().count(), 1);
-        assert!(!report.stale_checkpoint_restores().truncated());
         assert_eq!(report.outcome(), WorkspaceDoctorOutcome::RecoveryRequired);
         assert_eq!(
             store.connection.query_row(
@@ -18605,14 +12257,6 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?,
             execution_before
-        );
-        assert_eq!(
-            store.connection.query_row(
-                "SELECT state, revision FROM checkpoint_restores WHERE restore_id = ?1",
-                params![restore_id.as_bytes()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?,
-            restore_before
         );
         assert_eq!(file_snapshot(&existing.database_path())?, database_before);
         assert_eq!(
@@ -18848,688 +12492,7 @@ mod tests {
         Ok(())
     }
 
-    fn assert_file_mutation_terminal_and_retry_semantics(
-        store: &mut WorkspaceStore,
-        begin: &BeginFileMutation,
-        diff_begin: &BeginDiffEvidence,
-        attribution: GoalWorkAttribution,
-        authority: SourceWriteAuthority,
-        identity: FileMutationIdentity,
-        post_hash: FileContentHash,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let producer = ChangeSetProducer::new(authority.agent_id(), authority.session_id());
-        let (file_completion, diff_completion) = summary_completion(identity, post_hash, 21)?;
-        let completed =
-            store.complete_file_mutation(&file_completion, &diff_completion, producer)?;
-        assert_eq!(completed.change_set().state(), ChangeSetState::Applied);
-        assert_eq!(completed.change_set().revision().get(), 2);
-        assert_eq!(completed.mutation().revision().get(), 2);
-        assert_eq!(
-            completed
-                .mutation()
-                .post_state()
-                .and_then(FilePathState::hash),
-            Some(post_hash)
-        );
-        assert_eq!(
-            store
-                .begin_file_mutation_for_goal(begin, diff_begin, Some(attribution), authority)?
-                .status(),
-            BeginFileMutationStatus::AlreadyApplied
-        );
-        assert_eq!(
-            store
-                .get_file_mutation(identity.change_set_id())?
-                .ok_or("persisted ChangeSet missing")?,
-            completed.file().clone()
-        );
-        let (file_completion, diff_completion) = summary_completion(identity, post_hash, 22)?;
-        assert!(matches!(
-            store.complete_file_mutation(&file_completion, &diff_completion, producer),
-            Err(WorkspaceStoreError::Diff(DiffStoreError::Terminal))
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn file_mutation_intent_is_activity_attributed_idempotent_and_cas_terminal()
-    -> Result<(), Box<dyn std::error::Error>> {
-        file_mutation_lifecycle(false)
-    }
-
-    #[test]
-    fn admitted_file_mutation_keeps_evidence_through_agent_operations_freeze()
-    -> Result<(), Box<dyn std::error::Error>> {
-        file_mutation_lifecycle(true)
-    }
-
     // Keep the complete admitted-effect and terminal-evidence scenario together.
-    #[allow(clippy::too_many_lines)]
-    fn file_mutation_lifecycle(freeze_operations: bool) -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_root("file-mutation-intent")?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        let workspace_command = command(&layout, workspace_id(0xB100), location_id(0xB101), 1)?;
-        let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-        let owner = runtime_id(0xB102);
-        let activity = store.bootstrap_activity(&BootstrapActivity::new(
-            activity_id(0xB103),
-            workspace_command.id(),
-            WorkspaceRevision::INITIAL,
-            owner,
-            timestamp(1_000)?,
-            timestamp(10)?,
-        ))?;
-        let identity = FileMutationIdentity::new(
-            ChangeSetId::from_uuid(Uuid::from_u128(0xB104)),
-            FileMutationId::from_uuid(Uuid::from_u128(0xB105)),
-        );
-        let post_hash = FileContentHash::from_bytes([7; FileContentHash::BYTE_LEN]);
-        let begin = BeginFileMutation::new(
-            identity,
-            FileMutationScope::new(
-                workspace_command.id(),
-                WorkspaceRevision::INITIAL,
-                activity.id(),
-                owner,
-                activity.lease_revision(),
-            ),
-            FileMutationPlan::new(
-                WorkspaceRelativePath::new(PathBuf::from("src/lib.rs"))?,
-                FileMutationKind::Create,
-                FilePrecondition::Absent,
-            ),
-            Some(post_hash),
-            FilePathState::Absent,
-            timestamp(20)?,
-        )?;
-        let diff_begin = summary_diff_intent(&begin)?;
-        let attribution = insert_file_test_goal(&mut store, workspace_command.id(), activity.id())?;
-        let authority = seed_test_source_write_authority(
-            &mut store,
-            workspace_command.id(),
-            &activity,
-            attribution,
-            begin.path(),
-            0xB120,
-        )?;
-
-        let started = store.begin_file_mutation_for_goal(
-            &begin,
-            &diff_begin,
-            Some(attribution),
-            authority,
-        )?;
-        assert_eq!(started.status(), BeginFileMutationStatus::Started);
-        assert_eq!(
-            started.record().change_set().state(),
-            ChangeSetState::Starting
-        );
-        assert_eq!(started.record().change_set().activity_id(), activity.id());
-        assert_eq!(started.record().change_set().runtime_instance_id(), owner);
-        assert!(
-            store.goal_evidence_is_linked(GoalEvidenceRef::ChangeSet(identity.change_set_id()))?
-        );
-        assert_changeset_node_evidence_linked(&store, identity.change_set_id())?;
-        assert!(matches!(
-            store.begin_file_mutation(&begin, &diff_begin, authority),
-            Err(WorkspaceStoreError::Goal(
-                crate::GoalStoreError::EvidenceConflict
-            ))
-        ));
-        let retry = store.begin_file_mutation_for_goal(
-            &begin,
-            &diff_begin,
-            Some(attribution),
-            authority,
-        )?;
-        assert_eq!(retry.status(), BeginFileMutationStatus::RecoveryRequired);
-
-        let freeze_request = crate::AgentOperationsFreezeRequest::new(
-            Uuid::from_u128(0xFA010),
-            Uuid::from_u128(0xFA011),
-            timestamp(20)?,
-        )?;
-        if freeze_operations {
-            let _ = store.freeze_agent_operations(&freeze_request)?;
-        }
-
-        assert_file_mutation_terminal_and_retry_semantics(
-            &mut store,
-            &begin,
-            &diff_begin,
-            attribution,
-            authority,
-            identity,
-            post_hash,
-        )?;
-
-        if freeze_operations {
-            let _ = store.release_agent_operations_freeze(
-                Uuid::from_u128(0xFA010),
-                1,
-                timestamp(22)?,
-            )?;
-        }
-
-        assert_stale_file_goal_attribution_rolls_back(
-            &mut store,
-            workspace_command.id(),
-            &activity,
-            owner,
-            attribution,
-            post_hash,
-        )?;
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    fn admit_node_file_mutation(
-        store: &mut WorkspaceStore,
-        workspace_id: WorkspaceId,
-        activity: &RegisteredActivity,
-        owner: RuntimeInstanceId,
-        attribution: GoalWorkAttribution,
-        seed: u128,
-        observed_at: i64,
-    ) -> Result<
-        (BeginFileMutation, BeginDiffEvidence, SourceWriteAuthority),
-        Box<dyn std::error::Error>,
-    > {
-        let identity = FileMutationIdentity::new(
-            ChangeSetId::from_uuid(Uuid::from_u128(seed)),
-            FileMutationId::from_uuid(Uuid::from_u128(seed + 1)),
-        );
-        let begin = BeginFileMutation::new(
-            identity,
-            FileMutationScope::new(
-                workspace_id,
-                WorkspaceRevision::INITIAL,
-                activity.id(),
-                owner,
-                activity.lease_revision(),
-            ),
-            FileMutationPlan::new(
-                WorkspaceRelativePath::new(PathBuf::from(format!("node-{seed}.txt")))?,
-                FileMutationKind::Create,
-                FilePrecondition::Absent,
-            ),
-            Some(FileContentHash::from_bytes(
-                [u8::try_from(seed & 0xff)?; 32],
-            )),
-            FilePathState::Absent,
-            timestamp(observed_at)?,
-        )?;
-        let diff = summary_diff_intent(&begin)?;
-        let authority = seed_test_source_write_authority(
-            store,
-            workspace_id,
-            activity,
-            attribution,
-            begin.path(),
-            seed + 0x100,
-        )?;
-        let admitted =
-            store.begin_file_mutation_for_goal(&begin, &diff, Some(attribution), authority)?;
-        assert_eq!(admitted.status(), BeginFileMutationStatus::Started);
-        assert_eq!(
-            admitted.record().change_set().state(),
-            ChangeSetState::Starting
-        );
-        Ok((begin, diff, authority))
-    }
-
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn dag_node_evidence_read_is_exact_bounded_and_replay_idempotent()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_root("dag-node-evidence-read")?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        let workspace_command = command(&layout, workspace_id(0xE000), location_id(0xE001), 1)?;
-        let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-        let owner = runtime_id(0xE002);
-        let activity = store.bootstrap_activity(&BootstrapActivity::new(
-            activity_id(0xE003),
-            workspace_command.id(),
-            WorkspaceRevision::INITIAL,
-            owner,
-            timestamp(1_000)?,
-            timestamp(10)?,
-        ))?;
-        let attributions = insert_two_node_file_test_goal(
-            &mut store,
-            workspace_command.id(),
-            activity.id(),
-            0xE010,
-        )?;
-        let first_node = attributions[0]
-            .node()
-            .ok_or("first node attribution missing")?;
-        let second_node = attributions[1]
-            .node()
-            .ok_or("second node attribution missing")?;
-        let first_scope = crate::DagNodeEvidenceScope::new(
-            first_node.goal_id(),
-            first_node.dag_revision(),
-            first_node.node_id(),
-        );
-        let second_scope = crate::DagNodeEvidenceScope::new(
-            second_node.goal_id(),
-            second_node.dag_revision(),
-            second_node.node_id(),
-        );
-
-        let (first_begin, first_diff, first_authority) = admit_node_file_mutation(
-            &mut store,
-            workspace_command.id(),
-            &activity,
-            owner,
-            attributions[0],
-            0xE100,
-            20,
-        )?;
-        let (second_begin, _second_diff, _second_authority) = admit_node_file_mutation(
-            &mut store,
-            workspace_command.id(),
-            &activity,
-            owner,
-            attributions[0],
-            0xE200,
-            20,
-        )?;
-        let (_third_begin, _third_diff, _third_authority) = admit_node_file_mutation(
-            &mut store,
-            workspace_command.id(),
-            &activity,
-            owner,
-            attributions[0],
-            0xE300,
-            20,
-        )?;
-        let (_other_begin, _other_diff, _other_authority) = admit_node_file_mutation(
-            &mut store,
-            workspace_command.id(),
-            &activity,
-            owner,
-            attributions[1],
-            0xE400,
-            20,
-        )?;
-
-        let replay = store.begin_file_mutation_for_goal(
-            &first_begin,
-            &first_diff,
-            Some(attributions[0]),
-            first_authority,
-        )?;
-        assert_eq!(replay.status(), BeginFileMutationStatus::RecoveryRequired);
-        assert_eq!(
-            replay.record().change_set().state(),
-            ChangeSetState::Starting
-        );
-
-        let first_page = store.list_dag_node_evidence(first_scope, 2, None)?;
-        assert_eq!(first_page.scope(), first_scope);
-        assert!(first_page.truncated());
-        assert_eq!(first_page.entries().len(), 2);
-        assert_eq!(
-            first_page.entries()[0].evidence(),
-            GoalEvidenceRef::ChangeSet(first_begin.change_set_id())
-        );
-        assert_eq!(
-            first_page.entries()[1].evidence(),
-            GoalEvidenceRef::ChangeSet(second_begin.change_set_id())
-        );
-        let associated_at = timestamp(20)?;
-        assert!(
-            first_page
-                .entries()
-                .iter()
-                .all(|entry| entry.associated_at() == associated_at)
-        );
-
-        let second_page = store.list_dag_node_evidence(first_scope, 2, first_page.next_cursor())?;
-        assert_eq!(second_page.entries().len(), 1);
-        assert!(!second_page.truncated());
-        assert_eq!(
-            second_page.entries()[0].evidence(),
-            GoalEvidenceRef::ChangeSet(ChangeSetId::from_uuid(Uuid::from_u128(0xE300)))
-        );
-        assert_eq!(second_page.entries()[0].associated_at(), associated_at);
-
-        let other_page = store.list_dag_node_evidence(second_scope, 2, None)?;
-        assert_eq!(other_page.entries().len(), 1);
-        assert_eq!(
-            other_page.entries()[0].evidence(),
-            GoalEvidenceRef::ChangeSet(ChangeSetId::from_uuid(Uuid::from_u128(0xE400)))
-        );
-        assert!(matches!(
-            store.list_dag_node_evidence(second_scope, 2, first_page.next_cursor()),
-            Err(WorkspaceStoreError::DagNodeEvidence(
-                crate::DagNodeEvidenceError::CursorScopeMismatch
-            ))
-        ));
-        assert!(matches!(
-            store.list_dag_node_evidence(first_scope, 0, None),
-            Err(WorkspaceStoreError::DagNodeEvidence(
-                crate::DagNodeEvidenceError::InvalidLimit { .. }
-            ))
-        ));
-        assert!(matches!(
-            store.list_dag_node_evidence(
-                crate::DagNodeEvidenceScope::new(
-                    first_scope.goal_id(),
-                    DagRevisionNumber::new(2)?,
-                    first_scope.node_id(),
-                ),
-                2,
-                None,
-            ),
-            Err(WorkspaceStoreError::DagNodeEvidence(
-                crate::DagNodeEvidenceError::DagRevisionMissing { .. }
-            ))
-        ));
-        assert!(matches!(
-            store.list_dag_node_evidence(
-                crate::DagNodeEvidenceScope::new(
-                    first_scope.goal_id(),
-                    first_scope.dag_revision(),
-                    DagNodeId::from_uuid(Uuid::from_u128(0xE099)),
-                ),
-                2,
-                None,
-            ),
-            Err(WorkspaceStoreError::DagNodeEvidence(
-                crate::DagNodeEvidenceError::NodeMissing { .. }
-            ))
-        ));
-        assert_eq!(
-            store.list_goal_evidence(first_scope.goal_id(), 128)?.len(),
-            4
-        );
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn definitely_uncommitted_file_mutation_failure_is_terminal_and_idempotent()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_root("file-mutation-failed")?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        let workspace_command = command(&layout, workspace_id(0xB110), location_id(0xB111), 1)?;
-        let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-        let owner = runtime_id(0xB112);
-        let activity = store.bootstrap_activity(&BootstrapActivity::new(
-            activity_id(0xB113),
-            workspace_command.id(),
-            WorkspaceRevision::INITIAL,
-            owner,
-            timestamp(1_000)?,
-            timestamp(10)?,
-        ))?;
-        let post_hash = FileContentHash::from_bytes([7; FileContentHash::BYTE_LEN]);
-        let failed_identity = FileMutationIdentity::new(
-            ChangeSetId::from_uuid(Uuid::from_u128(0xB106)),
-            FileMutationId::from_uuid(Uuid::from_u128(0xB107)),
-        );
-        let failed_begin = BeginFileMutation::new(
-            failed_identity,
-            FileMutationScope::new(
-                workspace_command.id(),
-                WorkspaceRevision::INITIAL,
-                activity.id(),
-                owner,
-                activity.lease_revision(),
-            ),
-            FileMutationPlan::new(
-                WorkspaceRelativePath::new(PathBuf::from("src/old.rs"))?,
-                FileMutationKind::Delete,
-                FilePrecondition::Matches(post_hash),
-            ),
-            None,
-            FilePathState::Regular {
-                hash: post_hash,
-                size: FileByteCount::new(7),
-            },
-            timestamp(23)?,
-        )?;
-        let failed_diff_begin = summary_diff_intent(&failed_begin)?;
-        let hidden_goal = insert_file_test_goal_seeded(
-            &mut store,
-            workspace_command.id(),
-            activity.id(),
-            0xB130,
-        )?;
-        let authority = seed_test_source_write_authority(
-            &mut store,
-            workspace_command.id(),
-            &activity,
-            hidden_goal,
-            failed_begin.path(),
-            0xB140,
-        )?;
-        assert_eq!(
-            store
-                .begin_file_mutation(&failed_begin, &failed_diff_begin, authority)?
-                .status(),
-            BeginFileMutationStatus::Started
-        );
-        let failed = store.fail_file_mutation(
-            &FailFileMutation::new(
-                failed_identity,
-                ChangeSetRevision::INITIAL,
-                FileMutationRevision::INITIAL,
-                FileMutationFailureCode::StaleWrite,
-                timestamp(24)?,
-            ),
-            AbandonDiffEvidence::new(
-                DiffId::for_change_set(failed_identity.change_set_id()),
-                DiffRevision::INITIAL,
-                timestamp(24)?,
-            ),
-            ChangeSetProducer::new(authority.agent_id(), authority.session_id()),
-        )?;
-        assert_eq!(failed.change_set().state(), ChangeSetState::Failed);
-        assert_eq!(
-            failed.change_set().failure_code(),
-            Some(FileMutationFailureCode::StaleWrite)
-        );
-        assert_eq!(
-            store
-                .begin_file_mutation(&failed_begin, &failed_diff_begin, authority)?
-                .status(),
-            BeginFileMutationStatus::TerminalFailed
-        );
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn explicit_retention_plan_and_purge_are_revision_bound_and_restartable()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_root("diff-retention")?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        let workspace_command = command(&layout, workspace_id(0xD500), location_id(0xD501), 1)?;
-        let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-        let owner = runtime_id(0xD502);
-        let activity = store.bootstrap_activity(&BootstrapActivity::new(
-            activity_id(0xD503),
-            workspace_command.id(),
-            WorkspaceRevision::INITIAL,
-            owner,
-            timestamp(1_000)?,
-            timestamp(10)?,
-        ))?;
-        let goal_activity_id = activity.id();
-        let scope = TextDiffTestScope {
-            workspace_id: workspace_command.id(),
-            activity,
-            owner,
-        };
-        let oldest = apply_text_diff(&mut store, &scope, 0xD510, 20)?;
-        let middle = apply_text_diff(&mut store, &scope, 0xD520, 30)?;
-        let newest = apply_text_diff(&mut store, &scope, 0xD530, 40)?;
-
-        let plan = store.plan_diff_retention(
-            DiffRetentionKeepCount::new(1)?,
-            DiffRetentionPlanLimit::new(10)?,
-        )?;
-        assert_eq!(plan.candidates().len(), 2);
-        assert_eq!(plan.candidates()[0].id(), middle.id());
-        assert_eq!(plan.candidates()[1].id(), oldest.id());
-        assert!(
-            !plan
-                .candidates()
-                .iter()
-                .any(|diff| diff.id() == newest.id())
-        );
-
-        let goal = RegisteredGoal::create(
-            GoalId::from_uuid(Uuid::from_u128(0xD540)),
-            workspace_command.id(),
-            goal_activity_id,
-            GoalContract::new(
-                GoalObjective::new("Preserve linked Diff evidence".to_owned())?,
-                vec![GoalStatement::new(
-                    "The linked ChangeSet remains inspectable".to_owned(),
-                )?],
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            )?,
-            timestamp(50)?,
-        );
-        let _ = workspace_goals::insert_goal(&mut store.connection, &goal)?;
-        store.associate_goal_evidence(
-            goal.id(),
-            goal.revision(),
-            GoalEvidenceRef::ChangeSet(oldest.change_set_id()),
-            timestamp(51)?,
-        )?;
-        let protected_plan = store.plan_diff_retention(
-            DiffRetentionKeepCount::new(1)?,
-            DiffRetentionPlanLimit::new(10)?,
-        )?;
-        assert_eq!(protected_plan.candidates().len(), 1);
-        assert_eq!(protected_plan.candidates()[0].id(), middle.id());
-        assert!(matches!(
-            store.begin_diff_purge(BeginDiffPurge::new(
-                oldest.id(),
-                oldest.revision(),
-                timestamp(100)?,
-            )),
-            Err(WorkspaceStoreError::Diff(
-                DiffStoreError::RetentionProtected
-            ))
-        ));
-
-        let begin = BeginDiffPurge::new(middle.id(), middle.revision(), timestamp(100)?);
-        let pending = store.begin_diff_purge(begin)?;
-        assert_eq!(pending.status(), DiffPurgeStatus::MarkedPending);
-        assert_eq!(pending.evidence().state(), DiffEvidenceState::PurgePending);
-        let retry = store.begin_diff_purge(begin)?;
-        assert_eq!(retry.status(), DiffPurgeStatus::AlreadyPending);
-        let complete =
-            CompleteDiffPurge::new(middle.id(), pending.evidence().revision(), timestamp(101)?);
-        let tombstoned = store.complete_diff_purge(complete)?;
-        assert_eq!(tombstoned.status(), DiffPurgeStatus::Tombstoned);
-        assert_eq!(tombstoned.evidence().state(), DiffEvidenceState::Tombstoned);
-        assert_eq!(
-            store.complete_diff_purge(complete)?.status(),
-            DiffPurgeStatus::AlreadyTombstoned
-        );
-
-        let next = store.plan_diff_retention(
-            DiffRetentionKeepCount::new(1)?,
-            DiffRetentionPlanLimit::new(10)?,
-        )?;
-        assert!(next.candidates().is_empty());
-        drop(store);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn purge_pending_diff_cannot_be_adopted_or_tombstoned_by_a_goal_race()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_root("diff-goal-retention-race")?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        let workspace_command = command(&layout, workspace_id(0xD600), location_id(0xD601), 1)?;
-        let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-        let owner = runtime_id(0xD602);
-        let activity = store.bootstrap_activity(&BootstrapActivity::new(
-            activity_id(0xD603),
-            workspace_command.id(),
-            WorkspaceRevision::INITIAL,
-            owner,
-            timestamp(1_000)?,
-            timestamp(10)?,
-        ))?;
-        let goal_activity_id = activity.id();
-        let scope = TextDiffTestScope {
-            workspace_id: workspace_command.id(),
-            activity,
-            owner,
-        };
-        let diff = apply_text_diff(&mut store, &scope, 0xD610, 20)?;
-        let goal = RegisteredGoal::create(
-            GoalId::from_uuid(Uuid::from_u128(0xD620)),
-            workspace_command.id(),
-            goal_activity_id,
-            GoalContract::new(
-                GoalObjective::new("Preserve evidence during retention races".to_owned())?,
-                vec![GoalStatement::new(
-                    "No linked Diff is tombstoned".to_owned(),
-                )?],
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            )?,
-            timestamp(30)?,
-        );
-        let _ = workspace_goals::insert_goal(&mut store.connection, &goal)?;
-        let pending = store.begin_diff_purge(BeginDiffPurge::new(
-            diff.id(),
-            diff.revision(),
-            timestamp(40)?,
-        ))?;
-        assert!(matches!(
-            store.associate_goal_evidence(
-                goal.id(),
-                goal.revision(),
-                GoalEvidenceRef::ChangeSet(diff.change_set_id()),
-                timestamp(41)?,
-            ),
-            Err(WorkspaceStoreError::Goal(
-                crate::GoalStoreError::EvidenceConflict
-            ))
-        ));
-
-        store.connection.execute(
-            "INSERT INTO goal_evidence_refs (
-                goal_id, evidence_kind, evidence_id, associated_at_ms
-             ) VALUES (?1, 0, ?2, ?3)",
-            params![
-                goal.id().into_uuid().as_bytes(),
-                diff.change_set_id().into_uuid().as_bytes(),
-                41_i64,
-            ],
-        )?;
-        assert!(matches!(
-            store.complete_diff_purge(CompleteDiffPurge::new(
-                diff.id(),
-                pending.evidence().revision(),
-                timestamp(42)?,
-            )),
-            Err(WorkspaceStoreError::Diff(
-                DiffStoreError::RetentionProtected
-            ))
-        ));
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
 
     #[test]
     fn state_removal_rejects_residual_execution_after_activity_closure()
@@ -20238,559 +13201,5 @@ mod tests {
             ))),
         )?;
         Ok(agent)
-    }
-
-    fn inventory_endpoint(
-        agent: &forge_domain::RegisteredAgentInstance,
-        side: forge_domain::WorkCutSide,
-    ) -> Result<
-        (forge_domain::WorkCutSession, forge_domain::WorkCutBinding),
-        Box<dyn std::error::Error>,
-    > {
-        let session_id = agent
-            .session_id()
-            .ok_or("inventory fixture Agent is unbound")?;
-        Ok((
-            forge_domain::WorkCutSession::new(side, session_id)?,
-            forge_domain::WorkCutBinding::new(
-                side,
-                agent.activity_id(),
-                agent.id(),
-                session_id,
-                agent.principal(),
-            )?,
-        ))
-    }
-
-    fn work_cut_request_for_inventory(
-        store: &WorkspaceStore,
-        destination_id: Uuid,
-        seed: u128,
-        sessions: Vec<forge_domain::WorkCutSession>,
-        bindings: Vec<forge_domain::WorkCutBinding>,
-        scope: forge_domain::WorkCutScope,
-    ) -> Result<forge_domain::WorkCutRequest, Box<dyn std::error::Error>> {
-        let workspace = store.workspace()?;
-        Ok(forge_domain::WorkCutRequest::new(
-            Uuid::from_u128(seed),
-            Uuid::from_u128(seed + 1),
-            destination_id,
-            forge_domain::ForgeBackendId::from_uuid(Uuid::from_u128(seed + 2)),
-            workspace.id(),
-            workspace.revision(),
-            1,
-            [0xA5; 32],
-            [
-                forge_domain::WorkCutParty::new(
-                    Uuid::from_u128(seed + 3),
-                    Uuid::from_u128(seed + 4),
-                )?,
-                forge_domain::WorkCutParty::new(
-                    Uuid::from_u128(seed + 5),
-                    Uuid::from_u128(seed + 6),
-                )?,
-            ],
-            sessions,
-            bindings,
-            scope,
-        )?)
-    }
-
-    type CrossActivityInventoryFixture = (
-        PathBuf,
-        WorkspaceStore,
-        WorkspaceId,
-        ActivityId,
-        ActivityId,
-        forge_domain::RegisteredAgentInstance,
-        forge_domain::ActivityCoordinatorActor,
-        forge_domain::GoalNodeAttribution,
-    );
-
-    fn cross_activity_focus_inventory_fixture(
-        label: &str,
-        seed: u128,
-    ) -> Result<CrossActivityInventoryFixture, Box<dyn std::error::Error>> {
-        let (root, _layout, mut store, activity_a) = store_with_live_activity(label)?;
-        let workspace_id = store.workspace()?.id();
-        let activity_b = activity_id(seed + 1);
-        store.create_activity(&CreateActivity::new(
-            activity_b,
-            workspace_id,
-            WorkspaceRevision::INITIAL,
-            timestamp(3)?,
-        ))?;
-        let agent = inventory_seeded_agent(&store, workspace_id, activity_a, seed + 2)?;
-        let session_id = agent
-            .session_id()
-            .ok_or("inventory fixture Agent is unbound")?;
-        let coordinator = store.claim_activity_coordinator(
-            forge_domain::ClaimActivityCoordinator::new(
-                workspace_id,
-                activity_a,
-                agent.id(),
-                agent.principal(),
-                timestamp(4)?,
-                session_id,
-            ),
-            timestamp(99)?,
-        )?;
-        let actor = forge_domain::ActivityCoordinatorActor::new(
-            workspace_id,
-            activity_a,
-            agent.id(),
-            coordinator.revision(),
-            agent.principal(),
-            session_id,
-        );
-        let node = insert_file_test_goal_seeded(&mut store, workspace_id, activity_b, seed + 0x20)?
-            .node()
-            .ok_or("cross-Activity Started node attribution missing")?;
-        Ok((
-            root,
-            store,
-            workspace_id,
-            activity_a,
-            activity_b,
-            agent,
-            actor,
-            node,
-        ))
-    }
-
-    #[test]
-    fn leadership_work_inventory_rejects_an_omitted_attached_binding()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, _layout, mut store, activity_id) =
-            store_with_activity("work-inventory-omitted-binding")?;
-        let workspace_id = store.workspace()?.id();
-        let incumbent = inventory_seeded_agent(&store, workspace_id, activity_id, 0xF201)?;
-        let elected = inventory_seeded_agent(&store, workspace_id, activity_id, 0xF211)?;
-        let delegation = install_delegation_seal(&mut store, 0xF221, 20)?;
-        let (incumbent_session, incumbent_binding) =
-            inventory_endpoint(&incumbent, forge_domain::WorkCutSide::Incumbent)?;
-        let (elected_session, _omitted_binding) =
-            inventory_endpoint(&elected, forge_domain::WorkCutSide::Elected)?;
-        let request = work_cut_request_for_inventory(
-            &store,
-            delegation.destination_id(),
-            0xF231,
-            vec![incumbent_session, elected_session],
-            vec![incumbent_binding],
-            forge_domain::WorkCutScope::Workspace,
-        )?;
-
-        assert!(matches!(
-            store.observe_leadership_work_inventory(&request),
-            Err(WorkspaceStoreError::WorkInventory(
-                crate::WorkInventoryError::Conflict("source binding roster differs")
-            ))
-        ));
-
-        drop(store);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn leadership_work_inventory_captures_started_direct_focus_without_assignment()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, _layout, mut store, activity_id) =
-            store_with_live_activity("work-inventory-direct-focus")?;
-        let workspace_id = store.workspace()?.id();
-        let agent = inventory_seeded_agent(&store, workspace_id, activity_id, 0xF301)?;
-        let session_id = agent
-            .session_id()
-            .ok_or("inventory fixture Agent is unbound")?;
-        let coordinator = store.claim_activity_coordinator(
-            forge_domain::ClaimActivityCoordinator::new(
-                workspace_id,
-                activity_id,
-                agent.id(),
-                agent.principal(),
-                timestamp(4)?,
-                session_id,
-            ),
-            timestamp(99)?,
-        )?;
-        let actor = forge_domain::ActivityCoordinatorActor::new(
-            workspace_id,
-            activity_id,
-            agent.id(),
-            coordinator.revision(),
-            agent.principal(),
-            session_id,
-        );
-        let attribution =
-            insert_file_test_goal_seeded(&mut store, workspace_id, activity_id, 0xF311)?;
-        let node = attribution
-            .node()
-            .ok_or("Started node attribution missing")?;
-        let focus = forge_domain::AgentFocus::new(
-            Some(forge_domain::GoalAttribution::new(
-                node.goal_id(),
-                node.expected_goal_revision(),
-            )),
-            Some(node.dag_revision()),
-            Some(forge_domain::AgentFocusNode::new(
-                node.node_id(),
-                node.expected_node_revision(),
-            )),
-        )?;
-        let current_agent = store
-            .get_agent(agent.id())?
-            .ok_or("inventory fixture Agent disappeared")?;
-        let _focused = store.set_agent_focus(
-            actor,
-            &forge_domain::SetAgentFocus::new(
-                agent.id(),
-                activity_id,
-                current_agent.revision(),
-                focus,
-                timestamp(20)?,
-            ),
-            timestamp(99)?,
-        )?;
-        let delegation = install_delegation_seal(&mut store, 0xF321, 21)?;
-        let (elected_session, binding) =
-            inventory_endpoint(&agent, forge_domain::WorkCutSide::Elected)?;
-        let request = work_cut_request_for_inventory(
-            &store,
-            delegation.destination_id(),
-            0xF331,
-            vec![
-                forge_domain::WorkCutSession::new(
-                    forge_domain::WorkCutSide::Incumbent,
-                    forge_domain::AgentSessionId::from_uuid(Uuid::from_u128(0xF30F)),
-                )?,
-                elected_session,
-            ],
-            vec![binding],
-            forge_domain::WorkCutScope::Workspace,
-        )?;
-
-        let inventory = store.observe_leadership_work_inventory(&request)?;
-        assert_eq!(inventory.nodes().len(), 1);
-        let node = inventory.nodes()[0];
-        assert_eq!(node.agent_id(), agent.id());
-        assert!(node.direct_focus());
-        assert_eq!(node.node_state(), forge_domain::DagNodeStatus::Active);
-        assert!(node.assignment().is_none());
-
-        drop(store);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn leadership_work_inventory_merges_per_actor_focus_and_preserves_shared_node_work()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, _layout, mut store, activity_id) =
-            store_with_live_activity("work-inventory-focus-assignment-dedup")?;
-        let workspace_id = store.workspace()?.id();
-        let offered =
-            seed_assignment_for_offer_seal_migration(&mut store, workspace_id, activity_id)?;
-        let running = store.claim_agent_assignment(
-            &forge_domain::ClaimAgentAssignment::new(
-                offered.id(),
-                offered.target(),
-                offered.revision(),
-                timestamp(8)?,
-            ),
-            timestamp(99)?,
-        )?;
-        let delegation = install_delegation_seal(&mut store, 0xF421, 20)?;
-        let coordinator = store
-            .get_agent(running.coordinator().agent_id())?
-            .ok_or("inventory Coordinator disappeared")?;
-        let target = store
-            .get_agent(running.target().agent_id())?
-            .ok_or("inventory target disappeared")?;
-        let (coordinator_session, coordinator_binding) =
-            inventory_endpoint(&coordinator, forge_domain::WorkCutSide::Incumbent)?;
-        let (target_session, target_binding) =
-            inventory_endpoint(&target, forge_domain::WorkCutSide::Elected)?;
-        let request = work_cut_request_for_inventory(
-            &store,
-            delegation.destination_id(),
-            0xF431,
-            vec![coordinator_session, target_session],
-            vec![coordinator_binding, target_binding],
-            forge_domain::WorkCutScope::Workspace,
-        )?;
-
-        let inventory = store.observe_leadership_work_inventory(&request)?;
-        assert_eq!(inventory.nodes().len(), 1);
-        let node = inventory.nodes()[0];
-        assert_eq!(node.agent_id(), target.id());
-        assert!(node.direct_focus());
-        let assignment = node.assignment().ok_or("active Assignment missing")?;
-        assert_eq!(assignment.assignment_id(), running.id());
-        assert_eq!(
-            assignment.state(),
-            forge_domain::AgentAssignmentState::Running
-        );
-
-        // Two Agents can focus one node. Preserve both provenance witnesses.
-        let actor = forge_domain::ActivityCoordinatorActor::new(
-            workspace_id,
-            activity_id,
-            coordinator.id(),
-            running.coordinator().revision(),
-            coordinator.principal(),
-            coordinator_session.session_id(),
-        );
-        let shared_focus = forge_domain::AgentFocus::new(
-            Some(forge_domain::GoalAttribution::new(
-                running.goal_id(),
-                running.goal_revision(),
-            )),
-            Some(running.dag_revision()),
-            Some(forge_domain::AgentFocusNode::new(
-                running.node_id(),
-                node.node_revision(),
-            )),
-        )?;
-        let _focused = store.set_agent_focus(
-            actor,
-            &forge_domain::SetAgentFocus::new(
-                coordinator.id(),
-                activity_id,
-                coordinator.revision(),
-                shared_focus,
-                timestamp(21)?,
-            ),
-            timestamp(99)?,
-        )?;
-        let shared = store.observe_leadership_work_inventory(&request)?;
-        assert_eq!(shared.nodes().len(), 2);
-        assert!(
-            shared
-                .nodes()
-                .iter()
-                .all(|item| item.scope() == node.scope())
-        );
-        let planning_focus = shared
-            .nodes()
-            .iter()
-            .find(|item| item.agent_id() == coordinator.id())
-            .ok_or("shared Coordinator focus was dropped")?;
-        assert!(planning_focus.direct_focus());
-        assert!(planning_focus.assignment().is_none());
-        assert!(shared.nodes().iter().any(|item| item.agent_id() == target.id() && item.assignment() == Some(assignment)));
-
-        drop(store);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn leadership_work_inventory_rejects_active_assignment_after_target_detaches()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, _layout, mut store, activity_id) =
-            store_with_live_activity("work-inventory-detached-assignment-target")?;
-        let workspace_id = store.workspace()?.id();
-        let offered =
-            seed_assignment_for_offer_seal_migration(&mut store, workspace_id, activity_id)?;
-        let delegation = install_delegation_seal(&mut store, 0xF521, 20)?;
-        let target = store
-            .get_agent(offered.target().agent_id())?
-            .ok_or("inventory target disappeared")?;
-        let target_session = target.session_id().ok_or("target session missing")?;
-        let departure = crate::AgentDepartureReconciliationRequest::new(
-            Uuid::from_u128(0xF530),
-            crate::AgentDepartureCommand::Detach(forge_domain::DetachAgent::new(
-                target.id(),
-                target.activity_id(),
-                target.revision(),
-                timestamp(22)?,
-            )),
-            target_session,
-            target.principal(),
-            [0x66; 32],
-        )?;
-        let _departure =
-            store.reconcile_agent_departure(&delegation, &departure, timestamp(99)?)?;
-        let detached = store
-            .get_agent(target.id())?
-            .ok_or("detached inventory target disappeared")?;
-        assert_eq!(
-            detached.attachment_state(),
-            forge_domain::AgentAttachmentState::Detached
-        );
-        assert_eq!(
-            store
-                .get_agent_assignment(offered.id())?
-                .ok_or("active Assignment disappeared")?
-                .state(),
-            forge_domain::AgentAssignmentState::Offered
-        );
-        let coordinator = store
-            .get_agent(offered.coordinator().agent_id())?
-            .ok_or("inventory Coordinator disappeared")?;
-        let (coordinator_session, coordinator_binding) =
-            inventory_endpoint(&coordinator, forge_domain::WorkCutSide::Incumbent)?;
-        let request = work_cut_request_for_inventory(
-            &store,
-            delegation.destination_id(),
-            0xF531,
-            vec![
-                coordinator_session,
-                forge_domain::WorkCutSession::new(
-                    forge_domain::WorkCutSide::Elected,
-                    target_session,
-                )?,
-            ],
-            vec![coordinator_binding],
-            forge_domain::WorkCutScope::Workspace,
-        )?;
-
-        assert!(matches!(
-            store.observe_leadership_work_inventory(&request),
-            Err(WorkspaceStoreError::WorkInventory(
-                crate::WorkInventoryError::Conflict(
-                    "active assignment lacks attached source target"
-                )
-            ))
-        ));
-
-        drop(store);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn leadership_work_inventory_keeps_cross_activity_focus_scope_separate_from_binding()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, mut store, _workspace_id, activity_a, activity_b, agent, actor, node) =
-            cross_activity_focus_inventory_fixture("work-inventory-cross-activity-focus", 0xF601)?;
-        let focus = forge_domain::AgentFocus::new(
-            Some(forge_domain::GoalAttribution::new(
-                node.goal_id(),
-                node.expected_goal_revision(),
-            )),
-            Some(node.dag_revision()),
-            Some(forge_domain::AgentFocusNode::new(
-                node.node_id(),
-                node.expected_node_revision(),
-            )),
-        )?;
-        let current_agent = store
-            .get_agent(agent.id())?
-            .ok_or("cross-Activity Agent disappeared")?;
-        let _focused = store.set_agent_focus(
-            actor,
-            &forge_domain::SetAgentFocus::new(
-                agent.id(),
-                activity_a,
-                current_agent.revision(),
-                focus,
-                timestamp(20)?,
-            ),
-            timestamp(99)?,
-        )?;
-        let delegation = install_delegation_seal(&mut store, 0xF641, 21)?;
-        let (elected_session, binding) =
-            inventory_endpoint(&agent, forge_domain::WorkCutSide::Elected)?;
-        let request = work_cut_request_for_inventory(
-            &store,
-            delegation.destination_id(),
-            0xF651,
-            vec![
-                forge_domain::WorkCutSession::new(
-                    forge_domain::WorkCutSide::Incumbent,
-                    forge_domain::AgentSessionId::from_uuid(Uuid::from_u128(0xF650)),
-                )?,
-                elected_session,
-            ],
-            vec![binding],
-            forge_domain::WorkCutScope::Workspace,
-        )?;
-
-        let inventory = store.observe_leadership_work_inventory(&request)?;
-        assert_eq!(inventory.agents().len(), 1);
-        assert_eq!(inventory.agents()[0].binding().activity_id(), activity_a);
-        assert_eq!(inventory.nodes().len(), 1);
-        assert_eq!(inventory.nodes()[0].scope().activity_id(), activity_b);
-        assert_eq!(inventory.nodes()[0].agent_id(), agent.id());
-        assert!(inventory.nodes()[0].direct_focus());
-
-        drop(store);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn leadership_work_inventory_rejects_cross_activity_goal_only_team_focus()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, mut store, _workspace_id, activity_a, activity_b, agent, actor, node) =
-            cross_activity_focus_inventory_fixture("work-inventory-team-goal-only", 0xF701)?;
-        let focus = forge_domain::AgentFocus::new(
-            Some(forge_domain::GoalAttribution::new(
-                node.goal_id(),
-                node.expected_goal_revision(),
-            )),
-            Some(node.dag_revision()),
-            None,
-        )?;
-        let current_agent = store
-            .get_agent(agent.id())?
-            .ok_or("cross-Activity Agent disappeared")?;
-        let _focused = store.set_agent_focus(
-            actor,
-            &forge_domain::SetAgentFocus::new(
-                agent.id(),
-                activity_a,
-                current_agent.revision(),
-                focus,
-                timestamp(20)?,
-            ),
-            timestamp(99)?,
-        )?;
-        let goal = store
-            .get_goal(node.goal_id())?
-            .ok_or("cross-Activity Goal disappeared")?;
-        let dag = store
-            .get_dag_revision(node.goal_id(), node.dag_revision())?
-            .ok_or("cross-Activity DAG disappeared")?;
-        let team_node = forge_domain::WorkCutNodeScope::new(
-            activity_b,
-            node.goal_id(),
-            goal.timestamps().created_at(),
-            dag.revision().base_goal_revision(),
-            node.dag_revision(),
-            node.node_id(),
-        )?;
-        let delegation = install_delegation_seal(&mut store, 0xF741, 21)?;
-        let (elected_session, binding) =
-            inventory_endpoint(&agent, forge_domain::WorkCutSide::Elected)?;
-        let request = work_cut_request_for_inventory(
-            &store,
-            delegation.destination_id(),
-            0xF751,
-            vec![
-                forge_domain::WorkCutSession::new(
-                    forge_domain::WorkCutSide::Incumbent,
-                    forge_domain::AgentSessionId::from_uuid(Uuid::from_u128(0xF750)),
-                )?,
-                elected_session,
-            ],
-            vec![binding],
-            forge_domain::WorkCutScope::Team {
-                team_id: Uuid::from_u128(0xF752),
-                nodes: vec![team_node],
-            },
-        )?;
-
-        assert!(matches!(
-            store.observe_leadership_work_inventory(&request),
-            Err(WorkspaceStoreError::WorkInventory(
-                crate::WorkInventoryError::Conflict("Goal-only focus needs disposition")
-            ))
-        ));
-
-        drop(store);
-        fs::remove_dir_all(root)?;
-        Ok(())
     }
 }

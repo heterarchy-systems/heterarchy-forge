@@ -327,12 +327,6 @@ pub(crate) fn schema_objects() -> Vec<(&'static str, String)> {
     objects
 }
 
-/// Inventory as it exists between the migration journal schema (35) and the
-/// approval-authority fence schema version; historical shape expectations.
-pub(crate) fn schema_objects_pre_approval_fences() -> Vec<(&'static str, String)> {
-    migration_journal_objects()
-}
-
 /// Trigger inventory fencing the legacy approval-authority tables.
 pub(crate) fn approval_authority_schema_objects() -> Vec<(&'static str, String)> {
     APPROVAL_AUTHORITY_FENCES
@@ -377,8 +371,6 @@ pub(crate) fn validate_schema(
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     for (kind, name, expected) in expected_schema_sql(
         version >= crate::workspace_agent_delegation::AGENT_OPERATIONS_DELEGATION_SCHEMA_VERSION,
-        version
-            >= crate::workspace_agent_session_reconciliation::AGENT_SESSION_RECONCILIATION_SCHEMA_VERSION,
         version >= APPROVAL_AUTHORITY_FENCE_SCHEMA_VERSION,
     ) {
         let actual = read_schema_sql(connection, kind, &name)?;
@@ -659,8 +651,11 @@ pub(crate) fn install_delegated_fences(
 ) -> Result<(), AgentOperationsMigrationError> {
     for table in LEGACY_AGENT_TABLES {
         for (suffix, event) in LEGACY_AGENT_EVENTS {
-            connection.execute_batch(&format!("DROP TRIGGER {}", trigger_name(table, suffix)))?;
-            connection.execute_batch(&delegated_trigger_sql(table, suffix, event, true))?;
+            connection.execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS {}",
+                trigger_name(table, suffix)
+            ))?;
+            connection.execute_batch(&delegated_trigger_sql(table, suffix, event))?;
         }
     }
     Ok(())
@@ -681,39 +676,13 @@ pub(crate) fn install_approval_authority_fences(
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn install_legacy_fences(
-    connection: &Connection,
-) -> Result<(), AgentOperationsMigrationError> {
-    for table in LEGACY_AGENT_TABLES {
-        for (suffix, event) in LEGACY_AGENT_EVENTS {
-            connection.execute_batch(&format!("DROP TRIGGER {}", trigger_name(table, suffix)))?;
-            connection.execute_batch(&trigger_sql(table, suffix, event))?;
-        }
-    }
-    Ok(())
-}
-
-fn delegated_trigger_sql(
-    table: &str,
-    suffix: &str,
-    event: &str,
-    session_reconciliation: bool,
-) -> String {
+fn delegated_trigger_sql(table: &str, suffix: &str, event: &str) -> String {
     let delegated = "EXISTS (SELECT 1 FROM agent_operations_delegations)";
     let allowed = match (table, event) {
         ("agent_instances", "INSERT") => "EXISTS (SELECT 1 FROM agent_binding_activations a JOIN agent_binding_reservations r ON r.request_id=a.request_id JOIN agent_operations_delegations d ON d.migration_id=r.migration_id WHERE r.agent_id=NEW.agent_id AND r.workspace_id=NEW.workspace_id AND r.activity_id=NEW.activity_id AND r.session_id=NEW.session_id AND r.principal_kind=NEW.principal_kind AND ((r.principal_kind=0 AND r.principal_id=zeroblob(16) AND NEW.principal_id IS NULL) OR r.principal_id=NEW.principal_id) AND r.workspace_id=d.workspace_id AND r.destination_id=d.destination_id AND r.freeze_revision=d.freeze_revision AND a.display_name=NEW.display_name AND a.declared_role=NEW.declared_role AND a.transport_kind=NEW.transport_kind AND a.activated_at_ms=NEW.created_at_ms AND NEW.updated_at_ms=NEW.created_at_ms AND NEW.attachment_state=0 AND NEW.revision=1 AND NEW.focus_goal_id IS NULL AND NEW.focus_goal_revision IS NULL AND NEW.focus_dag_revision IS NULL AND NEW.focus_node_id IS NULL AND NEW.focus_node_revision IS NULL)".to_owned(),
-        ("agent_instances", "UPDATE") => {
-            let ordinary_effect_update = format!(
-                "{delegated} AND NEW.agent_id IS OLD.agent_id AND NEW.workspace_id IS OLD.workspace_id AND NEW.activity_id IS OLD.activity_id AND NEW.session_id IS OLD.session_id AND NEW.principal_kind IS OLD.principal_kind AND NEW.principal_id IS OLD.principal_id AND NEW.display_name IS OLD.display_name AND NEW.declared_role IS OLD.declared_role AND NEW.transport_kind IS OLD.transport_kind AND NEW.created_at_ms IS OLD.created_at_ms"
-            );
-            if session_reconciliation {
-                let reconciliation = "EXISTS (SELECT 1 FROM agent_session_reconciliations r JOIN agent_operations_delegations d ON d.migration_id=r.migration_id WHERE r.workspace_id=OLD.workspace_id AND r.activity_id=OLD.activity_id AND r.agent_id=OLD.agent_id AND r.session_id=NEW.session_id AND r.expected_agent_revision=OLD.revision AND r.result_agent_revision=NEW.revision AND r.reconciled_at_ms=NEW.updated_at_ms AND r.workspace_id=d.workspace_id AND r.destination_id=d.destination_id AND OLD.session_id IS NULL AND NEW.session_id IS NOT NULL AND NEW.revision=OLD.revision+1 AND NEW.updated_at_ms>=OLD.updated_at_ms AND NEW.agent_id IS OLD.agent_id AND NEW.workspace_id IS OLD.workspace_id AND NEW.activity_id IS OLD.activity_id AND NEW.principal_kind IS OLD.principal_kind AND NEW.principal_id IS OLD.principal_id AND NEW.display_name IS OLD.display_name AND NEW.declared_role IS OLD.declared_role AND NEW.transport_kind IS OLD.transport_kind AND NEW.attachment_state IS OLD.attachment_state AND NEW.focus_goal_id IS OLD.focus_goal_id AND NEW.focus_goal_revision IS OLD.focus_goal_revision AND NEW.focus_dag_revision IS OLD.focus_dag_revision AND NEW.focus_node_id IS OLD.focus_node_id AND NEW.focus_node_revision IS OLD.focus_node_revision AND NEW.created_at_ms IS OLD.created_at_ms)";
-                format!("({ordinary_effect_update}) OR ({reconciliation})")
-            } else {
-                ordinary_effect_update
-            }
-        }
+        ("agent_instances", "UPDATE") => format!(
+            "{delegated} AND NEW.agent_id IS OLD.agent_id AND NEW.workspace_id IS OLD.workspace_id AND NEW.activity_id IS OLD.activity_id AND NEW.session_id IS OLD.session_id AND NEW.principal_kind IS OLD.principal_kind AND NEW.principal_id IS OLD.principal_id AND NEW.display_name IS OLD.display_name AND NEW.declared_role IS OLD.declared_role AND NEW.transport_kind IS OLD.transport_kind AND NEW.created_at_ms IS OLD.created_at_ms"
+        ),
         ("agent_focus_events", "INSERT" | "DELETE") | ("activity_coordinators", _) => delegated.to_owned(),
         _ => "0".to_owned(),
     };
@@ -759,7 +728,6 @@ fn approval_authority_trigger_sql(table: &str, suffix: &str, event: &str) -> Str
 
 fn expected_schema_sql(
     delegated_fences: bool,
-    session_reconciliation: bool,
     approval_authority_fences: bool,
 ) -> Vec<(&'static str, String, String)> {
     let mut objects = vec![
@@ -783,7 +751,7 @@ fn expected_schema_sql(
             "trigger",
             trigger_name(table, event.0),
             if delegated_fences {
-                delegated_trigger_sql(table, event.0, event.1, session_reconciliation)
+                delegated_trigger_sql(table, event.0, event.1)
             } else {
                 trigger_sql(table, event.0, event.1)
             },

@@ -5,7 +5,7 @@
 //! a heartbeat or a second lease table.  Focus events and public work updates
 //! are append-only records and contain only bounded operator-safe data.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 
 use forge_domain::{
     ActivityId, ActivityLeaseProjection, ActivityProjection, ActivityRevision, ActivityState,
@@ -13,12 +13,11 @@ use forge_domain::{
     AgentDisplayName, AgentFocus, AgentFocusEvent, AgentFocusEventKind, AgentFocusEventSequence,
     AgentFocusNode, AgentInstanceId, AgentInstanceRevision, AgentSessionId, AgentTransitionError,
     AgentTransportKind, AgentWorkPhase, AgentWorkSummary, AgentWorkUpdate, AgentWorkUpdateId,
-    AgentWorkUpdateSequence, AuthenticatedPrincipal, BindExistingAgentSession, DagNodeId,
-    DagNodeRevision, DagRevisionNumber, GoalAttribution, GoalEvidenceRef, GoalRevision,
-    RegisteredActivity, RegisteredAgentInstance, RuntimeInstanceId, TimestampMillis, WorkspaceId,
+    AgentWorkUpdateSequence, AuthenticatedPrincipal, DagNodeId, DagNodeRevision, DagRevisionNumber,
+    GoalAttribution, GoalEvidenceRef, GoalRevision, RegisteredActivity, RegisteredAgentInstance,
+    RuntimeInstanceId, TimestampMillis, WorkspaceId,
 };
-use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -103,49 +102,9 @@ pub(crate) fn schema_objects() -> [(&'static str, &'static str); 8] {
     ]
 }
 
-pub(crate) fn schema_objects_v29() -> [(&'static str, &'static str); 7] {
-    [
-        ("table", "agent_instances"),
-        ("table", "agent_focus_events"),
-        ("table", "agent_work_updates"),
-        ("table", "agent_work_update_evidence_refs"),
-        ("index", "agent_instances_workspace_activity_updated_idx"),
-        ("index", "agent_focus_events_agent_sequence_idx"),
-        ("index", "agent_work_updates_agent_sequence_idx"),
-    ]
-}
-
 pub(crate) fn validate_schema(connection: &Connection) -> Result<(), AgentStoreError> {
     validate_schema_objects(connection, &OBJECTS)?;
     validate_schema_columns(connection, true)?;
-    validate_schema_foreign_keys(connection)
-}
-
-/// Validate the previous schema without pretending that its nullable session
-/// binding already exists. This is used only as the fail-closed precondition
-/// for the v29 -> v30 migration.
-pub(crate) fn validate_schema_v29(connection: &Connection) -> Result<(), AgentStoreError> {
-    let expected_agent_table = EXPECTED_AGENT_INSTANCES_TABLE_SQL.replace(
-        ", session_id BLOB CHECK(session_id IS NULL OR length(session_id) = 16)",
-        "",
-    );
-    let actual_agent_table: Option<String> = connection
-        .query_row(
-            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'agent_instances'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if actual_agent_table.as_deref().map(normalize_sql)
-        != Some(normalize_sql(&expected_agent_table))
-    {
-        return Err(AgentStoreError::DamagedSchema("agent_instances"));
-    }
-    let objects = [
-        OBJECTS[1], OBJECTS[2], OBJECTS[3], OBJECTS[4], OBJECTS[6], OBJECTS[7],
-    ];
-    validate_schema_objects(connection, &objects)?;
-    validate_schema_columns(connection, false)?;
     validate_schema_foreign_keys(connection)
 }
 
@@ -414,72 +373,6 @@ pub(crate) fn get_in_transaction(
     agent_by_id(connection, agent_id)
 }
 
-pub(crate) fn get_by_ids_in_transaction(
-    connection: &Connection,
-    agent_ids: &[AgentInstanceId],
-) -> Result<HashMap<AgentInstanceId, RegisteredAgentInstance>, AgentStoreError> {
-    let mut seen = HashSet::with_capacity(agent_ids.len());
-    let unique_ids: Vec<AgentInstanceId> = agent_ids
-        .iter()
-        .copied()
-        .filter(|id| seen.insert(*id))
-        .collect();
-    let mut result = HashMap::with_capacity(unique_ids.len());
-    for chunk in unique_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
-        let sql = format!(
-            "SELECT {AGENT_SELECT_COLUMNS} FROM agent_instances AS ai WHERE ai.agent_id IN ({})",
-            crate::sql_placeholders(chunk.len())
-        );
-        let values: Vec<Value> = chunk
-            .iter()
-            .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec()))
-            .collect();
-        let mut statement = connection.prepare(&sql)?;
-        let mut rows = statement.query(params_from_iter(values))?;
-        while let Some(row) = rows.next()? {
-            let agent = decode_agent(row)?;
-            result.insert(agent.id(), agent);
-        }
-    }
-    Ok(result)
-}
-
-/// Read the complete Agent census for one Activity in stable Agent-ID order.
-/// The recovery owner uses a limit of 257 so the 256-row contract can reject
-/// overflow without materializing an unbounded result.
-pub(crate) fn list_for_activity_in_transaction(
-    connection: &Connection,
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-    limit: u32,
-) -> Result<Vec<RegisteredAgentInstance>, AgentStoreError> {
-    let mut statement = connection.prepare(
-        "SELECT ai.agent_id, ai.workspace_id, ai.activity_id, ai.display_name,
-                ai.declared_role, ai.transport_kind, ai.principal_kind,
-                ai.principal_id, ai.attachment_state, ai.focus_goal_id,
-                ai.focus_goal_revision, ai.focus_dag_revision, ai.focus_node_id,
-                ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms,
-                ai.revision, length(ai.agent_id), length(ai.workspace_id),
-                length(ai.activity_id), length(CAST(ai.display_name AS BLOB)),
-                length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id),
-                length(ai.focus_goal_id), length(ai.focus_node_id), ai.session_id
-         FROM agent_instances AS ai
-         WHERE ai.workspace_id = ?1 AND ai.activity_id = ?2
-         ORDER BY ai.agent_id ASC
-         LIMIT ?3",
-    )?;
-    let mut rows = statement.query(params![
-        workspace_id.into_uuid().as_bytes(),
-        activity_id.into_uuid().as_bytes(),
-        limit,
-    ])?;
-    let mut agents = Vec::new();
-    while let Some(row) = rows.next()? {
-        agents.push(decode_agent(row)?);
-    }
-    Ok(agents)
-}
-
 /// Read the durable Agent participant rows for a frozen source in exact
 /// `agent_id` BLOB order.  This helper does not open a transaction; the export
 /// owner supplies one snapshot and owns its commit/rollback boundary.
@@ -694,72 +587,6 @@ pub(crate) fn ensure_bound_attached_agent(
     Ok(agent)
 }
 
-/// Reconcile only the Forge-owned effect-session binding for one unresolved
-/// legacy Agent. The caller must establish migration/delegation authority
-/// before entering this helper. No presence, membership event, inbox, focus,
-/// Coordinator, or public-work evidence is written here.
-pub(crate) fn reconcile_session_in_transaction(
-    transaction: &rusqlite::Transaction<'_>,
-    command: BindExistingAgentSession,
-) -> Result<RegisteredAgentInstance, AgentStoreError> {
-    ensure_workspace(transaction, command.workspace_id())?;
-    ensure_open_activity(transaction, command.workspace_id(), command.activity_id())?;
-    let current = agent_by_id(transaction, command.agent_id())?
-        .ok_or(AgentStoreError::AgentNotFound(command.agent_id()))?;
-    if current.workspace_id() != command.workspace_id() {
-        return Err(AgentStoreError::WorkspaceMismatch {
-            expected: command.workspace_id(),
-            actual: current.workspace_id(),
-        });
-    }
-    if current.activity_id() != command.activity_id() {
-        return Err(AgentStoreError::ActivityAgentMismatch {
-            expected: command.activity_id(),
-            actual: current.activity_id(),
-        });
-    }
-    if current.principal() != command.principal() {
-        return Err(AgentStoreError::PrincipalConflict);
-    }
-    if agent_by_activity_session(transaction, command.activity_id(), command.session_id())?
-        .is_some()
-    {
-        return Err(AgentStoreError::SessionAttachmentConflict);
-    }
-    crate::workspace_work_cuts::guards::ensure_session_binding_open(
-        transaction,
-        command.workspace_id(),
-        command.session_id(),
-    )?;
-    let updated = current
-        .bind_session(
-            command.expected_agent_revision(),
-            command.session_id(),
-            command.observed_at(),
-        )
-        .map_err(AgentStoreError::Transition)?;
-    update_agent(transaction, &current, &updated)?;
-    Ok(updated)
-}
-
-fn agent_by_activity_session(
-    connection: &Connection,
-    activity_id: ActivityId,
-    session_id: AgentSessionId,
-) -> Result<Option<RegisteredAgentInstance>, AgentStoreError> {
-    let mut statement = connection.prepare(
-        "SELECT ai.agent_id, ai.workspace_id, ai.activity_id, ai.display_name, ai.declared_role, ai.transport_kind, ai.principal_kind, ai.principal_id, ai.attachment_state, ai.focus_goal_id, ai.focus_goal_revision, ai.focus_dag_revision, ai.focus_node_id, ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms, ai.revision, length(ai.agent_id), length(ai.workspace_id), length(ai.activity_id), length(CAST(ai.display_name AS BLOB)), length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id), length(ai.focus_goal_id), length(ai.focus_node_id), ai.session_id FROM agent_instances AS ai WHERE ai.activity_id = ?1 AND ai.session_id = ?2",
-    )?;
-    let mut rows = statement.query(params![
-        activity_id.into_uuid().as_bytes(),
-        session_id.into_uuid().as_bytes(),
-    ])?;
-    let Some(row) = rows.next()? else {
-        return Ok(None);
-    };
-    decode_agent_at(row, 25).map(Some)
-}
-
 pub(crate) fn set_focus_in_transaction(
     transaction: &rusqlite::Transaction<'_>,
     command: &forge_domain::SetAgentFocus,
@@ -775,14 +602,14 @@ pub(crate) fn set_focus_in_transaction(
     if current.session_id().is_none() {
         return Err(AgentStoreError::UnresolvedLegacy(current.id()));
     }
-    ensure_focus_is_current(transaction, current.workspace_id(), command.focus())?;
-    crate::workspace_work_cuts::guards::ensure_focus_open(
+    crate::workspace_home_transfers::guards::ensure_actor_open(
         transaction,
         current.workspace_id(),
-        current.id(),
-        current.focus(),
-        command.focus(),
-    )?;
+        command.agent_id(),
+        None,
+    )
+    .map_err(|error| AgentStoreError::HomeTransfer(Box::new(error)))?;
+    ensure_focus_is_current(transaction, current.workspace_id(), command.focus())?;
     let updated = current
         .set_focus(
             command.expected_revision(),
@@ -983,57 +810,6 @@ fn ensure_live_activity(
     }
 }
 
-fn ensure_workspace(
-    connection: &Connection,
-    workspace_id: WorkspaceId,
-) -> Result<(), AgentStoreError> {
-    let exists: Option<i64> = connection
-        .query_row(
-            "SELECT 1 FROM workspace WHERE workspace_id = ?1",
-            params![workspace_id.into_uuid().as_bytes()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if exists.is_some() {
-        Ok(())
-    } else {
-        Err(AgentStoreError::WorkspaceMismatch {
-            expected: workspace_id,
-            actual: workspace_id,
-        })
-    }
-}
-
-fn ensure_open_activity(
-    connection: &Connection,
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-) -> Result<(), AgentStoreError> {
-    let actual = connection
-        .query_row(
-            "SELECT workspace_id, state FROM activities WHERE activity_id = ?1",
-            params![activity_id.into_uuid().as_bytes()],
-            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
-        )
-        .optional()?;
-    let Some((actual, state)) = actual else {
-        return Err(AgentStoreError::ActivityNotFound(activity_id));
-    };
-    let actual = decode_workspace_id(&actual)?;
-    if actual != workspace_id {
-        return Err(AgentStoreError::ActivityWorkspaceMismatch {
-            expected: workspace_id,
-            actual,
-        });
-    }
-    if state != 1 {
-        return Err(AgentStoreError::InvalidProjection(
-            "terminal Activity cannot accept Agent attachment",
-        ));
-    }
-    Ok(())
-}
-
 fn ensure_focus_is_current(
     connection: &Connection,
     workspace_id: WorkspaceId,
@@ -1181,23 +957,14 @@ pub(crate) fn insert_reserved_binding(
             "binding activation admission",
         ));
     }
-    crate::workspace_work_cuts::guards::ensure_session_binding_open(
-        connection,
-        agent.workspace_id(),
-        agent
-            .session_id()
-            .ok_or(AgentStoreError::InvalidProjection(
-                "reserved binding Session missing",
-            ))?,
-    )?;
-    crate::workspace_home_transfers::retirements::ensure_binding_identity_open(
-        connection,
-        agent.workspace_id(),
-        agent.activity_id(),
-        agent.id(),
-        agent.session_id(),
-    )
-    .map_err(|error| AgentStoreError::Retirement(Box::new(error)))?;
+    if let Some(session_id) = agent.session_id() {
+        crate::workspace_home_transfers::guards::ensure_session_open(
+            connection,
+            agent.workspace_id(),
+            session_id,
+        )
+        .map_err(|error| AgentStoreError::HomeTransfer(Box::new(error)))?;
+    }
     insert_agent_row(connection, agent)?;
     insert_focus_event(
         connection,
@@ -1254,20 +1021,6 @@ fn update_agent(
     updated: &RegisteredAgentInstance,
 ) -> Result<(), AgentStoreError> {
     crate::workspace_agent_migration::ensure_work_writes(connection)?;
-    if current.id() != updated.id()
-        || current.workspace_id() != updated.workspace_id()
-        || current.activity_id() != updated.activity_id()
-        || current.session_id() != updated.session_id()
-    {
-        crate::workspace_home_transfers::retirements::ensure_binding_identity_open(
-            connection,
-            updated.workspace_id(),
-            updated.activity_id(),
-            updated.id(),
-            updated.session_id(),
-        )
-        .map_err(|error| AgentStoreError::Retirement(Box::new(error)))?;
-    }
     let (goal_id, goal_revision, dag_revision, node_id, node_revision) =
         encode_focus(updated.focus());
     let changed = connection.execute(
@@ -1322,8 +1075,7 @@ pub(crate) fn insert_focus_event(
             event.observed_at().get(),
         ],
     )?;
-    crate::workspace_agent_effect_outbox::append_focus(connection, event)
-        .map_err(|source| AgentStoreError::EffectOutbox(Box::new(source)))
+    Ok(())
 }
 
 type EncodedFocus = (
@@ -1915,7 +1667,6 @@ fn decode_node_id(value: &[u8]) -> Result<DagNodeId, AgentStoreError> {
     Ok(DagNodeId::from_uuid(decode_uuid(value, "dag_node_id")?))
 }
 
-const AGENT_SELECT_COLUMNS: &str = "ai.agent_id, ai.workspace_id, ai.activity_id, ai.display_name, ai.declared_role, ai.transport_kind, ai.principal_kind, ai.principal_id, ai.attachment_state, ai.focus_goal_id, ai.focus_goal_revision, ai.focus_dag_revision, ai.focus_node_id, ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms, ai.revision, length(ai.agent_id), length(ai.workspace_id), length(ai.activity_id), length(CAST(ai.display_name AS BLOB)), length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id), length(ai.focus_goal_id), length(ai.focus_node_id), ai.session_id";
 const AGENT_BY_ID_QUERY: &str = "SELECT ai.agent_id, ai.workspace_id, ai.activity_id, ai.display_name, ai.declared_role, ai.transport_kind, ai.principal_kind, ai.principal_id, ai.attachment_state, ai.focus_goal_id, ai.focus_goal_revision, ai.focus_dag_revision, ai.focus_node_id, ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms, ai.revision, length(ai.agent_id), length(ai.workspace_id), length(ai.activity_id), length(CAST(ai.display_name AS BLOB)), length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id), length(ai.focus_goal_id), length(ai.focus_node_id), ai.session_id FROM agent_instances AS ai WHERE ai.agent_id = ?1";
 const AGENTS_EXPORT_QUERY: &str = "SELECT substr(ai.agent_id,1,17), substr(ai.workspace_id,1,17), substr(ai.activity_id,1,17), substr(ai.display_name,1,129), substr(ai.declared_role,1,129), ai.transport_kind, ai.principal_kind, substr(ai.principal_id,1,17), ai.attachment_state, substr(ai.focus_goal_id,1,17), ai.focus_goal_revision, ai.focus_dag_revision, substr(ai.focus_node_id,1,17), ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms, ai.revision, length(ai.agent_id), length(ai.workspace_id), length(ai.activity_id), length(CAST(ai.display_name AS BLOB)), length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id), length(ai.focus_goal_id), length(ai.focus_node_id), substr(ai.session_id,1,17) FROM agent_instances AS ai WHERE ai.workspace_id = ?1 AND (?2 IS NULL OR ai.agent_id > ?2) ORDER BY ai.agent_id ASC LIMIT ?3";
 const AGENTS_BY_WORKSPACE_QUERY: &str = "SELECT ai.agent_id, ai.workspace_id, ai.activity_id, ai.display_name, ai.declared_role, ai.transport_kind, ai.principal_kind, ai.principal_id, ai.attachment_state, ai.focus_goal_id, ai.focus_goal_revision, ai.focus_dag_revision, ai.focus_node_id, ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms, ai.revision, length(ai.agent_id), length(ai.workspace_id), length(ai.activity_id), length(CAST(ai.display_name AS BLOB)), length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id), length(ai.focus_goal_id), length(ai.focus_node_id), a.activity_id, a.workspace_id, a.state, a.created_at_ms, a.updated_at_ms, a.revision, a.lease_owner_id, a.lease_until_ms, a.lease_revision, length(a.lease_owner_id), ai.session_id FROM agent_instances AS ai JOIN activities AS a ON a.activity_id = ai.activity_id WHERE ai.workspace_id = ?1 AND (?2 IS NULL OR ai.activity_id = ?2) ORDER BY ai.updated_at_ms DESC, ai.agent_id DESC LIMIT ?3";
@@ -1929,11 +1680,7 @@ const WORK_UPDATE_EVIDENCE_FOR_AGENT_QUERY: &str = "SELECT e.update_id, e.eviden
 #[derive(Debug, Error)]
 pub enum AgentStoreError {
     #[error(transparent)]
-    WorkCut(#[from] Box<crate::WorkCutError>),
-    #[error(transparent)]
-    Retirement(#[from] Box<crate::HomeTransferStoreError>),
-    #[error("Agent work fact could not be recorded")]
-    EffectOutbox(#[source] Box<crate::AgentEffectOutboxError>),
+    HomeTransfer(#[from] Box<crate::HomeTransferStoreError>),
     #[error(transparent)]
     OperationsMigration(#[from] crate::AgentOperationsMigrationError),
     #[error(transparent)]
@@ -2031,12 +1778,6 @@ pub enum AgentStoreError {
     IntegerOverflow,
     #[error("Agent schema object is damaged: {0}")]
     DamagedSchema(&'static str),
-}
-
-impl From<crate::WorkCutError> for AgentStoreError {
-    fn from(error: crate::WorkCutError) -> Self {
-        Self::WorkCut(Box::new(error))
-    }
 }
 
 #[cfg(test)]

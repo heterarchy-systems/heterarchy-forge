@@ -24,7 +24,6 @@ use crate::workspace_verification::{self, VerificationStoreError};
 
 pub(crate) mod agent_provenance;
 pub(crate) mod cleanup;
-pub(crate) use cleanup::prepare_cleanup_plan_in_transaction;
 pub use cleanup::{
     ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId, ApprovalCleanupMode,
     ApprovalCleanupPlan, ApprovalCleanupReadback, ApprovalCleanupRejection,
@@ -154,19 +153,6 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), ApprovalSto
         EXPECTED_APPROVAL_REQUESTS_TABLE_SQL,
         EXPECTED_AUTO_SCOPES_TABLE_SQL,
         EXPECTED_EXECUTION_GRANTS_TABLE_SQL,
-    )
-}
-
-/// Validate the pre-generated-command v29 approval schema. Existing approval
-/// rows have no package command class and remain unchanged during migration.
-pub(crate) fn validate_schema_v29(connection: &Connection) -> Result<(), ApprovalStoreError> {
-    validate_schema_with_expected(
-        connection,
-        &EXPECTED_APPROVAL_REQUESTS_TABLE_SQL
-            .replace("IN (0, 1, 2, 3, 4)", "IN (0, 1, 2, 3)")
-            .replace("IN (1, 3, 4)", "IN (1, 3)"),
-        &V55_AUTO_SCOPES_TABLE_SQL.replace("IN (0, 1, 2, 3, 4)", "IN (0, 1, 2, 3)"),
-        &EXPECTED_EXECUTION_GRANTS_TABLE_SQL.replace("IN (0, 1, 2, 3, 4)", "IN (0, 1, 2, 3)"),
     )
 }
 
@@ -335,7 +321,6 @@ pub(crate) fn insert_pending_with_provenance_in_transaction(
         auth.execution_id(),
     )?;
     if existing.is_none() {
-        crate::workspace_execution_stops::ensure_execution_open(transaction, auth.workspace_id())?;
         ensure_home_approval_open(transaction, request, provenance)?;
     }
     let permissions = auth.requested().get();
@@ -508,10 +493,6 @@ pub(crate) fn approve_once(
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current =
         get_approval_tx(&transaction, approval_id)?.ok_or(ApprovalStoreError::ApprovalMissing)?;
-    crate::workspace_execution_stops::ensure_execution_open(
-        &transaction,
-        current.request().workspace_id(),
-    )?;
     let policy = get_policy_tx(&transaction)?.ok_or(ApprovalStoreError::PolicyMissing)?;
     if current.policy_revision() != policy.revision() {
         return Err(ApprovalStoreError::PolicyRevisionConflict);
@@ -569,14 +550,10 @@ pub(crate) fn create_auto_scope(
     created_at: TimestampMillis,
 ) -> Result<AutoApprovalScope, ApprovalStoreError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if get_auto_scope_tx(&transaction, scope.id())?.is_none() {
-        crate::workspace_execution_stops::ensure_execution_open(
-            &transaction,
-            scope.workspace_id(),
-        )?;
-        if let Some(activity_id) = scope.activity_id() {
-            ensure_home_activity_open(&transaction, scope.workspace_id(), activity_id)?;
-        }
+    if get_auto_scope_tx(&transaction, scope.id())?.is_none()
+        && let Some(activity_id) = scope.activity_id()
+    {
+        ensure_home_activity_open(&transaction, scope.workspace_id(), activity_id)?;
     }
     let permissions = scope.permission_ceiling();
     let inserted = transaction.execute(
@@ -1853,8 +1830,6 @@ pub enum ApprovalStoreError {
     #[error(transparent)]
     HomeTransfer(#[from] Box<crate::HomeTransferStoreError>),
     #[error(transparent)]
-    StopFence(#[from] crate::workspace_execution_stops::ExecutionStopStoreError),
-    #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     Execution(#[from] ExecutionStoreError),
@@ -2032,8 +2007,6 @@ mod tests {
         crate::workspace_semantic_events::create_schema(&connection)?;
         crate::workspace_admission_envelopes::create_schema(&connection)?;
         crate::workspace_agent_migration::create_schema(&connection)?;
-        crate::workspace_work_cuts::create_schema(&connection)?;
-        crate::workspace_execution_stops::create_schema(&connection)?;
         Ok((connection, workspace_id, activity_id))
     }
 

@@ -68,7 +68,6 @@ fn fixture_connection(
         ],
     )?;
     crate::workspace_executions::create_schema(&connection)?;
-    crate::workspace_execution_stops::create_schema(&connection)?;
     crate::workspace_verification::create_schema(&connection)?;
     crate::workspace_goal_deletion::create_schema(&connection)?;
     crate::workspace_approvals::create_schema(&connection)?;
@@ -76,7 +75,6 @@ fn fixture_connection(
     crate::workspace_semantic_events::create_schema(&connection)?;
     crate::workspace_admission_envelopes::create_schema(&connection)?;
     crate::workspace_agent_migration::create_schema(&connection)?;
-    crate::workspace_work_cuts::create_schema(&connection)?;
     Ok((connection, workspace_id, activity_id))
 }
 

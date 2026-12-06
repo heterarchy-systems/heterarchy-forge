@@ -22,32 +22,6 @@ use uuid::Uuid;
 const ID_BYTES: usize = 16;
 const MAX_LABEL_BYTES: usize = forge_domain::MAX_AGENT_EVENT_TEXT_BYTES;
 
-/// Closed set of durable tables that can carry the shared `AgentEvent` payload.
-/// The legacy table keeps its existing membership/inbox semantics; the effect
-/// outbox table is an immutable source-work snapshot and has no inbox side
-/// effects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EventStorageTable {
-    Legacy,
-    EffectOutbox,
-}
-
-impl EventStorageTable {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Legacy => "agent_events",
-            Self::EffectOutbox => "agent_effect_outbox_transitions",
-        }
-    }
-
-    const fn sequence_column(self) -> Option<&'static str> {
-        match self {
-            Self::Legacy => None,
-            Self::EffectOutbox => Some("outbox_sequence"),
-        }
-    }
-}
-
 const EXPECTED_PRESENCE_TABLE_SQL: &str = "CREATE TABLE agent_presence (agent_id BLOB PRIMARY KEY NOT NULL CHECK(length(agent_id) = 16), workspace_id BLOB NOT NULL REFERENCES workspace(workspace_id) CHECK(length(workspace_id) = 16), activity_id BLOB NOT NULL REFERENCES activities(activity_id) CHECK(length(activity_id) = 16), session_id BLOB NOT NULL CHECK(length(session_id) = 16), last_authenticated_at_ms INTEGER NOT NULL CHECK(last_authenticated_at_ms >= 0), presence_revision INTEGER NOT NULL CHECK(presence_revision >= 1), UNIQUE(agent_id, workspace_id, activity_id), UNIQUE(activity_id, session_id), FOREIGN KEY(agent_id, workspace_id, activity_id) REFERENCES agent_instances(agent_id, workspace_id, activity_id))";
 const EXPECTED_EVENTS_TABLE_SQL: &str = "CREATE TABLE agent_events (event_id BLOB PRIMARY KEY NOT NULL CHECK(length(event_id) = 16), workspace_id BLOB NOT NULL REFERENCES workspace(workspace_id) CHECK(length(workspace_id) = 16), activity_id BLOB NOT NULL REFERENCES activities(activity_id) CHECK(length(activity_id) = 16), membership_revision INTEGER NOT NULL CHECK(membership_revision >= 1), event_kind INTEGER NOT NULL CHECK(event_kind IN (0, 1, 2, 3, 4, 5)), from_agent_id BLOB CHECK(from_agent_id IS NULL OR length(from_agent_id) = 16), from_session_id BLOB CHECK(from_session_id IS NULL OR length(from_session_id) = 16), from_principal_kind INTEGER CHECK(from_principal_kind IS NULL OR from_principal_kind IN (0, 1, 2)), from_principal_id BLOB CHECK(from_principal_id IS NULL OR length(from_principal_id) = 16), from_display_name TEXT CHECK(from_display_name IS NULL OR length(CAST(from_display_name AS BLOB)) BETWEEN 1 AND 256), to_agent_id BLOB CHECK(to_agent_id IS NULL OR length(to_agent_id) = 16), to_session_id BLOB CHECK(to_session_id IS NULL OR length(to_session_id) = 16), to_principal_kind INTEGER CHECK(to_principal_kind IS NULL OR to_principal_kind IN (0, 1, 2)), to_principal_id BLOB CHECK(to_principal_id IS NULL OR length(to_principal_id) = 16), to_display_name TEXT CHECK(to_display_name IS NULL OR length(CAST(to_display_name AS BLOB)) BETWEEN 1 AND 256), before_goal_id BLOB CHECK(before_goal_id IS NULL OR length(before_goal_id) = 16), before_goal_revision INTEGER CHECK(before_goal_revision IS NULL OR before_goal_revision >= 1), before_dag_revision INTEGER CHECK(before_dag_revision IS NULL OR before_dag_revision >= 1), before_dag_head_revision INTEGER CHECK(before_dag_head_revision IS NULL OR before_dag_head_revision >= 1), before_head_id BLOB CHECK(before_head_id IS NULL OR length(before_head_id) = 16), before_head_revision INTEGER CHECK(before_head_revision IS NULL OR before_head_revision >= 1), after_goal_id BLOB CHECK(after_goal_id IS NULL OR length(after_goal_id) = 16), after_goal_revision INTEGER CHECK(after_goal_revision IS NULL OR after_goal_revision >= 1), after_dag_revision INTEGER CHECK(after_dag_revision IS NULL OR after_dag_revision >= 1), after_dag_head_revision INTEGER CHECK(after_dag_head_revision IS NULL OR after_dag_head_revision >= 1), after_head_id BLOB CHECK(after_head_id IS NULL OR length(after_head_id) = 16), after_head_revision INTEGER CHECK(after_head_revision IS NULL OR after_head_revision >= 1), before_coordinator_agent_id BLOB CHECK(before_coordinator_agent_id IS NULL OR length(before_coordinator_agent_id) = 16), before_coordinator_session_id BLOB CHECK(before_coordinator_session_id IS NULL OR length(before_coordinator_session_id) = 16), before_coordinator_revision INTEGER CHECK(before_coordinator_revision IS NULL OR before_coordinator_revision >= 1), after_coordinator_agent_id BLOB CHECK(after_coordinator_agent_id IS NULL OR length(after_coordinator_agent_id) = 16), after_coordinator_session_id BLOB CHECK(after_coordinator_session_id IS NULL OR length(after_coordinator_session_id) = 16), after_coordinator_revision INTEGER CHECK(after_coordinator_revision IS NULL OR after_coordinator_revision >= 1), observed_at_ms INTEGER NOT NULL CHECK(observed_at_ms >= 0), UNIQUE(activity_id, membership_revision))";
 const EXPECTED_INBOX_TABLE_SQL: &str = "CREATE TABLE agent_inbox (recipient_agent_id BLOB NOT NULL CHECK(length(recipient_agent_id) = 16), recipient_session_id BLOB NOT NULL CHECK(length(recipient_session_id) = 16), event_id BLOB NOT NULL REFERENCES agent_events(event_id) CHECK(length(event_id) = 16), receipt_revision INTEGER NOT NULL CHECK(receipt_revision >= 1), acknowledged_at_ms INTEGER CHECK(acknowledged_at_ms IS NULL OR acknowledged_at_ms >= 0), PRIMARY KEY(recipient_agent_id, recipient_session_id, event_id), FOREIGN KEY(recipient_agent_id) REFERENCES agent_instances(agent_id))";
@@ -203,32 +177,11 @@ pub(crate) fn next_membership_revision(
     connection: &Connection,
     activity_id: ActivityId,
 ) -> Result<AgentMembershipRevision, AgentEventStoreError> {
-    let legacy: Option<i64> = connection.query_row(
+    let current: Option<i64> = connection.query_row(
         "SELECT MAX(membership_revision) FROM agent_events WHERE activity_id = ?1",
         params![activity_id.into_uuid().as_bytes()],
         |row| row.get(0),
     )?;
-    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let outbox = if version
-        < crate::workspace_agent_delegation::AGENT_OPERATIONS_DELEGATION_SCHEMA_VERSION
-    {
-        None
-    } else {
-        // The outbox schema is required for the current schema.  Any missing
-        // table error is intentionally surfaced rather than falling back to
-        // legacy state.
-        connection.query_row(
-            "SELECT MAX(membership_revision) FROM agent_effect_outbox_transitions WHERE activity_id = ?1",
-            params![activity_id.into_uuid().as_bytes()],
-            |row| row.get(0),
-        )?
-    };
-    let current = match (legacy, outbox) {
-        (Some(legacy), Some(outbox)) => Some(legacy.max(outbox)),
-        (Some(legacy), None) => Some(legacy),
-        (None, Some(outbox)) => Some(outbox),
-        (None, None) => None,
-    };
     AgentMembershipRevision::new(
         current
             .unwrap_or(0)
@@ -263,8 +216,6 @@ pub(crate) fn append_event_in_transaction(
                 actual: event.membership_revision(),
             });
         }
-        crate::workspace_agent_effect_outbox::append_transition(transaction, event, recipients)
-            .map_err(|error| AgentEventStoreError::EffectOutbox(Box::new(error)))?;
         return Ok(());
     }
     crate::workspace_agent_migration::ensure_legacy_writes(transaction)?;
@@ -275,7 +226,7 @@ pub(crate) fn append_event_in_transaction(
             actual: event.membership_revision(),
         });
     }
-    insert_event_payload(transaction, EventStorageTable::Legacy, None, event)?;
+    insert_event_payload(transaction, event)?;
     for (agent_id, session_id) in recipients {
         insert_inbox_receipt(transaction, *agent_id, *session_id, event.id())?;
     }
@@ -1043,46 +994,13 @@ fn encode_coordinator(
 const EVENT_COLUMN_LIST: &str = "event_id, workspace_id, activity_id, membership_revision, event_kind, from_agent_id, from_session_id, from_principal_kind, from_principal_id, from_display_name, to_agent_id, to_session_id, to_principal_kind, to_principal_id, to_display_name, before_goal_id, before_goal_revision, before_dag_revision, before_dag_head_revision, before_head_id, before_head_revision, after_goal_id, after_goal_revision, after_dag_revision, after_dag_head_revision, after_head_id, after_head_revision, before_coordinator_agent_id, before_coordinator_session_id, before_coordinator_revision, after_coordinator_agent_id, after_coordinator_session_id, after_coordinator_revision, observed_at_ms";
 const EVENT_VALUE_LIST: &str = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?";
 
-/// Insert the complete immutable `AgentEvent` payload into one of the two
-/// closed event storage tables.  The outbox table prefixes the same payload
-/// with its owned sequence; all 34 event fields remain encoded in one place.
+/// Insert the complete immutable `AgentEvent` payload into `agent_events`.
 pub(crate) fn insert_event_payload(
     connection: &Connection,
-    table: EventStorageTable,
-    sequence: Option<i64>,
     event: &AgentEvent,
 ) -> Result<(), AgentEventStoreError> {
-    let expected_sequence = table.sequence_column().is_some();
-    if expected_sequence != sequence.is_some() {
-        return Err(AgentEventStoreError::CorruptRecord(
-            "agent event storage sequence",
-        ));
-    }
-    let mut values = Vec::with_capacity(if expected_sequence { 35 } else { 34 });
-    if let Some(sequence) = sequence {
-        if sequence < 1 {
-            return Err(AgentEventStoreError::CorruptRecord(
-                "agent_effect_outbox.sequence",
-            ));
-        }
-        values.push(Value::Integer(sequence));
-    }
-    values.extend(event_values(event)?);
-    let sql = if expected_sequence {
-        format!(
-            "INSERT INTO {} (outbox_sequence, {}) VALUES (?, {})",
-            table.name(),
-            EVENT_COLUMN_LIST,
-            EVENT_VALUE_LIST
-        )
-    } else {
-        format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            table.name(),
-            EVENT_COLUMN_LIST,
-            EVENT_VALUE_LIST
-        )
-    };
+    let values = event_values(event)?;
+    let sql = format!("INSERT INTO agent_events ({EVENT_COLUMN_LIST}) VALUES ({EVENT_VALUE_LIST})");
     connection.execute(&sql, params_from_iter(values.iter()))?;
     Ok(())
 }
@@ -1496,8 +1414,6 @@ pub enum AgentEventStoreError {
     OperationsMigration(#[from] crate::AgentOperationsMigrationError),
     #[error(transparent)]
     OperationsDelegation(#[from] crate::workspace_agent_delegation::AgentOperationsDelegationError),
-    #[error("Agent effect outbox write failed: {0}")]
-    EffectOutbox(#[source] Box<crate::workspace_agent_effect_outbox::AgentEffectOutboxError>),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error("Agent event schema object is damaged: {0}")]

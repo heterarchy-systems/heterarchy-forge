@@ -8,42 +8,18 @@ use forge_domain::{HomeTransferSourceRequest, OrchestrationIssuerId, TimestampMi
 use thiserror::Error;
 use uuid::Uuid;
 
-pub(crate) mod artifacts;
 pub(crate) mod guards;
-pub(crate) mod handoffs;
 mod inventory;
 mod inventory_codec;
-#[cfg(test)]
-pub(crate) mod legacy_fixture;
 mod record;
 mod record_codec;
 mod repository;
 mod request_codec;
-pub(crate) mod retirements;
 pub(crate) mod schema;
-
-pub(crate) use handoffs::{
-    applications_schema_objects as home_handoff_application_schema_objects,
-    create_applications_schema as create_home_handoff_application_schema,
-    validate_applications_schema as validate_home_handoff_application_schema,
-};
-
-pub use handoffs::{
-    HomeHandoffAcceptanceOutcome, HomeHandoffAcceptanceOutcomeKind,
-    HomeHandoffAcceptanceOutcomeRecord, HomeHandoffApplicationStoreError,
-    HomeHandoffAppliedAcceptance, HomeHandoffAssignmentLineage, HomeHandoffCaseSnapshot,
-    HomeHandoffInitialSuccessorSnapshot, HomeHandoffProposalEvidence, HomeHandoffProposalOutcome,
-    HomeHandoffProposalRecord, HomeHandoffProposalStoreError, HomeHandoffSourceAssignmentPin,
-};
 
 pub use inventory::HomeTransferSourceInventoryError;
 pub use record::HomeTransferSourceRecordParts;
-pub(crate) use repository::blocks_activity_continuation;
 pub(crate) use repository::{apply, get};
-pub use retirements::{
-    HomeTransferReservationRetirementOutcome, HomeTransferReservationRetirementRecord,
-    HomeTransferReservationRetirementRecordParts,
-};
 
 #[derive(Debug, Error)]
 pub enum HomeTransferStoreError {
@@ -51,16 +27,6 @@ pub enum HomeTransferStoreError {
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     Domain(#[from] forge_domain::HomeTransferSourceError),
-    #[error(transparent)]
-    RetirementDomain(#[from] forge_domain::HomeTransferReservationRetirementError),
-    #[error(transparent)]
-    RetirementReservation(#[from] Box<crate::AgentBindingReservationError>),
-    #[error(transparent)]
-    RetirementActivation(#[from] Box<crate::AgentBindingActivationError>),
-    #[error(transparent)]
-    RetirementRejection(#[from] Box<crate::AgentBindingRejectionStoreError>),
-    #[error(transparent)]
-    RetirementAgent(#[from] Box<crate::AgentStoreError>),
     #[error(transparent)]
     Inventory(#[from] Box<HomeTransferSourceInventoryError>),
     #[error(transparent)]
@@ -80,15 +46,6 @@ pub enum HomeTransferStoreError {
     )]
     CommitUnconfirmed {
         preparation_id: Uuid,
-        #[source]
-        source: Box<rusqlite::Error>,
-    },
-    #[error(
-        "Home source reservation {reservation_request_id} retirement under preparation {preparation_id} is unconfirmed; read the exact identity"
-    )]
-    RetirementCommitUnconfirmed {
-        preparation_id: Uuid,
-        reservation_request_id: Uuid,
         #[source]
         source: Box<rusqlite::Error>,
     },
@@ -155,29 +112,6 @@ impl HomeTransferSourceRecord {
     }
     pub const fn outcome_digest(&self) -> &[u8; 32] {
         &self.outcome_digest
-    }
-
-    /// Historical Pending reservation IDs from this original capture.
-    /// These are candidates only; retirement revalidates current eligibility.
-    pub fn captured_pending_binding_reservation_ids(
-        &self,
-    ) -> Result<Vec<Uuid>, HomeTransferStoreError> {
-        let Some(payload) = self.inventory_payload() else {
-            return Ok(Vec::new());
-        };
-        let captured = inventory_codec::decode(payload, self.request())
-            .map_err(|error| HomeTransferStoreError::Inventory(Box::new(error)))?;
-        Ok(captured
-            .reservations
-            .into_iter()
-            .filter_map(|reservation| {
-                matches!(
-                    reservation.outcome,
-                    inventory::SourceReservationOutcome::Pending
-                )
-                .then_some(reservation.request_id)
-            })
-            .collect())
     }
 
     /// Encode this immutable record as bounded, versioned snapshot bytes.

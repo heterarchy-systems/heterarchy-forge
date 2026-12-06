@@ -8,7 +8,6 @@
 #![deny(unsafe_code)]
 
 mod activity_observation;
-mod activity_recovery;
 mod activity_successor;
 mod agent;
 mod agent_assignment;
@@ -25,7 +24,6 @@ mod binding_reference;
 mod binding_registration;
 mod binding_rejection;
 mod command;
-mod continuation;
 mod coordinator;
 mod dag;
 mod dag_node_candidate;
@@ -38,7 +36,6 @@ mod evaluation_evidence;
 mod execution;
 mod execution_coordinator;
 mod execution_journal;
-mod execution_stop;
 mod filesystem;
 mod generated_artifact;
 mod goal;
@@ -46,29 +43,18 @@ mod goal_deletion;
 mod goal_mutation;
 mod home_transfer;
 mod queue;
-mod quiescent_activity_lease_resume;
 mod recovery;
 mod retention;
 mod semantic_projection;
 mod service;
-mod started_activity_lease_resume;
 mod swarm;
-mod unstarted_activity_continuation;
-mod work_cut;
 mod worker;
 mod workspace_inventory;
 mod workspace_lifecycle;
 mod workspace_queue;
 mod workspace_registration;
 mod workspace_removal;
-mod workspace_root_recovery;
-mod workspace_stop_intent;
 mod writer_lease;
-pub use continuation::{
-    ContinuationCommand, ContinuationCutWitness, ContinuationOperation, ContinuationPrepare,
-    ContinuationResponse,
-};
-pub use work_cut::{WorkCutCommand, WorkCutOperation, WorkCutResponse, WorkCutService};
 
 #[cfg(test)]
 mod legacy_agent_fixture;
@@ -85,18 +71,8 @@ pub use workspace_removal::{
     WorkspaceRemovalError, WorkspaceRemovalFailure, WorkspaceRemovalMode, WorkspaceRemovalOutcome,
     native_execute_checked, probe_location_removal, remove_workspace,
 };
-pub use workspace_root_recovery::{
-    WorkspaceRootRecoveryCommitOutcome, WorkspaceRootRecoveryCommitRequest,
-    WorkspaceRootRecoveryPrepareRequest, WorkspaceRootRecoveryProbe,
-    WorkspaceRootRecoveryProbeRequest, WorkspaceRootRecoveryReadbackRequest,
-    WorkspaceRootRecoveryRevalidationReason,
-};
 
 pub use activity_observation::{ActivityReadRequest, ActivityReadSnapshot};
-pub use activity_recovery::{
-    DurableExpiredActivityRecoveryRequest, ExpiredActivityRecoveryGetRequest,
-    ExpiredActivityRecoveryProbeRequest, ExpiredActivityRecoveryReport,
-};
 pub use activity_successor::ActivitySuccessorCreateRequest;
 pub use agent::{
     AgentContextRequest, AgentExecutionAuthorityRequest, AgentFocusRequest, AgentListRequest,
@@ -134,19 +110,15 @@ pub use approval_coordinator::{
     SubmitExecutionForApproval,
 };
 pub use binding_activation::{
-    AgentBindingActivateRequest, AgentBindingActivationReadRequest, AgentEffectOutboxReadRequest,
+    AgentBindingActivateRequest, AgentBindingActivationReadRequest,
     AgentOperationsDelegationReadRequest, AgentOperationsDelegationRequest,
     EffectFactOutboxReadRequest,
 };
-pub use binding_activation::{
-    AgentDepartureReconcileReadRequest, AgentDepartureReconcileRequest,
-    AgentSessionReconcileReadRequest, AgentSessionReconcileRequest,
-};
+pub use binding_activation::{AgentDepartureReconcileReadRequest, AgentDepartureReconcileRequest};
 pub use binding_reference::{
     AgentBindingActivateReferenceRequest, AgentBindingReserveReferenceRequest,
     AgentDepartureReconcileDestinationRequest, AgentOperationsDelegateReferenceRequest,
     AgentOperationsDelegationReference, AgentOperationsFreezeReference,
-    AgentSessionReconcileDestinationRequest,
 };
 pub use binding_registration::{AgentBindingReservationReadRequest, AgentBindingReserveRequest};
 pub use binding_rejection::{AgentBindingRejectRequest, AgentBindingRejectionReadRequest};
@@ -175,12 +147,9 @@ pub use diff::{
     DiffReadResult,
 };
 pub use doctor::{
-    WORKSPACE_IDENTITY_DOCTOR_MAX_LOCATIONS, WorkspaceCheckpointStoreAvailability,
-    WorkspaceCheckpointStoreFinding, WorkspaceCheckpointStoreReport,
-    WorkspaceCheckpointStoreStatus, WorkspaceDiffArtifactDoctorReport,
+    WORKSPACE_IDENTITY_DOCTOR_MAX_LOCATIONS, WorkspaceDiffArtifactDoctorReport,
     WorkspaceDiffArtifactFinding, WorkspaceDiffArtifactStatus, WorkspaceDoctorAggregateOutcome,
     WorkspaceDoctorObservationConsistency, WorkspaceDoctorRequest, WorkspaceDoctorResult,
-    WorkspaceHomeArtifactDoctorReport, WorkspaceHomeArtifactFinding, WorkspaceHomeArtifactStatus,
     WorkspaceIdentityDoctorOutcome, WorkspaceIdentityDoctorReport,
     WorkspaceIdentityDuplicateFinding, WorkspaceLocationMismatchFinding,
 };
@@ -197,8 +166,7 @@ pub use execution_coordinator::{
     ExecutionWaitHandle, ExecutionWaitParameters, ExecutionWaitResult, ExecutionWaiterId,
     ForgeExecutionCoordinator, ForgeExecutionCoordinatorClient, ForgeExecutionCoordinatorError,
     ForgeExecutionCoordinatorShutdown, JournalFailure, JournalFailureStage,
-    JournalPersistenceFailure, OwnedWorkspaceExecutionStopObservation,
-    WorkspaceExecutionStopObservation,
+    JournalPersistenceFailure,
 };
 pub use filesystem::FileActivityScope;
 pub use forge_domain::{ProjectCommandCatalogFingerprint, ProjectCommandClass};
@@ -233,10 +201,6 @@ pub use home_transfer::{
     HomeTransferSourceService,
 };
 pub use queue::{QueueCapacitySource, QueueConfigError, QueueRuntimeError, QueueStatus};
-pub use quiescent_activity_lease_resume::{
-    QuiescentActivityLeaseResumeGetRequest, QuiescentActivityLeaseResumeProbeRequest,
-    QuiescentActivityLeaseResumeRunRequest,
-};
 pub use recovery::{
     DurableRecoveryMaintenanceRequest, RecoveryLeaseAcquisition, RecoveryLeaseClaimOperation,
     RecoveryMaintenanceOutcome, RecoveryMaintenanceReport, RecoveryMaintenanceRequest,
@@ -252,26 +216,17 @@ pub use semantic_projection::{
 };
 pub use service::{
     ActivityBootstrap, ActivityBootstrapStatus, ActivityLeaseOperation, ActivityOperation,
-    ActivityOperationStatus, ActivityReconcileResult, ForgeControl, MAX_ACTIVITY_LEASE_BATCH,
+    ActivityOperationStatus, ForgeControl, MAX_ACTIVITY_LEASE_BATCH,
     MAX_ACTIVITY_LEASE_OBSERVATION_IDS, MAX_ACTIVITY_PROJECTION_RESULTS,
     MAX_WORKSPACE_CATALOG_ENTRIES, OwnedActivityLease, RegisterLocationRequest,
-    ResolvedWorkspaceScope, SupervisedActivityLeaseRenewRequest, WorkspaceActivityProjection,
-    WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry, WorkspaceDiscoveryEntry,
-};
-pub use started_activity_lease_resume::{
-    StartedActivityLeaseResumeGetRequest, StartedActivityLeaseResumeProbeRequest,
-    StartedActivityLeaseResumeRunRequest,
-};
-pub use unstarted_activity_continuation::{
-    DurableUnstartedActivityContinuationRequest, UnstartedActivityContinuationGetRequest,
-    UnstartedActivityContinuationProbeRequest, UnstartedActivityContinuationReport,
+    ResolvedWorkspaceScope, WorkspaceActivityProjection, WorkspaceActivityProjectionRequest,
+    WorkspaceCatalogEntry, WorkspaceDiscoveryEntry,
 };
 pub use worker::{
     ACTIVITY_LEASE_QUEUE_CAPACITY, ActivityLeaseClient, CONTROL_QUEUE_CAPACITY, ControlClientError,
     ControlWorkerError, ForgeControlClient, ForgeControlWorker, MAX_SHUTDOWN_ACTIVITIES,
     PendingControl, ShutdownReport,
 };
-pub use workspace_stop_intent::{WorkspaceStopIntent, WorkspaceStopServiceIdentity};
 pub use writer_lease::{
     WriterLeaseAcquireRequest, WriterLeaseGetRequest, WriterLeaseListRequest,
     WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
@@ -317,10 +272,4 @@ pub use swarm::{
     SwarmMaterializeHybridRequest, SwarmMemberCaptureRequest, SwarmPurgeRequest,
     SwarmSettleOutcome, SwarmSettleRequest, SwarmSettlementGetRequest, SwarmSettlementView,
     SwarmWorkspaceGetRequest, SwarmWorkspaceProvisionRequest,
-};
-
-mod coordinator_recovery;
-pub use coordinator_recovery::{
-    CoordinatorRecoveryConfirmRequest, CoordinatorRecoveryHistoryRequest,
-    CoordinatorRecoveryPrepareRequest, CoordinatorRecoveryReadRequest,
 };

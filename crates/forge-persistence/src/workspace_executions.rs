@@ -44,10 +44,8 @@ pub(crate) const EXPECTED_EXECUTION_GENERATED_ARTIFACTS_TABLE_SQL: &str = "CREAT
 /// Current v31 output-event schema. Gap markers must immediately follow their
 /// missing range and report the exact number of omitted chunks.
 pub(crate) const EXPECTED_EXECUTION_OUTPUT_EVENTS_TABLE_SQL: &str = "CREATE TABLE execution_output_events (execution_id BLOB NOT NULL CHECK(length(execution_id) = 16), sequence INTEGER NOT NULL CHECK(sequence >= 1), event_kind INTEGER NOT NULL CHECK(event_kind IN (0, 1)), stream INTEGER CHECK(stream IS NULL OR stream IN (0, 1)), bytes BLOB CHECK(bytes IS NULL OR (typeof(bytes) = 'blob' AND length(bytes) BETWEEN 1 AND 4096)), first_missing INTEGER CHECK(first_missing IS NULL OR first_missing >= 1), last_missing INTEGER CHECK(last_missing IS NULL OR last_missing >= 1), omitted_bytes INTEGER CHECK(omitted_bytes IS NULL OR omitted_bytes >= 1), omitted_chunks INTEGER CHECK(omitted_chunks IS NULL OR omitted_chunks >= 1), gap_cause INTEGER CHECK(gap_cause IS NULL OR gap_cause IN (0, 1, 2)), PRIMARY KEY(execution_id, sequence), FOREIGN KEY(execution_id) REFERENCES executions(execution_id), CHECK((event_kind = 0 AND stream IS NOT NULL AND bytes IS NOT NULL AND first_missing IS NULL AND last_missing IS NULL AND omitted_bytes IS NULL AND omitted_chunks IS NULL AND gap_cause IS NULL) OR (event_kind = 1 AND bytes IS NULL AND first_missing IS NOT NULL AND last_missing IS NOT NULL AND omitted_bytes IS NOT NULL AND omitted_chunks IS NOT NULL AND gap_cause IS NOT NULL AND first_missing <= last_missing AND sequence - 1 = last_missing AND omitted_chunks = last_missing - first_missing + 1)))";
-/// v30 output-event schema retained for validating databases before the v31
-/// gap-shape migration. It allowed a marker to occur after, and to overstate,
-/// its omitted range; the v31 table rejects both forms.
-pub(crate) const EXPECTED_EXECUTION_OUTPUT_EVENTS_TABLE_SQL_V30: &str = "CREATE TABLE execution_output_events (execution_id BLOB NOT NULL CHECK(length(execution_id) = 16), sequence INTEGER NOT NULL CHECK(sequence >= 1), event_kind INTEGER NOT NULL CHECK(event_kind IN (0, 1)), stream INTEGER CHECK(stream IS NULL OR stream IN (0, 1)), bytes BLOB CHECK(bytes IS NULL OR (typeof(bytes) = 'blob' AND length(bytes) BETWEEN 1 AND 4096)), first_missing INTEGER CHECK(first_missing IS NULL OR first_missing >= 1), last_missing INTEGER CHECK(last_missing IS NULL OR last_missing >= 1), omitted_bytes INTEGER CHECK(omitted_bytes IS NULL OR omitted_bytes >= 1), omitted_chunks INTEGER CHECK(omitted_chunks IS NULL OR omitted_chunks >= 1), gap_cause INTEGER CHECK(gap_cause IS NULL OR gap_cause IN (0, 1, 2)), PRIMARY KEY(execution_id, sequence), FOREIGN KEY(execution_id) REFERENCES executions(execution_id), CHECK((event_kind = 0 AND stream IS NOT NULL AND bytes IS NOT NULL AND first_missing IS NULL AND last_missing IS NULL AND omitted_bytes IS NULL AND omitted_chunks IS NULL AND gap_cause IS NULL) OR (event_kind = 1 AND bytes IS NULL AND first_missing IS NOT NULL AND last_missing IS NOT NULL AND omitted_bytes IS NOT NULL AND omitted_chunks IS NOT NULL AND gap_cause IS NOT NULL AND first_missing <= last_missing AND sequence > last_missing)))";
+#[cfg(test)]
+const EXPECTED_EXECUTION_OUTPUT_EVENTS_TABLE_SQL_V30: &str = "CREATE TABLE execution_output_events (execution_id BLOB NOT NULL CHECK(length(execution_id) = 16), sequence INTEGER NOT NULL CHECK(sequence >= 1), event_kind INTEGER NOT NULL CHECK(event_kind IN (0, 1)), stream INTEGER CHECK(stream IS NULL OR stream IN (0, 1)), bytes BLOB CHECK(bytes IS NULL OR (typeof(bytes) = 'blob' AND length(bytes) BETWEEN 1 AND 4096)), first_missing INTEGER CHECK(first_missing IS NULL OR first_missing >= 1), last_missing INTEGER CHECK(last_missing IS NULL OR last_missing >= 1), omitted_bytes INTEGER CHECK(omitted_bytes IS NULL OR omitted_bytes >= 1), omitted_chunks INTEGER CHECK(omitted_chunks IS NULL OR omitted_chunks >= 1), gap_cause INTEGER CHECK(gap_cause IS NULL OR gap_cause IN (0, 1, 2)), PRIMARY KEY(execution_id, sequence), FOREIGN KEY(execution_id) REFERENCES executions(execution_id), CHECK((event_kind = 0 AND stream IS NOT NULL AND bytes IS NOT NULL AND first_missing IS NULL AND last_missing IS NULL AND omitted_bytes IS NULL AND omitted_chunks IS NULL AND gap_cause IS NULL) OR (event_kind = 1 AND bytes IS NULL AND first_missing IS NOT NULL AND last_missing IS NOT NULL AND omitted_bytes IS NOT NULL AND omitted_chunks IS NOT NULL AND gap_cause IS NOT NULL AND first_missing <= last_missing AND sequence > last_missing)))";
 
 const MAX_CWD_BYTES: usize = 4_096;
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -207,16 +205,6 @@ pub(crate) fn schema_objects() -> [(&'static str, &'static str); 7] {
     ]
 }
 
-pub(crate) fn schema_objects_v29() -> [(&'static str, &'static str); 5] {
-    [
-        ("table", "executions"),
-        ("index", "executions_activity_created_idx"),
-        ("index", "executions_state_updated_idx"),
-        ("table", "execution_provenance"),
-        ("table", "execution_output_events"),
-    ]
-}
-
 pub(crate) fn validate_schema(connection: &Connection) -> Result<(), ExecutionStoreError> {
     validate_schema_with_provenance(
         connection,
@@ -227,34 +215,14 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), ExecutionSt
     )
 }
 
-/// Validate the v30 execution schema before the v30 -> v31 output-event
-/// migration. The v30 output table intentionally retains its relaxed gap
-/// checks; callers must run [`migrate_output_events_to_v31`] before using the
-/// current validator.
-pub(crate) fn validate_schema_v30(connection: &Connection) -> Result<(), ExecutionStoreError> {
+#[cfg(test)]
+fn validate_schema_v30(connection: &Connection) -> Result<(), ExecutionStoreError> {
     validate_schema_with_provenance(
         connection,
         EXPECTED_EXECUTION_PROVENANCE_TABLE_SQL,
         EXPECTED_EXECUTION_OUTPUT_EVENTS_TABLE_SQL_V30,
         true,
         true,
-    )
-}
-
-/// Validate the pre-session execution schema before the v29 -> v30 migration.
-/// Historical provenance rows are intentionally upgraded with a NULL session;
-/// callers must run [`migrate_to_v30`] before using the current validator.
-pub(crate) fn validate_schema_v29(connection: &Connection) -> Result<(), ExecutionStoreError> {
-    let expected_provenance = EXPECTED_EXECUTION_PROVENANCE_TABLE_SQL.replace(
-        ", session_id BLOB CHECK(session_id IS NULL OR length(session_id) = 16)",
-        "",
-    );
-    validate_schema_with_provenance(
-        connection,
-        &expected_provenance,
-        EXPECTED_EXECUTION_OUTPUT_EVENTS_TABLE_SQL_V30,
-        false,
-        false,
     )
 }
 
@@ -358,6 +326,10 @@ pub(crate) fn migrate_output_events_to_v31(
     Ok(())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "Atomic execution admission, replay check, provenance fencing, and outbox write."
+)]
 pub(crate) fn begin_execution_in_transaction(
     transaction: &Transaction<'_>,
     command: &BeginExecution,
@@ -387,13 +359,22 @@ pub(crate) fn begin_execution_in_transaction(
         }
         return Err(ExecutionStoreError::IdentityConflict);
     }
-    crate::workspace_execution_stops::ensure_execution_open(transaction, command.workspace_id())?;
-    crate::workspace_work_cuts::guards::ensure_execution_open(
-        transaction,
-        command.workspace_id(),
-        command.activity_id(),
-        command.provenance(),
-    )?;
+    if let Some(provenance) = command.provenance() {
+        crate::workspace_home_transfers::guards::ensure_actor_open(
+            transaction,
+            command.workspace_id(),
+            provenance.agent_id(),
+            provenance.session_id(),
+        )
+        .map_err(|error| ExecutionStoreError::HomeTransfer(Box::new(error)))?;
+    } else {
+        crate::workspace_home_transfers::guards::ensure_activity_open(
+            transaction,
+            command.workspace_id(),
+            command.activity_id(),
+        )
+        .map_err(|error| ExecutionStoreError::HomeTransfer(Box::new(error)))?;
+    }
     let activity: Option<(Vec<u8>, i64)> = transaction
         .query_row(
             "SELECT workspace_id, state FROM activities WHERE activity_id = ?1",
@@ -2814,9 +2795,7 @@ fn validate_foreign_keys(
 #[derive(Debug, Error)]
 pub enum ExecutionStoreError {
     #[error(transparent)]
-    ExecutionStop(#[from] crate::workspace_execution_stops::ExecutionStopStoreError),
-    #[error(transparent)]
-    WorkCut(#[from] Box<crate::WorkCutError>),
+    HomeTransfer(#[from] Box<crate::HomeTransferStoreError>),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
@@ -2878,12 +2857,6 @@ pub enum ExecutionStoreError {
     CorruptRecord(&'static str),
 }
 
-impl From<crate::WorkCutError> for ExecutionStoreError {
-    fn from(error: crate::WorkCutError) -> Self {
-        Self::WorkCut(Box::new(error))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
@@ -2923,17 +2896,7 @@ mod tests {
         crate::workspace_verification::create_schema(&connection)?;
         crate::workspace_goal_deletion::create_schema(&connection)?;
         crate::workspace_semantic_events::create_schema(&connection)?;
-        crate::workspace_work_cuts::create_schema(&connection)?;
-        crate::workspace_execution_stops::create_schema(&connection)?;
         Ok((connection, workspace_id, activity_id))
-    }
-
-    fn create_execution_admission_fixture_schema(
-        connection: &Connection,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        crate::workspace_work_cuts::create_schema(connection)?;
-        crate::workspace_execution_stops::create_schema(connection)?;
-        Ok(())
     }
 
     fn request(
@@ -3065,8 +3028,6 @@ mod tests {
         crate::workspace_verification::create_schema(&connection)?;
         crate::workspace_goal_deletion::create_schema(&connection)?;
         crate::workspace_semantic_events::create_schema(&connection)?;
-        crate::workspace_work_cuts::create_schema(&connection)?;
-        crate::workspace_execution_stops::create_schema(&connection)?;
         connection.execute_batch(
             "CREATE TABLE goal_verification_requirements (
                 goal_id BLOB NOT NULL REFERENCES goals(goal_id),
@@ -4859,50 +4820,6 @@ mod tests {
     }
 
     #[test]
-    fn execution_stop_fences_fresh_begin_but_preserves_exact_existing_replay()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (mut connection, workspace_id, activity_id) = fixture()?;
-        let existing_request = request(0x5701, workspace_id, activity_id, false)?;
-        let begin = BeginExecution::from_request(
-            &existing_request,
-            ExecutionRequestDigest::from_bytes([0x57; 32]),
-            TimestampMillis::new(10)?,
-        );
-        let first = begin_execution(&mut connection, &begin)?;
-        let stop = crate::ExecutionStopRequest::new(
-            Uuid::from_u128(0x5702),
-            workspace_id,
-            Uuid::from_u128(0x5703),
-            RuntimeInstanceId::from_uuid(Uuid::from_u128(0x5704)),
-            [0x58; 32],
-            TimestampMillis::new(20)?,
-        );
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let captured = crate::workspace_execution_stops::capture_in_transaction(
-            &transaction,
-            &stop,
-            [0x59; 32],
-        )?;
-        transaction.commit()?;
-        assert_eq!(captured.record().targets().len(), 1);
-        let replay = begin_execution(&mut connection, &begin)?;
-        assert_eq!(replay.status(), BeginExecutionStatus::Existing);
-        assert_eq!(replay.record(), first.record());
-        let fresh_request = request(0x5705, workspace_id, activity_id, false)?;
-        let fresh = BeginExecution::from_request(
-            &fresh_request,
-            ExecutionRequestDigest::from_bytes([0x60; 32]),
-            TimestampMillis::new(21)?,
-        );
-        assert!(matches!(
-            begin_execution(&mut connection, &fresh),
-            Err(ExecutionStoreError::ExecutionStop(_))
-        ));
-        assert!(get_execution(&connection, fresh.id())?.is_none());
-        Ok(())
-    }
-
-    #[test]
     fn lifecycle_is_cas_guarded_and_evidence_round_trips() -> Result<(), Box<dyn std::error::Error>>
     {
         let (mut connection, workspace_id, activity_id) = fixture()?;
@@ -5050,7 +4967,6 @@ mod tests {
         crate::workspace_verification::create_schema(&connection)?;
         crate::workspace_goal_deletion::create_schema(&connection)?;
         crate::workspace_semantic_events::create_schema(&connection)?;
-        create_execution_admission_fixture_schema(&connection)?;
         for (raw_id, lease_until) in [
             (2_u128, Some(10_i64)),
             (3, Some(10_000)),

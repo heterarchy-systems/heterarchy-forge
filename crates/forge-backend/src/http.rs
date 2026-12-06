@@ -15,7 +15,6 @@ mod listener;
 mod shutdown;
 #[cfg(test)]
 mod tests;
-mod workspace_stop;
 
 pub use listener::HttpConnectionStats;
 pub use shutdown::{ServerJoinState, ShutdownReport};
@@ -75,8 +74,6 @@ pub struct AppState {
     /// must not queue behind a saturated command bridge while the child
     /// process keeps running. Unset in fake-executor tests.
     execution_fast_lane: std::sync::OnceLock<Arc<forge_control::ForgeExecutionCoordinatorClient>>,
-    workspace_stop_owner: std::sync::OnceLock<Arc<workspace_stop::Owner>>,
-    stop_permits: Arc<tokio::sync::Semaphore>,
     cancel_permits: Arc<tokio::sync::Semaphore>,
     /// Per-process boot identity distinguishing restarts of the same
     /// configured backend. Unset in fake-executor tests.
@@ -117,8 +114,6 @@ impl AppState {
             events,
             probe: std::sync::OnceLock::new(),
             execution_fast_lane: std::sync::OnceLock::new(),
-            workspace_stop_owner: std::sync::OnceLock::new(),
-            stop_permits: Arc::new(tokio::sync::Semaphore::new(workspace_stop::STOP_PERMITS)),
             cancel_permits: Arc::new(tokio::sync::Semaphore::new(
                 execution_cancel::CANCEL_FAST_LANE_PERMITS,
             )),
@@ -287,25 +282,7 @@ pub fn assemble(
     let events = Arc::new(crate::events::ControlEventQuery::new(client.clone()));
     let executor =
         crate::lease_bridge::RoutingExecutor::new(Arc::new(bridge), Arc::new(lease_bridge));
-    let stop_service = forge_control::WorkspaceStopServiceIdentity::new(
-        config.backend_id(),
-        config.issuer(),
-        destination_id,
-        forge_domain::RuntimeInstanceId::from_uuid(runtime_instance_id),
-    )
-    .map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "Workspace stop service identity is invalid",
-        )
-    })?;
     let state = AppState::new(config, Arc::new(executor), events);
-    let _stop_owner = state
-        .workspace_stop_owner
-        .set(Arc::new(workspace_stop::Owner::new(
-            stop_service,
-            approval.clone(),
-        )));
     state.set_probe(Arc::new(client.clone()));
     state.set_execution_fast_lane(Arc::new(execution.clone()));
     state.set_runtime_instance(runtime_instance_id);
@@ -500,11 +477,6 @@ async fn capability(State(state): State<AppState>) -> Response {
             "fast_lane_permits": execution_cancel::CANCEL_FAST_LANE_PERMITS,
             "bypasses_command_queue": true,
         },
-        "workspace_stop": {
-            "fast_lane_permits": workspace_stop::STOP_PERMITS,
-            "bypasses_command_queue": true,
-            "durable_status": "pending until exact native settlement",
-        },
         "bounds": {
             "max_body_bytes": crate::config::MAX_BODY_BYTES,
             "max_event_page_rows": crate::config::MAX_EVENT_PAGE_ROWS,
@@ -562,9 +534,6 @@ async fn commands(
     // coordinator fast lane and never queues behind the command bridge.
     if let crate::ops::Command::ExecutionCancel { request, .. } = command {
         return execution_cancel::handle(&state, request_id, request).await;
-    }
-    if let crate::ops::Command::WorkspaceStop { request, .. } = command {
-        return workspace_stop::handle(&state, request_id, request).await;
     }
     let readback = command.readback_hint();
     // Admission is the bounded queue submit; the control authority performs

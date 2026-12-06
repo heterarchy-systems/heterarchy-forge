@@ -46,9 +46,6 @@ pub use git_safety::{
     GitCheckpointObjectVerificationStatus, GitCheckpointRefInventory,
     GitCheckpointRefInventoryEntry, GitCheckpointRefInventoryLimit, GitCheckpointStore,
     GitCheckpointStoreIntegrity, GitRetainedSnapshot, GitSafetyError,
-    HOME_ARTIFACT_REF_INVENTORY_MAX, HOME_ARTIFACT_REF_PREFIX, HomeArtifactPathRead,
-    HomeArtifactRefInventory, HomeArtifactRefInventoryEntry, HomeArtifactRefInventoryLimit,
-    HomeArtifactRefIssue, HomeArtifactStore, HomeArtifactStoreError,
 };
 pub use node_workspace::{
     DagSettlementJournalState, DagSettlementReceipt, MAX_NODE_WORKSPACE_MANIFEST_DELTA_PATHS,

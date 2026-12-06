@@ -72,6 +72,14 @@ fn absent_delete_state_payload(target: &RemovalTarget, expected_revision: i64) -
     })
 }
 
+fn purge_missing_payload(target: &RemovalTarget, expected_revision: i64) -> Value {
+    json!({
+        "location_id": target.location_id,
+        "expected_revision": expected_revision,
+        "mode": {"kind": "purge_missing"},
+    })
+}
+
 fn location_result(response: &Value) -> &Value {
     &response["result"]
 }
@@ -252,6 +260,43 @@ async fn real_http_location_removal_probe_list_only_delete_state_and_retry()
     assert_eq!(status, 200, "disabled absent-state retry: {retried}");
     assert_eq!(location_result(&retried)["cleanup"], "state_already_absent");
     assert_preserved_children(&target)?;
+
+    let (status, blocked_purge) =
+        remove(address, purge_missing_payload(&target, current_revision)).await?;
+    assert_failure(status, &blocked_purge);
+    assert_eq!(
+        blocked_purge["error"]["code"], "WORKSPACE_REMOVAL_BLOCKED",
+        "present-root purge_missing must fail closed: {blocked_purge}"
+    );
+    assert_eq!(
+        location_list_state(&fixture, target.location_id)?
+            .revision()
+            .get(),
+        current_revision
+    );
+    assert_preserved_children(&target)?;
+
+    fs::remove_dir_all(&target.root)?;
+    let (status, purged) =
+        remove(address, purge_missing_payload(&target, current_revision)).await?;
+    assert_eq!(status, 200, "missing-root purge response: {purged}");
+    assert_eq!(location_result(&purged)["cleanup"], "purged_missing");
+    assert_eq!(
+        location_result(&purged)["location"]["location_id"],
+        json!(target.location_id)
+    );
+    assert_eq!(
+        location_result(&purged)["location"]["revision"],
+        json!(current_revision)
+    );
+    assert!(
+        fixture
+            .client
+            .location_list()?
+            .iter()
+            .all(|location| location.id().into_uuid() != target.location_id),
+        "purged Location remained in registry"
+    );
 
     let shutdown = state.shutdown(Duration::from_secs(5)).await;
     assert!(

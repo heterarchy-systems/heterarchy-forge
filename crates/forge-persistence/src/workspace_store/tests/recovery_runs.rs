@@ -85,13 +85,8 @@ fn recovery_history_v60_migration_is_empty_and_readonly_preserves_bytes()
     };
     let before = bytes()?;
     let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("state missing")?;
-    assert!(matches!(
-        WorkspaceStore::inspect_existing_read_only(&existing),
-        Err(WorkspaceStoreError::OutdatedSchema {
-            actual: 60,
-            current: CURRENT_SCHEMA_VERSION
-        })
-    ));
+    let inspected = WorkspaceStore::inspect_existing_read_only(&existing)?;
+    assert_eq!(inspected.id(), original_lease.workspace_id());
     assert_eq!(bytes()?, before);
     let migrated = WorkspaceStore::open_existing(&existing)?;
     assert_eq!(migrated.health()?.schema_version(), CURRENT_SCHEMA_VERSION);

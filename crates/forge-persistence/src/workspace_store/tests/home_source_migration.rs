@@ -25,12 +25,11 @@ fn schema_v70_migrates_with_empty_home_source_and_preserved_workspace_rows()
     )?;
 
     crate::evaluation_schema_fixture::remove_empty_home_transfer_schema(&store.connection)?;
-    store.connection.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_HOME_TRANSFER_SOURCE_SCHEMA_VERSION,
+    store.connection.pragma_update(None, "user_version", 70)?;
+    validate_schema_shape_for_version(
+        &store.connection,
+        WorkspaceSchemaShape::Legacy { version: 70 },
     )?;
-    validate_schema_shape_for_version(&store.connection, WorkspaceSchemaShape::V70)?;
     drop(store);
 
     let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("Workspace missing")?;
@@ -65,7 +64,11 @@ fn schema_v70_migrates_with_empty_home_source_and_preserved_workspace_rows()
         }
     }
     assert!(
-        validate_schema_shape_for_version(&migrated.connection, WorkspaceSchemaShape::V70).is_err(),
+        validate_schema_shape_for_version(
+            &migrated.connection,
+            WorkspaceSchemaShape::Legacy { version: 70 },
+        )
+        .is_err(),
         "v70 validation must reject the added v71 objects"
     );
     let mut foreign_keys = migrated.connection.prepare("PRAGMA foreign_key_check")?;

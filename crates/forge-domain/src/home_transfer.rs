@@ -22,31 +22,6 @@ pub const MAX_HOME_TRANSFER_SOURCE_BINDINGS: usize = 256;
 const DIGEST_BYTES: usize = 32;
 const REQUEST_DOMAIN: &[u8] = b"heterarchy.forge.home-transfer-source-request.v1\0";
 
-mod artifact;
-mod assignment_handoff;
-mod reservation_retirement;
-pub use artifact::{
-    HomeArtifactArchive, HomeArtifactArchiveError, HomeArtifactCaptureIntent,
-    HomeArtifactCaptureIntentError, HomeArtifactId, HomeArtifactIdError, HomeArtifactIdParseError,
-    HomeArtifactIntentDigest, HomeArtifactManifest, HomeArtifactManifestDigest,
-    HomeArtifactManifestError, HomeArtifactPathEntry, HomeArtifactPathState,
-    MAX_HOME_ARTIFACT_FILE_BYTES, MAX_HOME_ARTIFACT_MANIFEST_BYTES, MAX_HOME_ARTIFACT_PATHS,
-    MAX_HOME_ARTIFACT_TOTAL_BYTES,
-};
-pub use assignment_handoff::{
-    HomeHandoffAcceptanceGrant, HomeHandoffAcceptanceReceiptDigest,
-    HomeHandoffAffinityAdmissionReferenceDigest, HomeHandoffDomainError,
-    HomeHandoffHomeTeamAuthority, HomeHandoffNodeBindingDigest, HomeHandoffProposalRequest,
-    HomeHandoffProposalRequestDigest, HomeHandoffRecipientParticipation, HomeHandoffTakeRequest,
-    HomeHandoffTakeRequestDigest, HomeHandoffTakeRequestSnapshotError,
-    HomeHandoffTemporaryDispatchAuthority, HomeHandoffWorkAuthority,
-    MAX_HOME_HANDOFF_REQUEST_SNAPSHOT_BYTES,
-};
-pub use reservation_retirement::{
-    HomeTransferReservationRetirementError, HomeTransferReservationRetirementGrant,
-    HomeTransferReservationRetirementRequest, HomeTransferReservationRetirementRequestDigest,
-};
-
 /// Checked Workspace/backend owner selected for a source custody request.
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -36,10 +36,7 @@ use forge_backend::config::BackendConfig;
 use forge_backend::http::{AppState, serve};
 use forge_backend::remote_authority::RemoteAgentSessionAuthority;
 use forge_control::{ForgeControl, ForgeControlWorker, ForgeExecutionCoordinator};
-use forge_domain::{
-    ForgeBackendId, OrchestrationIssuerId, RuntimeInstanceId,
-    StartedActivityLeaseResumeServiceIdentity, UnstartedActivityContinuationServiceIdentity,
-};
+use forge_domain::{ForgeBackendId, OrchestrationIssuerId, RuntimeInstanceId};
 use forge_execution::{
     PACKAGE_V_MANIFEST_NAME, PACKAGE_V_SUBCOMMAND, PackageVExecutableCapability, PackageVResult,
     validate_package_root,
@@ -50,7 +47,6 @@ use serde::Deserialize;
 use tokio::runtime::Builder;
 use uuid::Uuid;
 
-mod host_activity_leases;
 mod host_toolchain;
 mod relocation;
 
@@ -72,8 +68,6 @@ struct HostConfig {
     api_bearer_file: PathBuf,
     session_authority: SocketAddr,
     session_bearer_file: PathBuf,
-    #[serde(default)]
-    activity_lease_supervision: Option<host_activity_leases::HostActivityLeaseSupervisionConfig>,
     rust_ci: Option<host_toolchain::HostRustCiConfig>,
 }
 
@@ -97,10 +91,6 @@ enum HostError {
     ControlWorkerShutdown,
     LeaseWorkerStart,
     LeaseWorkerShutdown,
-    ActivityLeaseSupervisorConfiguration,
-    ActivityLeaseSupervisorJournal,
-    ActivityLeaseSupervisorShutdown,
-    ActivityLeaseSupervisorFailed(host_activity_leases::SupervisorError),
     ExecutionStart,
     ExecutionShutdown,
     ExecutionShutdownTask,
@@ -151,18 +141,6 @@ impl fmt::Display for HostError {
             Self::ControlWorkerShutdown => "Forge control worker did not shut down cleanly",
             Self::LeaseWorkerStart => "Forge Activity lease worker could not be started",
             Self::LeaseWorkerShutdown => "Forge Activity lease worker did not shut down cleanly",
-            Self::ActivityLeaseSupervisorConfiguration => {
-                "Forge host Activity lease supervision configuration was rejected"
-            }
-            Self::ActivityLeaseSupervisorJournal => {
-                "Forge host Activity lease journal is invalid or conflicts with configuration"
-            }
-            Self::ActivityLeaseSupervisorShutdown => {
-                "Forge host Activity lease supervisor did not stop cleanly"
-            }
-            Self::ActivityLeaseSupervisorFailed(error) => {
-                return fmt::Display::fmt(error, formatter);
-            }
             Self::ExecutionStart => "Forge execution coordinator could not be started",
             Self::ExecutionShutdown => "Forge execution coordinator did not shut down cleanly",
             Self::ExecutionShutdownTask => "execution coordinator shutdown task failed",
@@ -198,7 +176,6 @@ struct RunningHost {
     approval: forge_control::ForgeApprovalCoordinator,
     control_worker: ForgeControlWorker,
     lease_worker: ForgeControlWorker,
-    lease_supervisor: Option<host_activity_leases::HostActivityLeaseSupervisor>,
     // Declared last: the fence releases only after every other owner stopped.
     serve_fence: forge_backend::serve_fence::ServeFence,
 }
@@ -212,11 +189,6 @@ struct StartedHostWorkers {
     approval: forge_control::ForgeApprovalCoordinator,
 }
 
-enum HostTermination {
-    Signal(std::io::Result<()>),
-    LeaseSupervisor(host_activity_leases::SupervisorError),
-}
-
 impl RunningHost {
     async fn shutdown(self, budget: Duration) -> Result<(), HostError> {
         // Locals drop in reverse declaration order. Retain the exclusive
@@ -228,23 +200,8 @@ impl RunningHost {
         let mut approval = self.approval;
         let mut control_worker = self.control_worker;
         let mut lease_worker = self.lease_worker;
-        let mut lease_supervisor = self.lease_supervisor;
         // HTTP admission and its owned event/bridge resources drain first.
         state.stop_admission();
-        let supervisor_result = match lease_supervisor.take() {
-            Some(supervisor) => match await_shutdown_worker(
-                supervisor.stop(),
-                "host Activity lease supervisor",
-                budget,
-            )
-            .await
-            {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(HostError::ActivityLeaseSupervisorFailed(error)),
-                Err(_) => Err(HostError::ActivityLeaseSupervisorShutdown),
-            },
-            None => Ok(()),
-        };
         let mut http_report = state.shutdown(budget).await;
 
         // Approval drains pending decisions and cancels executions through
@@ -314,7 +271,6 @@ impl RunningHost {
         }
         let _approval_report = approval_result?;
         let _execution_report = execution_result?;
-        supervisor_result?;
         lease_result?;
         control_result
     }
@@ -540,43 +496,6 @@ fn acquire_registry_owner(
     Ok((serve_fence, registry))
 }
 
-fn acquire_registry_owner_and_prepare_activity_supervisor(
-    registry_path: &Path,
-    supervision: Option<&host_activity_leases::HostActivityLeaseSupervisionConfig>,
-) -> Result<
-    (
-        forge_backend::ServeFence,
-        GlobalRegistry,
-        Option<host_activity_leases::PreparedHostActivityLeaseSupervisor>,
-    ),
-    HostError,
-> {
-    // This performs filesystem validation only. No journal directory or file
-    // is opened until the exclusive Registry owner is confirmed below.
-    host_activity_leases::PreparedHostActivityLeaseSupervisor::validate_config(
-        supervision,
-        registry_path,
-    )
-    .map_err(|_| HostError::ActivityLeaseSupervisorConfiguration)?;
-    let (serve_fence, registry) = acquire_registry_owner(registry_path)?;
-    let prepared = host_activity_leases::PreparedHostActivityLeaseSupervisor::prepare(
-        supervision,
-        registry_path,
-    )
-    .map_err(|error| match error {
-        host_activity_leases::SupervisorError::Configuration => {
-            HostError::ActivityLeaseSupervisorConfiguration
-        }
-        host_activity_leases::SupervisorError::Journal
-        | host_activity_leases::SupervisorError::Clock
-        | host_activity_leases::SupervisorError::ControlWorker
-        | host_activity_leases::SupervisorError::UnexpectedExit => {
-            HostError::ActivityLeaseSupervisorJournal
-        }
-    })?;
-    Ok((serve_fence, registry, prepared))
-}
-
 fn bootstrap_host(
     runtime: &tokio::runtime::Runtime,
     config: &HostConfig,
@@ -596,22 +515,8 @@ fn bootstrap_host(
     api_secret.clear();
     drop(api_secret);
 
-    let (serve_fence, registry, prepared_lease_supervisor) =
-        acquire_registry_owner_and_prepare_activity_supervisor(
-            &config.registry_path,
-            config.activity_lease_supervision.as_ref(),
-        )?;
+    let (serve_fence, registry) = acquire_registry_owner(&config.registry_path)?;
     let boot_instance = RuntimeInstanceId::from_uuid(Uuid::now_v7());
-    let service = StartedActivityLeaseResumeServiceIdentity::new(
-        UnstartedActivityContinuationServiceIdentity::new(
-            ForgeBackendId::from_uuid(config.backend_id),
-            OrchestrationIssuerId::from_uuid(config.issuer_id),
-            boot_instance,
-        )
-        .map_err(|_| HostError::BackendConfig)?,
-        config.destination_id,
-    )
-    .map_err(|_| HostError::BackendConfig)?;
     let rust_ci_capability = prepare_host_toolchain(config, boot_instance)?;
     let workers = start_host_workers(
         runtime,
@@ -657,22 +562,12 @@ fn bootstrap_host(
         return Err(HostError::BackendAssemble);
     };
     state.set_runtime_instance(boot_instance.into_uuid());
-    let lease_supervisor = prepared_lease_supervisor.map(|prepared| {
-        prepared.start(
-            runtime.handle(),
-            control_client.clone(),
-            lease_client.clone(),
-            boot_instance,
-            service,
-        )
-    });
     let host = RunningHost {
         state,
         execution,
         approval,
         control_worker,
         lease_worker,
-        lease_supervisor,
         serve_fence,
     };
     Ok(host)
@@ -803,7 +698,7 @@ fn prepare_host_toolchain(
     Ok(Some(prepared.capability))
 }
 
-async fn run_host(mut host: RunningHost) -> Result<(), HostError> {
+async fn run_host(host: RunningHost) -> Result<(), HostError> {
     let Ok(address) = serve(host.state.clone()).await else {
         host.shutdown(SHUTDOWN_OBSERVATION_BUDGET)
             .await
@@ -814,27 +709,13 @@ async fn run_host(mut host: RunningHost) -> Result<(), HostError> {
 
     // SIGINT (Ctrl-C) and SIGTERM both observe the same fixed shutdown order;
     // SIGTERM is what container runtimes send on stop.
-    let termination = if let Some(supervisor) = host.lease_supervisor.as_mut() {
-        tokio::select! {
-            signal = tokio::signal::ctrl_c() => HostTermination::Signal(signal),
-            signal = terminate_signal() => HostTermination::Signal(signal),
-            error = supervisor.wait_for_failure() => HostTermination::LeaseSupervisor(error),
-        }
-    } else {
-        let signal = tokio::select! {
-            signal = tokio::signal::ctrl_c() => signal,
-            signal = terminate_signal() => signal,
-        };
-        HostTermination::Signal(signal)
+    let signal = tokio::select! {
+        signal = tokio::signal::ctrl_c() => signal,
+        signal = terminate_signal() => signal,
     };
     let cleanup = host.shutdown(SHUTDOWN_OBSERVATION_BUDGET).await;
     cleanup?;
-    match termination {
-        HostTermination::Signal(signal) => signal.map_err(|_| HostError::Signal),
-        HostTermination::LeaseSupervisor(error) => {
-            Err(HostError::ActivityLeaseSupervisorFailed(error))
-        }
-    }
+    signal.map_err(|_| HostError::Signal)
 }
 
 async fn terminate_signal() -> std::io::Result<()> {
@@ -899,33 +780,12 @@ fn cleanup_startup(
 
 #[cfg(test)]
 mod tests {
-    use std::error::Error;
-
-    use super::{HostConfig, await_shutdown_worker};
+    use super::await_shutdown_worker;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     };
     use std::time::Duration;
-
-    #[test]
-    fn legacy_host_config_defaults_activity_supervision_off() -> Result<(), Box<dyn Error>> {
-        let config: HostConfig = serde_json::from_str(
-            r#"{
-                "listen":"127.0.0.1:0",
-                "registry_path":"/tmp/registry.sqlite3",
-                "product_cache_root":"/tmp/product-cache",
-                "backend_id":"00000000-0000-7000-8000-000000000001",
-                "issuer_id":"00000000-0000-7000-8000-000000000002",
-                "destination_id":"00000000-0000-7000-8000-000000000003",
-                "api_bearer_file":"/tmp/api-token",
-                "session_authority":"127.0.0.1:9101",
-                "session_bearer_file":"/tmp/session-token"
-            }"#,
-        )?;
-        assert!(config.activity_lease_supervision.is_none());
-        Ok(())
-    }
 
     #[derive(Debug)]
     struct FenceDropProbe {
@@ -1010,7 +870,6 @@ mod tests {
             approval,
             control_worker: worker,
             lease_worker,
-            lease_supervisor: None,
             serve_fence: forge_backend::ServeFence::acquire(&registry)?,
         };
         let result = host.shutdown(Duration::from_secs(1)).await;

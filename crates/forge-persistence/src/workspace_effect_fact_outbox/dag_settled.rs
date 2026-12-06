@@ -1,40 +1,21 @@
 //! Durable `dag.settle` terminal effect fact (`fact_kind = 5`).
 //!
-//! Entries are sequenced in `effect_fact_outbox_entries` (`CHECK(fact_kind BETWEEN 0 AND 7)`)
-//! while preserving `WorkspaceSchemaShape` compatibility via checksummed sidecar records
-//! colocated under `<state_dir>/dag-settled-outbox/`.
+//! Entries are persisted transactionally in the single `effect_fact_outbox_entries`
+//! SQLite table with a checksummed typed payload BLOB (no `.fact` sidecar files).
 
 use forge_domain::{
     ActivityId, AgentInstanceId, AgentSessionId, DagRevisionNumber, GoalId, GoalRevision,
     TimestampMillis, WorkspaceId,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::settled_sidecar::{
-    SettledSidecarSpec, encode_record_with, insert_entry_by_kind, persist_sidecar, read_sidecar,
-    select_entries_by_kind, verify_envelope,
+use super::codec::{decode_payload, encode_payload};
+use super::{
+    DAG_SETTLED_KIND, DIGEST_BYTES, EffectFact, EffectFactOutboxError, decode_uuid,
+    source_delegation,
 };
-use super::{DAG_SETTLED_KIND, DIGEST_BYTES, EffectFactOutboxError, source_delegation};
-
-const PAYLOAD_WITHOUT_CHECKSUM_LEN: usize = 209;
-const RECORD_BYTE_LEN: usize = PAYLOAD_WITHOUT_CHECKSUM_LEN + DIGEST_BYTES;
-
-const SPEC: SettledSidecarSpec = SettledSidecarSpec {
-    fact_kind: DAG_SETTLED_KIND,
-    magic: b"FGDSFCT1",
-    subdir: "dag-settled-outbox",
-    dir_err: "effect_fact.dag_settled_dir",
-    write_err: "effect_fact.dag_settled_write",
-    sync_err: "effect_fact.dag_settled_sync",
-    rename_err: "effect_fact.dag_settled_rename",
-    missing_err: "effect_fact.dag_settled_missing",
-    read_err: "effect_fact.dag_settled_read",
-    length_err: "effect_fact.dag_settled_length",
-    checksum_err: "effect_fact.dag_settled_checksum",
-    magic_err: "effect_fact.dag_settled_magic",
-    envelope_err: "effect_fact.dag_settled_envelope",
-};
+use crate::swarm_settled::sql;
 
 /// Parameters constructing one [`DagSettledEffectFact`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,144 +178,90 @@ pub(crate) fn append_dag_settled(
     let Some(delegation) = source_delegation(connection, fact.workspace_id())? else {
         return Ok(());
     };
-    let existing_rows = select_entries_by_kind(connection, fact.workspace_id(), DAG_SETTLED_KIND)?;
 
-    for (seq, migration_id, destination_id) in existing_rows {
-        let existing = load(
-            connection,
-            seq,
-            migration_id,
-            destination_id,
-            fact.workspace_id(),
-        )?;
-        if existing.settlement_id() == fact.settlement_id()
-            || (existing.goal_id() == fact.goal_id()
-                && existing.dag_revision() == fact.dag_revision())
+    if let Some((_seq, raw_migration, raw_destination, raw_workspace, payload)) = connection
+        .query_row(
+            sql::SELECT_SETTLED_BY_ENTITY.as_str(),
+            params![DAG_SETTLED_KIND, fact.settlement_id().as_bytes()],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                ))
+            },
+        )
+        .optional()?
+    {
+        let migration_id = decode_uuid(&raw_migration, "effect_fact.migration_id")?;
+        let destination_id = decode_uuid(&raw_destination, "effect_fact.destination_id")?;
+        let workspace_id =
+            WorkspaceId::from_uuid(decode_uuid(&raw_workspace, "effect_fact.workspace_id")?);
+        let (EffectFact::DagSettled(existing), None) = decode_payload(
+            &payload,
+            DAG_SETTLED_KIND,
+            workspace_id,
+            fact.settlement_id(),
+        )?
+        else {
+            return Err(EffectFactOutboxError::CorruptRecord(
+                "effect_fact.fact_kind",
+            ));
+        };
+        return if workspace_id == delegation.workspace_id()
+            && migration_id == delegation.migration_id()
+            && destination_id == delegation.destination_id()
+            && existing.as_ref() == fact
         {
-            return if &existing == fact
-                && migration_id == delegation.migration_id()
-                && destination_id == delegation.destination_id()
-            {
-                Ok(())
-            } else {
-                Err(EffectFactOutboxError::ReplayConflict)
+            Ok(())
+        } else {
+            Err(EffectFactOutboxError::ReplayConflict)
+        };
+    }
+
+    {
+        let mut stmt = connection.prepare(sql::SELECT_SETTLED_ENTRIES.as_str())?;
+        let mut rows = stmt.query(params![
+            fact.workspace_id().into_uuid().as_bytes(),
+            DAG_SETTLED_KIND
+        ])?;
+        while let Some(row) = rows.next()? {
+            let raw_migration: Vec<u8> = row.get(1)?;
+            let raw_destination: Vec<u8> = row.get(2)?;
+            let raw_entity: Vec<u8> = row.get(3)?;
+            let payload: Vec<u8> = row.get(4)?;
+            let _migration_id = decode_uuid(&raw_migration, "effect_fact.migration_id")?;
+            let _destination_id = decode_uuid(&raw_destination, "effect_fact.destination_id")?;
+            let entity_id = decode_uuid(&raw_entity, "effect_fact.entity_id")?;
+            let (EffectFact::DagSettled(existing), None) =
+                decode_payload(&payload, DAG_SETTLED_KIND, fact.workspace_id(), entity_id)?
+            else {
+                return Err(EffectFactOutboxError::CorruptRecord(
+                    "effect_fact.fact_kind",
+                ));
             };
+            if existing.goal_id() == fact.goal_id()
+                && existing.dag_revision() == fact.dag_revision()
+            {
+                return Err(EffectFactOutboxError::ReplayConflict);
+            }
         }
     }
 
-    let sequence = insert_entry_by_kind(connection, &delegation, DAG_SETTLED_KIND)?;
-    let encoded = encode_record(
-        sequence,
-        delegation.migration_id(),
-        delegation.destination_id(),
-        fact,
-    );
-    persist_sidecar(
-        connection,
-        &SPEC,
-        sequence,
-        delegation.migration_id(),
-        fact.workspace_id(),
-        &encoded,
-    )
-}
-
-pub(super) fn load(
-    connection: &Connection,
-    sequence: i64,
-    expected_migration_id: Uuid,
-    expected_destination_id: Uuid,
-    expected_workspace_id: WorkspaceId,
-) -> Result<DagSettledEffectFact, EffectFactOutboxError> {
-    let bytes = read_sidecar::<RECORD_BYTE_LEN>(
-        connection,
-        &SPEC,
-        sequence,
-        expected_migration_id,
-        expected_workspace_id,
+    let wrapped = EffectFact::DagSettled(Box::new(*fact));
+    let payload = encode_payload(&wrapped, None)?;
+    connection.execute(
+        sql::INSERT_OUTBOX_ENTRY.as_str(),
+        params![
+            delegation.migration_id().as_bytes(),
+            delegation.destination_id().as_bytes(),
+            delegation.workspace_id().into_uuid().as_bytes(),
+            DAG_SETTLED_KIND,
+            fact.settlement_id().as_bytes(),
+            payload.as_slice(),
+        ],
     )?;
-    decode_record(
-        &bytes,
-        sequence,
-        expected_migration_id,
-        expected_destination_id,
-        expected_workspace_id,
-    )
-}
-
-fn encode_record(
-    sequence: i64,
-    migration_id: Uuid,
-    destination_id: Uuid,
-    fact: &DagSettledEffectFact,
-) -> [u8; RECORD_BYTE_LEN] {
-    encode_record_with::<PAYLOAD_WITHOUT_CHECKSUM_LEN, RECORD_BYTE_LEN>(
-        &SPEC,
-        sequence,
-        migration_id,
-        destination_id,
-        fact.workspace_id(),
-        |writer| {
-            writer.push_uuid(fact.settlement_id());
-            writer.push_uuid(fact.activity_id().into_uuid());
-            writer.push_uuid(fact.goal_id().into_uuid());
-            writer.push_i64(fact.goal_revision().get());
-            writer.push_i64(fact.dag_revision().get());
-            writer.push_u64(fact.settled_file_count());
-            writer.push(&fact.settled_tree_digest());
-            writer.push_uuid(fact.coordinator_agent_id().into_uuid());
-            writer.push_optional_uuid(fact.coordinator_session_id().map(AgentSessionId::into_uuid));
-            writer.push_i64(fact.settled_at().get());
-        },
-    )
-}
-
-fn decode_record(
-    bytes: &[u8; RECORD_BYTE_LEN],
-    expected_sequence: i64,
-    expected_migration_id: Uuid,
-    expected_destination_id: Uuid,
-    expected_workspace_id: WorkspaceId,
-) -> Result<DagSettledEffectFact, EffectFactOutboxError> {
-    let mut reader = verify_envelope::<PAYLOAD_WITHOUT_CHECKSUM_LEN, RECORD_BYTE_LEN>(
-        bytes,
-        &SPEC,
-        expected_sequence,
-        expected_migration_id,
-        expected_destination_id,
-        expected_workspace_id,
-    )?;
-    let settlement_id = reader.read_uuid("effect_fact.settlement_id")?;
-    let activity_id = ActivityId::from_uuid(reader.read_uuid("effect_fact.activity_id")?);
-    let goal_id = GoalId::from_uuid(reader.read_uuid("effect_fact.goal_id")?);
-    let goal_revision = GoalRevision::new(reader.read_i64("effect_fact.goal_revision")?)
-        .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.goal_revision"))?;
-    let dag_revision = DagRevisionNumber::new(reader.read_i64("effect_fact.dag_revision")?)
-        .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.dag_revision"))?;
-    let settled_file_count = reader.read_u64("effect_fact.settled_file_count")?;
-    let settled_tree_digest = reader.read_digest("effect_fact.settled_tree_digest")?;
-    let coordinator_agent_id =
-        AgentInstanceId::from_uuid(reader.read_uuid("effect_fact.coordinator_agent_id")?);
-    let coordinator_session_id = reader
-        .read_optional_uuid(
-            "effect_fact.coordinator_session_flag",
-            "effect_fact.coordinator_session_id",
-        )?
-        .map(AgentSessionId::from_uuid);
-    let settled_at = TimestampMillis::new(reader.read_i64("effect_fact.settled_at")?)
-        .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.settled_at"))?;
-    reader.ensure_exhausted("effect_fact.dag_settled_trailing_bytes")?;
-    DagSettledEffectFact::from_parts(DagSettledEffectFactParts {
-        settlement_id,
-        workspace_id: expected_workspace_id,
-        activity_id,
-        goal_id,
-        goal_revision,
-        dag_revision,
-        settled_file_count,
-        settled_tree_digest,
-        coordinator_agent_id,
-        coordinator_session_id,
-        settled_at,
-    })
+    Ok(())
 }

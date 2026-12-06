@@ -4,14 +4,12 @@
 //! admit a target Session, transfer membership, or settle a Home cutover.
 
 use forge_domain::{
-    ForgeBackendId, HomeTransferReservationRetirementGrant,
-    HomeTransferReservationRetirementRequest, HomeTransferReservationRetirementRequestDigest,
-    HomeTransferSourceAction, HomeTransferSourceGrant, HomeTransferSourceRequest,
+    ForgeBackendId, HomeTransferSourceAction, HomeTransferSourceGrant, HomeTransferSourceRequest,
     HomeTransferSourceRequestDigest, OrchestrationIssuerId, TimestampMillis,
 };
 use forge_persistence::{
-    HomeTransferReservationRetirementRecord, HomeTransferSourceInventoryError,
-    HomeTransferSourceRecord, HomeTransferStoreError, WorkspaceStore, WorkspaceStoreError,
+    HomeTransferSourceInventoryError, HomeTransferSourceRecord, HomeTransferStoreError,
+    WorkspaceStore, WorkspaceStoreError,
 };
 use uuid::Uuid;
 
@@ -52,15 +50,6 @@ pub enum HomeTransferSourceOperation {
         preparation_id: Uuid,
         request_digest: HomeTransferSourceRequestDigest,
     },
-    RetireUnusedReservation {
-        request: HomeTransferReservationRetirementRequest,
-        grant: HomeTransferReservationRetirementGrant,
-    },
-    GetReservationRetirement {
-        preparation_id: Uuid,
-        reservation_request_id: Uuid,
-        request_digest: HomeTransferReservationRetirementRequestDigest,
-    },
 }
 
 /// Exact historical source outcome or a possibly absent exact readback.
@@ -69,8 +58,6 @@ pub enum HomeTransferSourceOperation {
 pub enum HomeTransferSourceResponse {
     Outcome(HomeTransferSourceRecord),
     Record(Option<HomeTransferSourceRecord>),
-    ReservationRetirementOutcome(HomeTransferReservationRetirementRecord),
-    ReservationRetirementRecord(Option<HomeTransferReservationRetirementRecord>),
 }
 
 impl ForgeControl {
@@ -102,11 +89,7 @@ impl ForgeControl {
         let response = execute_source_operation(&mut store, command, sample_clock)?;
         if !self.committed_scope_matches_with_store(&command.scope, &store) {
             return Err(
-                if matches!(
-                    command.operation,
-                    HomeTransferSourceOperation::Get { .. }
-                        | HomeTransferSourceOperation::GetReservationRetirement { .. }
-                ) {
+                if matches!(command.operation, HomeTransferSourceOperation::Get { .. }) {
                     ControlError::new(ControlErrorCode::WorkspaceRootConflict)
                 } else {
                     ControlError::committed()
@@ -177,62 +160,7 @@ where
             }
             Ok(HomeTransferSourceResponse::Record(record))
         }
-        HomeTransferSourceOperation::RetireUnusedReservation { request, grant } => {
-            let outcome = store
-                .retire_home_transfer_unused_reservation(
-                    request,
-                    *grant,
-                    command.service.issuer,
-                    command.service.backend_id,
-                    command.service.destination_id,
-                    sample_clock,
-                )
-                .map_err(map_store_error)?;
-            Ok(HomeTransferSourceResponse::ReservationRetirementOutcome(
-                outcome.record().clone(),
-            ))
-        }
-        HomeTransferSourceOperation::GetReservationRetirement {
-            preparation_id,
-            reservation_request_id,
-            request_digest,
-        } => get_reservation_retirement(
-            store,
-            command,
-            *preparation_id,
-            *reservation_request_id,
-            *request_digest,
-        ),
     }
-}
-
-fn get_reservation_retirement(
-    store: &WorkspaceStore,
-    command: &HomeTransferSourceCommand,
-    preparation_id: Uuid,
-    reservation_request_id: Uuid,
-    request_digest: HomeTransferReservationRetirementRequestDigest,
-) -> Result<HomeTransferSourceResponse, ControlError> {
-    let record = store
-        .get_home_transfer_reservation_retirement(
-            preparation_id,
-            reservation_request_id,
-            command.service.issuer,
-            command.service.backend_id,
-            command.service.destination_id,
-        )
-        .map_err(map_store_error)?;
-    if record.as_ref().is_some_and(|record| {
-        record.request().preparation_id() != preparation_id
-            || record.request().reservation_request_id() != reservation_request_id
-            || record.request().request_digest() != request_digest
-            || record.request().scope().workspace_id() != command.scope.workspace_id()
-    }) {
-        return Err(ControlError::new(ControlErrorCode::AgentDagReplayConflict));
-    }
-    Ok(HomeTransferSourceResponse::ReservationRetirementRecord(
-        record,
-    ))
 }
 
 fn validate_command(command: &HomeTransferSourceCommand) -> Result<(), ControlError> {
@@ -273,32 +201,6 @@ fn validate_command(command: &HomeTransferSourceCommand) -> Result<(), ControlEr
             }
             Ok(())
         }
-        HomeTransferSourceOperation::RetireUnusedReservation { request, grant } => {
-            let scope = request.scope();
-            if scope.workspace_id() != command.scope.workspace_id()
-                || scope.workspace_revision() != command.scope.workspace_revision()
-                || scope.backend_id() != service.backend_id
-                || scope.destination_id() != service.destination_id
-            {
-                return Err(ControlError::new(ControlErrorCode::AuthorizationRequired));
-            }
-            grant
-                .validate_for(service.issuer, request.request_digest(), grant.issued_at())
-                .map_err(|_| ControlError::new(ControlErrorCode::AuthorizationRequired))
-        }
-        HomeTransferSourceOperation::GetReservationRetirement {
-            preparation_id,
-            reservation_request_id,
-            request_digest,
-        } => {
-            if preparation_id.is_nil()
-                || reservation_request_id.is_nil()
-                || request_digest.as_bytes() == &[0; 32]
-            {
-                return Err(ControlError::new(ControlErrorCode::InvalidInput));
-            }
-            Ok(())
-        }
     }
 }
 
@@ -334,11 +236,7 @@ fn map_store_error(error: WorkspaceStoreError) -> ControlError {
     if matches!(
         &error,
         WorkspaceStoreError::HomeTransferReadbackRequired { .. }
-            | WorkspaceStoreError::HomeReservationRetirementReadbackRequired { .. }
-            | WorkspaceStoreError::HomeTransfer(
-                HomeTransferStoreError::CommitUnconfirmed { .. }
-                    | HomeTransferStoreError::RetirementCommitUnconfirmed { .. }
-            )
+            | WorkspaceStoreError::HomeTransfer(HomeTransferStoreError::CommitUnconfirmed { .. })
     ) {
         return ControlError::committed_with_source(error);
     }
@@ -356,9 +254,9 @@ fn map_store_error(error: WorkspaceStoreError) -> ControlError {
         {
             ControlErrorCode::CapacityExceeded
         }
-        WorkspaceStoreError::HomeTransfer(
-            HomeTransferStoreError::Domain(_) | HomeTransferStoreError::RetirementDomain(_),
-        ) => ControlErrorCode::InvalidInput,
+        WorkspaceStoreError::HomeTransfer(HomeTransferStoreError::Domain(_)) => {
+            ControlErrorCode::InvalidInput
+        }
         WorkspaceStoreError::HomeTransfer(HomeTransferStoreError::Fenced { .. }) => {
             ControlErrorCode::HomeTransferFenced
         }

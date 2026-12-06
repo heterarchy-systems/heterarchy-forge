@@ -6,43 +6,6 @@ use forge_domain::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
-/// Inspect original records before their indexes so a missing Activity index
-/// cannot make custody disappear. This is a bounded completeness check inside
-/// the continuation owner's existing transaction; it does not start another.
-pub(crate) fn blocks_activity_continuation(
-    connection: &Connection,
-    workspace: forge_domain::WorkspaceId,
-    activity: forge_domain::ActivityId,
-) -> Result<bool, Error> {
-    let mut query=connection.prepare("SELECT substr(preparation_id,1,17) FROM home_transfer_source_operations WHERE workspace_id=?1 ORDER BY preparation_id LIMIT 1025")?;
-    let ids = query
-        .query_map(params![workspace.into_uuid().as_bytes()], |row| {
-            row.get::<_, Vec<u8>>(0)
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    if ids.len() > super::inventory::MAX_HOME_SOURCE_ENTRIES {
-        return Err(Error::Bounds("Home continuation history"));
-    }
-    let mut blocked = false;
-    for raw_id in ids {
-        let (_record, inventory) = read_record_with_inventory(connection, uuid(&raw_id)?)?
-            .ok_or(Error::Corrupt("Home continuation original"))?;
-        if let Some(inventory) = inventory {
-            blocked |= inventory
-                .affected_activity_ids
-                .binary_search(&activity.into_uuid())
-                .is_ok();
-        }
-    }
-    // Orphaned fences have no original to enumerate. Fail closed rather than
-    // treating those rows as unrelated or pretending a canonical record exists.
-    let orphaned:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM home_transfer_source_subjects s LEFT JOIN home_transfer_source_operations o ON o.preparation_id=s.preparation_id AND o.workspace_id=s.workspace_id WHERE o.preparation_id IS NULL) OR EXISTS(SELECT 1 FROM home_transfer_source_sessions s LEFT JOIN home_transfer_source_subjects p ON p.preparation_id=s.preparation_id AND p.workspace_id=s.workspace_id WHERE p.preparation_id IS NULL) OR EXISTS(SELECT 1 FROM home_transfer_source_agents s LEFT JOIN home_transfer_source_subjects p ON p.preparation_id=s.preparation_id AND p.workspace_id=s.workspace_id WHERE p.preparation_id IS NULL) OR EXISTS(SELECT 1 FROM home_transfer_source_activities s LEFT JOIN home_transfer_source_subjects p ON p.preparation_id=s.preparation_id AND p.workspace_id=s.workspace_id WHERE p.preparation_id IS NULL)",[],|row|row.get(0))?;
-    if orphaned {
-        return Err(Error::Corrupt("orphaned Home source fence"));
-    }
-    Ok(blocked)
-}
-
 use super::{
     HomeTransferSourceOutcome, HomeTransferSourceRecord, HomeTransferSourceRecordParts,
     HomeTransferSourceState, HomeTransferStoreError as Error,

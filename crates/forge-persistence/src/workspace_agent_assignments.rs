@@ -4,8 +4,6 @@
 //! explicit Main review. It does not create Goals/DAGs, provision worktrees,
 //! launch providers, or infer native effect completion.
 
-use std::collections::{HashMap, HashSet};
-
 use forge_domain::{
     AcknowledgeAgentAssignmentCancellation, ActivityCoordinatorActor, ActivityCoordinatorRevision,
     ActivityId, AgentAssignmentCoordinator, AgentAssignmentId, AgentAssignmentResult,
@@ -19,10 +17,7 @@ use forge_domain::{
     MAX_AGENT_ASSIGNMENTS_PER_WORKSPACE, OfferAgentAssignment, RegisteredAgentAssignment,
     ReviewAgentAssignment, SubmitAgentAssignment, TimestampMillis, WorkCreditBudget, WorkspaceId,
 };
-use rusqlite::types::Value;
-use rusqlite::{
-    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, params_from_iter,
-};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -32,12 +27,7 @@ use crate::workspace_dags::{self, DagStoreError};
 use crate::workspace_goals::{self, GoalStoreError};
 
 mod table_sql;
-pub(crate) use table_sql::{
-    AGENT_ASSIGNMENTS_TABLE_SQL, AGENT_ASSIGNMENTS_TABLE_SQL_V73,
-    AGENT_ASSIGNMENTS_V73_COPY_COLUMNS_SQL, CREDIT_BUDGET_COLUMN_SQL,
-};
-
-pub(crate) mod home_origin;
+pub(crate) use table_sql::{AGENT_ASSIGNMENTS_COPY_COLUMNS_SQL, AGENT_ASSIGNMENTS_TABLE_SQL};
 
 /// Exact Goal/DAG/node read context plus the current head and active assignment
 /// observed in one Workspace `SQLite` read snapshot.
@@ -207,12 +197,6 @@ impl AgentAssignmentOfferSealSnapshot {
     }
 }
 
-/// Additive `v41` to `v42` migration step. `SQLite` rewrites the stored schema text
-/// by inserting this column after the last column definition, which is exactly
-/// its position in [`AGENT_ASSIGNMENTS_TABLE_SQL`], so migrated and freshly
-/// created tables share one normalized shape.
-pub(crate) const AGENT_ASSIGNMENTS_CREDIT_BUDGET_ALTER_SQL: &str = "ALTER TABLE agent_assignments ADD COLUMN credit_budget INTEGER CHECK(credit_budget IS NULL OR credit_budget IN (1,3,5))";
-
 pub(crate) const AGENT_ASSIGNMENT_SOURCES_TABLE_SQL: &str = "CREATE TABLE agent_assignment_sources (assignment_id BLOB NOT NULL REFERENCES agent_assignments(assignment_id), ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 31), source_kind INTEGER NOT NULL CHECK(source_kind IN (0, 1)), source_url TEXT CHECK(source_url IS NULL OR length(CAST(source_url AS BLOB)) BETWEEN 1 AND 2048), provenance_kind INTEGER CHECK(provenance_kind IS NULL OR provenance_kind IN (0, 1, 2, 3)), provenance_id BLOB CHECK(provenance_id IS NULL OR length(provenance_id) = 16), PRIMARY KEY(assignment_id, ordinal), CHECK((source_kind = 0 AND source_url IS NOT NULL AND provenance_kind IS NULL AND provenance_id IS NULL) OR (source_kind = 1 AND source_url IS NULL AND provenance_kind IS NOT NULL AND provenance_id IS NOT NULL)))";
 pub(crate) const AGENT_ASSIGNMENTS_WORKSPACE_STATE_INDEX_SQL: &str = "CREATE INDEX agent_assignments_workspace_state_idx ON agent_assignments(workspace_id, state, updated_at_ms DESC, assignment_id DESC)";
 pub(crate) const AGENT_ASSIGNMENTS_WORKSPACE_ACTIVITY_INDEX_SQL: &str = "CREATE INDEX agent_assignments_workspace_activity_idx ON agent_assignments(workspace_id, activity_id, updated_at_ms DESC, assignment_id DESC)";
@@ -221,7 +205,6 @@ pub(crate) const AGENT_ASSIGNMENTS_ACTIVE_AGENT_INDEX_SQL: &str = "CREATE UNIQUE
 pub(crate) const AGENT_ASSIGNMENT_OFFER_SEALS_TABLE_SQL: &str = "CREATE TABLE agent_assignment_offer_seals (workspace_id BLOB NOT NULL REFERENCES workspace(workspace_id) CHECK(length(workspace_id) = 16), activity_id BLOB NOT NULL REFERENCES activities(activity_id) CHECK(length(activity_id) = 16), assignment_id BLOB NOT NULL CHECK(length(assignment_id) = 16), authority_kind INTEGER NOT NULL CHECK(authority_kind IN (0, 1)), coordinator_agent_id BLOB CHECK(coordinator_agent_id IS NULL OR length(coordinator_agent_id) = 16), coordinator_session_id BLOB CHECK(coordinator_session_id IS NULL OR length(coordinator_session_id) = 16), expected_coordinator_revision INTEGER CHECK(expected_coordinator_revision IS NULL OR expected_coordinator_revision >= 1), sealed_at_ms INTEGER NOT NULL CHECK(sealed_at_ms >= 0), PRIMARY KEY(workspace_id, activity_id, assignment_id), CHECK((authority_kind = 0 AND coordinator_agent_id IS NULL AND coordinator_session_id IS NULL AND expected_coordinator_revision IS NULL) OR (authority_kind = 1 AND coordinator_agent_id IS NOT NULL AND coordinator_session_id IS NOT NULL AND expected_coordinator_revision IS NOT NULL)))";
 const AGENT_ASSIGNMENT_OFFER_SEALS_NO_UPDATE_TRIGGER_SQL: &str = "CREATE TRIGGER agent_assignment_offer_seals_no_update BEFORE UPDATE ON agent_assignment_offer_seals BEGIN SELECT RAISE(ABORT, 'assignment offer seals are immutable'); END";
 const AGENT_ASSIGNMENT_OFFER_SEALS_NO_DELETE_TRIGGER_SQL: &str = "CREATE TRIGGER agent_assignment_offer_seals_no_delete BEFORE DELETE ON agent_assignment_offer_seals BEGIN SELECT RAISE(ABORT, 'assignment offer seals are permanent'); END";
-const AGENT_ASSIGNMENTS_ORIGIN_IMMUTABLE_TRIGGER_SQL: &str = "CREATE TRIGGER agent_assignments_origin_immutable BEFORE UPDATE OF origin_kind, home_receipt_id ON agent_assignments WHEN NEW.origin_kind != OLD.origin_kind OR NEW.home_receipt_id IS NOT OLD.home_receipt_id BEGIN SELECT RAISE(ABORT, 'assignment origin is immutable'); END";
 
 const ID_BYTES: usize = 16;
 const GIT_OBJECT_BYTES: usize = 20;
@@ -232,24 +215,8 @@ const MAX_LIST_RESULTS: u32 = 256;
 pub(crate) fn create_schema(connection: &Connection) -> Result<(), AgentAssignmentStoreError> {
     connection.execute_batch(AGENT_ASSIGNMENTS_TABLE_SQL)?;
     connection.execute_batch(AGENT_ASSIGNMENT_SOURCES_TABLE_SQL)?;
-    create_assignment_indexes_and_origin_guard(connection)
-}
-
-/// Intermediate historical migrations must not install v74 origin authority
-/// before the terminal ledger and the v73-to-v74 rebuild are installed.
-pub(crate) fn create_schema_pre_home_handoff(
-    connection: &Connection,
-) -> Result<(), AgentAssignmentStoreError> {
-    connection.execute_batch(AGENT_ASSIGNMENTS_TABLE_SQL_V73)?;
-    connection.execute_batch(AGENT_ASSIGNMENT_SOURCES_TABLE_SQL)?;
-    create_assignment_indexes(connection)
-}
-
-fn create_assignment_indexes_and_origin_guard(
-    connection: &Connection,
-) -> Result<(), AgentAssignmentStoreError> {
-    connection.execute_batch(AGENT_ASSIGNMENTS_ORIGIN_IMMUTABLE_TRIGGER_SQL)?;
-    create_assignment_indexes(connection)
+    create_assignment_indexes(connection)?;
+    create_offer_seal_schema(connection)
 }
 
 fn create_assignment_indexes(connection: &Connection) -> Result<(), AgentAssignmentStoreError> {
@@ -260,35 +227,112 @@ fn create_assignment_indexes(connection: &Connection) -> Result<(), AgentAssignm
     Ok(())
 }
 
-/// Rebuild only the assignment table from exact v73 DDL while the root owner
-/// holds its existing migration transaction and has disabled foreign keys.
-/// The caller owns schema-version/journal changes and final FK validation.
-pub(crate) fn rebuild_home_origin_table_in_transaction(
+/// Migrate any legacy `agent_assignments` schema (pre-v42 without `credit_budget`
+/// or v74..v77 with `origin_kind`/`home_receipt_id` and `home_handoff_acceptance_outcomes` FK)
+/// into the canonical v78 shape inside the root migration transaction with
+/// `foreign_keys = OFF` and `legacy_alter_table = ON`.
+pub(crate) fn migrate_v78_schema(
     transaction: &Transaction<'_>,
 ) -> Result<(), AgentAssignmentStoreError> {
-    const STAGING_TABLE: &str = "agent_assignments_v74_migration";
-    const CREATE_TABLE_PREFIX: &str = "CREATE TABLE agent_assignments (";
-    const STAGING_TABLE_PREFIX: &str = "CREATE TABLE agent_assignments_v74_migration (";
-    validate_schema_pre_home_handoff(transaction)?;
-    let create_sql =
-        AGENT_ASSIGNMENTS_TABLE_SQL.replacen(CREATE_TABLE_PREFIX, STAGING_TABLE_PREFIX, 1);
-    if create_sql == AGENT_ASSIGNMENTS_TABLE_SQL {
-        return Err(AgentAssignmentStoreError::DamagedSchema(
-            "agent_assignments_v74_create_authority",
-        ));
+    let has_continuation_proposals: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'assignment_continuation_proposals')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_continuation_proposals {
+        let has_continuation_rows: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM assignment_continuation_proposals)",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_continuation_rows {
+            return Err(AgentAssignmentStoreError::DamagedSchema(
+                "assignment_continuation_proposals",
+            ));
+        }
     }
-    transaction.execute_batch(&create_sql)?;
-    let copy_sql = format!(
-        "INSERT INTO agent_assignments_v74_migration (
-            {AGENT_ASSIGNMENTS_V73_COPY_COLUMNS_SQL},origin_kind,home_receipt_id
-         ) SELECT {AGENT_ASSIGNMENTS_V73_COPY_COLUMNS_SQL},0,NULL FROM agent_assignments"
-    );
-    transaction.execute(&copy_sql, [])?;
-    transaction.execute_batch("DROP TABLE agent_assignments")?;
-    transaction.execute_batch(&format!(
-        "ALTER TABLE {STAGING_TABLE} RENAME TO agent_assignments"
-    ))?;
-    create_assignment_indexes_and_origin_guard(transaction)
+    transaction.execute_batch("DROP TRIGGER IF EXISTS agent_assignments_origin_immutable")?;
+    let existing_sql: Option<String> = transaction
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'agent_assignments'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if existing_sql.is_none() {
+        create_schema(transaction)?;
+    } else {
+        let mut statement = transaction.prepare("PRAGMA table_info(agent_assignments)")?;
+        let columns: Vec<String> = statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        let has_credit_budget = columns.iter().any(|col| col == "credit_budget");
+        let has_origin_kind = columns.iter().any(|col| col == "origin_kind");
+        let has_home_receipt_id = columns.iter().any(|col| col == "home_receipt_id");
+        let has_legacy_home_cols = has_origin_kind || has_home_receipt_id;
+        if has_legacy_home_cols {
+            if !has_origin_kind || !has_home_receipt_id {
+                return Err(AgentAssignmentStoreError::DamagedSchema(
+                    "agent_assignments",
+                ));
+            }
+            let has_legacy_home_rows: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_assignments WHERE origin_kind != 0 OR home_receipt_id IS NOT NULL)",
+                [],
+                |row| row.get(0),
+            )?;
+            if has_legacy_home_rows {
+                return Err(AgentAssignmentStoreError::DamagedSchema(
+                    "agent_assignments",
+                ));
+            }
+        }
+        let matches_canonical = existing_sql.as_deref().is_some_and(|actual| {
+            schema_sql_matches(actual, AGENT_ASSIGNMENTS_TABLE_SQL)
+                || schema_sql_matches(
+                    actual,
+                    &AGENT_ASSIGNMENTS_TABLE_SQL.replacen(
+                        "CREATE TABLE agent_assignments (",
+                        "CREATE TABLE \"agent_assignments\" (",
+                        1,
+                    ),
+                )
+        });
+        if !has_credit_budget || has_legacy_home_cols || !matches_canonical {
+            const STAGING_TABLE: &str = "agent_assignments_v78_migration";
+            let create_sql = AGENT_ASSIGNMENTS_TABLE_SQL.replacen(
+                "CREATE TABLE agent_assignments (",
+                "CREATE TABLE agent_assignments_v78_migration (",
+                1,
+            );
+            transaction.execute_batch(&create_sql)?;
+            let select_cols = if has_credit_budget {
+                AGENT_ASSIGNMENTS_COPY_COLUMNS_SQL.to_owned()
+            } else {
+                AGENT_ASSIGNMENTS_COPY_COLUMNS_SQL.replace(", credit_budget", ", NULL")
+            };
+            let copy_sql = format!(
+                "INSERT INTO {STAGING_TABLE} ({AGENT_ASSIGNMENTS_COPY_COLUMNS_SQL}) \
+                 SELECT {select_cols} FROM agent_assignments"
+            );
+            transaction.execute(&copy_sql, [])?;
+            transaction.execute_batch("DROP TABLE agent_assignments")?;
+            transaction.execute_batch(&format!(
+                "ALTER TABLE {STAGING_TABLE} RENAME TO agent_assignments"
+            ))?;
+            create_assignment_indexes(transaction)?;
+        }
+    }
+    let has_offer_seals: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'agent_assignment_offer_seals')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_offer_seals {
+        create_offer_seal_schema(transaction)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn create_offer_seal_schema(
@@ -300,7 +344,7 @@ pub(crate) fn create_offer_seal_schema(
     Ok(())
 }
 
-pub(crate) const fn schema_objects() -> [(&'static str, &'static str); 10] {
+pub(crate) const fn schema_objects() -> [(&'static str, &'static str); 9] {
     [
         ("table", "agent_assignments"),
         ("table", "agent_assignment_sources"),
@@ -308,42 +352,6 @@ pub(crate) const fn schema_objects() -> [(&'static str, &'static str); 10] {
         ("index", "agent_assignments_workspace_activity_idx"),
         ("index", "agent_assignments_active_node_idx"),
         ("index", "agent_assignments_active_agent_idx"),
-        ("table", "agent_assignment_offer_seals"),
-        ("trigger", "agent_assignment_offer_seals_no_update"),
-        ("trigger", "agent_assignment_offer_seals_no_delete"),
-        ("trigger", "agent_assignments_origin_immutable"),
-    ]
-}
-
-/// Exact v73 object set before the assignment-origin guard trigger was added.
-pub(crate) const fn schema_objects_v73() -> [(&'static str, &'static str); 9] {
-    [
-        ("table", "agent_assignments"),
-        ("table", "agent_assignment_sources"),
-        ("index", "agent_assignments_workspace_state_idx"),
-        ("index", "agent_assignments_workspace_activity_idx"),
-        ("index", "agent_assignments_active_node_idx"),
-        ("index", "agent_assignments_active_agent_idx"),
-        ("table", "agent_assignment_offer_seals"),
-        ("trigger", "agent_assignment_offer_seals_no_update"),
-        ("trigger", "agent_assignment_offer_seals_no_delete"),
-    ]
-}
-
-pub(crate) const fn schema_objects_pre_offer_seals() -> [(&'static str, &'static str); 6] {
-    [
-        ("table", "agent_assignments"),
-        ("table", "agent_assignment_sources"),
-        ("index", "agent_assignments_workspace_state_idx"),
-        ("index", "agent_assignments_workspace_activity_idx"),
-        ("index", "agent_assignments_active_node_idx"),
-        ("index", "agent_assignments_active_agent_idx"),
-    ]
-}
-
-#[cfg(test)]
-pub(crate) const fn offer_seal_schema_objects() -> [(&'static str, &'static str); 3] {
-    [
         ("table", "agent_assignment_offer_seals"),
         ("trigger", "agent_assignment_offer_seals_no_update"),
         ("trigger", "agent_assignment_offer_seals_no_delete"),
@@ -357,62 +365,13 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), AgentAssign
     validate_offer_seal_schema(connection)
 }
 
-pub(crate) fn validate_schema_pre_offer_seals(
-    connection: &Connection,
-) -> Result<(), AgentAssignmentStoreError> {
-    let expected_table_sql = assignment_table_sql_v73();
-    validate_schema_objects_with(connection, &expected_table_sql, false)?;
-    validate_schema_columns_pre_home_handoff(connection)?;
-    validate_schema_foreign_keys_pre_home_handoff(connection)
-}
-
-/// Exact v34..v41 shape: the assignment table predates the `WorkCredit` budget
-/// column. The expected SQL is derived from the current canonical definition
-/// so there is only one hand-written authority for the table contract.
-pub(crate) fn validate_schema_pre_work_credit(
-    connection: &Connection,
-) -> Result<(), AgentAssignmentStoreError> {
-    let expected_table_sql =
-        assignment_table_sql_v73().replace(&format!(", {CREDIT_BUDGET_COLUMN_SQL}"), "");
-    validate_schema_objects_with(connection, &expected_table_sql, false)?;
-    validate_schema_columns_pre_work_credit(connection)?;
-    validate_schema_foreign_keys_pre_home_handoff(connection)
-}
-
-/// Validate the exact schema-73 assignment shape before the v74 migration.
-pub(crate) fn validate_schema_pre_home_handoff(
-    connection: &Connection,
-) -> Result<(), AgentAssignmentStoreError> {
-    let expected_table_sql = assignment_table_sql_v73();
-    validate_schema_objects_with(connection, &expected_table_sql, false)?;
-    validate_schema_columns_pre_home_handoff(connection)?;
-    validate_schema_foreign_keys_pre_home_handoff(connection)?;
-    validate_offer_seal_schema(connection)
-}
-
-/// Return the canonical schema-73 assignment DDL derived from the shared
-/// column/constraint fragments used by fresh schema creation.
-pub(crate) fn assignment_table_sql_v73() -> String {
-    AGENT_ASSIGNMENTS_TABLE_SQL_V73.to_owned()
-}
-
-/// One additive v41 -> v42 migration step; see
-/// [`AGENT_ASSIGNMENTS_CREDIT_BUDGET_ALTER_SQL`].
-pub(crate) fn add_credit_budget_column(
-    connection: &Connection,
-) -> Result<(), AgentAssignmentStoreError> {
-    connection.execute_batch(AGENT_ASSIGNMENTS_CREDIT_BUDGET_ALTER_SQL)?;
-    Ok(())
-}
-
 fn validate_schema_objects(connection: &Connection) -> Result<(), AgentAssignmentStoreError> {
-    validate_schema_objects_with(connection, AGENT_ASSIGNMENTS_TABLE_SQL, true)
+    validate_schema_objects_with(connection, AGENT_ASSIGNMENTS_TABLE_SQL)
 }
 
 fn validate_schema_objects_with(
     connection: &Connection,
     expected_table_sql: &str,
-    include_origin_guard: bool,
 ) -> Result<(), AgentAssignmentStoreError> {
     for (kind, name, expected) in [
         ("table", "agent_assignments", expected_table_sql),
@@ -469,37 +428,6 @@ fn validate_schema_objects_with(
             return Err(AgentAssignmentStoreError::DamagedSchema(name));
         }
     }
-    if include_origin_guard {
-        validate_sql_object(
-            connection,
-            "trigger",
-            "agent_assignments_origin_immutable",
-            AGENT_ASSIGNMENTS_ORIGIN_IMMUTABLE_TRIGGER_SQL,
-        )?;
-    }
-    Ok(())
-}
-
-fn validate_sql_object(
-    connection: &Connection,
-    kind: &str,
-    name: &'static str,
-    expected: &str,
-) -> Result<(), AgentAssignmentStoreError> {
-    let actual: Option<String> = connection
-        .query_row(
-            "SELECT sql FROM sqlite_schema WHERE type = ?1 AND name = ?2",
-            params![kind, name],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(actual) = actual else {
-        return Err(AgentAssignmentStoreError::DamagedSchema(name));
-    };
-    validate_sql_length(name, &actual)?;
-    if !schema_sql_matches(&actual, expected) {
-        return Err(AgentAssignmentStoreError::DamagedSchema(name));
-    }
     Ok(())
 }
 
@@ -543,8 +471,6 @@ fn validate_schema_columns(connection: &Connection) -> Result<(), AgentAssignmen
             ("updated_at_ms", "INTEGER", 1, 0),
             ("revision", "INTEGER", 1, 0),
             ("credit_budget", "INTEGER", 0, 0),
-            ("origin_kind", "INTEGER", 1, 0),
-            ("home_receipt_id", "BLOB", 0, 0),
         ],
     )?;
     validate_columns(
@@ -561,97 +487,6 @@ fn validate_schema_columns(connection: &Connection) -> Result<(), AgentAssignmen
     )
 }
 
-fn validate_schema_columns_pre_work_credit(
-    connection: &Connection,
-) -> Result<(), AgentAssignmentStoreError> {
-    validate_columns(
-        connection,
-        "agent_assignments",
-        &[
-            ("assignment_id", "BLOB", 1, 1),
-            ("workspace_id", "BLOB", 1, 0),
-            ("activity_id", "BLOB", 1, 0),
-            ("goal_id", "BLOB", 1, 0),
-            ("goal_created_at_ms", "INTEGER", 1, 0),
-            ("goal_revision", "INTEGER", 1, 0),
-            ("dag_revision", "INTEGER", 1, 0),
-            ("dag_head_revision", "INTEGER", 1, 0),
-            ("node_id", "BLOB", 1, 0),
-            ("node_revision", "INTEGER", 1, 0),
-            ("coordinator_agent_id", "BLOB", 1, 0),
-            ("coordinator_session_id", "BLOB", 1, 0),
-            ("coordinator_principal_kind", "INTEGER", 1, 0),
-            ("coordinator_principal_id", "BLOB", 0, 0),
-            ("coordinator_revision", "INTEGER", 1, 0),
-            ("target_agent_id", "BLOB", 1, 0),
-            ("target_session_id", "BLOB", 1, 0),
-            ("target_principal_kind", "INTEGER", 1, 0),
-            ("target_principal_id", "BLOB", 0, 0),
-            ("target_agent_revision", "INTEGER", 1, 0),
-            ("state", "INTEGER", 1, 0),
-            ("cancellation_requested", "INTEGER", 1, 0),
-            ("report", "TEXT", 0, 0),
-            ("worktree_root_fingerprint", "BLOB", 0, 0),
-            ("worktree_repository_fingerprint", "BLOB", 0, 0),
-            ("worktree_baseline", "BLOB", 0, 0),
-            ("reviewed_agent_id", "BLOB", 0, 0),
-            ("reviewed_session_id", "BLOB", 0, 0),
-            ("reviewed_principal_kind", "INTEGER", 0, 0),
-            ("reviewed_principal_id", "BLOB", 0, 0),
-            ("reviewed_revision", "INTEGER", 0, 0),
-            ("created_at_ms", "INTEGER", 1, 0),
-            ("updated_at_ms", "INTEGER", 1, 0),
-            ("revision", "INTEGER", 1, 0),
-        ],
-    )
-}
-
-fn validate_schema_columns_pre_home_handoff(
-    connection: &Connection,
-) -> Result<(), AgentAssignmentStoreError> {
-    validate_columns(
-        connection,
-        "agent_assignments",
-        &[
-            ("assignment_id", "BLOB", 1, 1),
-            ("workspace_id", "BLOB", 1, 0),
-            ("activity_id", "BLOB", 1, 0),
-            ("goal_id", "BLOB", 1, 0),
-            ("goal_created_at_ms", "INTEGER", 1, 0),
-            ("goal_revision", "INTEGER", 1, 0),
-            ("dag_revision", "INTEGER", 1, 0),
-            ("dag_head_revision", "INTEGER", 1, 0),
-            ("node_id", "BLOB", 1, 0),
-            ("node_revision", "INTEGER", 1, 0),
-            ("coordinator_agent_id", "BLOB", 1, 0),
-            ("coordinator_session_id", "BLOB", 1, 0),
-            ("coordinator_principal_kind", "INTEGER", 1, 0),
-            ("coordinator_principal_id", "BLOB", 0, 0),
-            ("coordinator_revision", "INTEGER", 1, 0),
-            ("target_agent_id", "BLOB", 1, 0),
-            ("target_session_id", "BLOB", 1, 0),
-            ("target_principal_kind", "INTEGER", 1, 0),
-            ("target_principal_id", "BLOB", 0, 0),
-            ("target_agent_revision", "INTEGER", 1, 0),
-            ("state", "INTEGER", 1, 0),
-            ("cancellation_requested", "INTEGER", 1, 0),
-            ("report", "TEXT", 0, 0),
-            ("worktree_root_fingerprint", "BLOB", 0, 0),
-            ("worktree_repository_fingerprint", "BLOB", 0, 0),
-            ("worktree_baseline", "BLOB", 0, 0),
-            ("reviewed_agent_id", "BLOB", 0, 0),
-            ("reviewed_session_id", "BLOB", 0, 0),
-            ("reviewed_principal_kind", "INTEGER", 0, 0),
-            ("reviewed_principal_id", "BLOB", 0, 0),
-            ("reviewed_revision", "INTEGER", 0, 0),
-            ("created_at_ms", "INTEGER", 1, 0),
-            ("updated_at_ms", "INTEGER", 1, 0),
-            ("revision", "INTEGER", 1, 0),
-            ("credit_budget", "INTEGER", 0, 0),
-        ],
-    )
-}
-
 fn validate_schema_foreign_keys(connection: &Connection) -> Result<(), AgentAssignmentStoreError> {
     validate_foreign_keys(
         connection,
@@ -663,8 +498,6 @@ fn validate_schema_foreign_keys(connection: &Connection) -> Result<(), AgentAssi
             ("agent_instances", "coordinator_agent_id"),
             ("agent_instances", "target_agent_id"),
             ("agent_instances", "reviewed_agent_id"),
-            ("home_handoff_acceptance_outcomes", "home_receipt_id"),
-            ("home_handoff_acceptance_outcomes", "origin_kind"),
         ],
     )?;
     validate_foreign_keys(
@@ -673,28 +506,6 @@ fn validate_schema_foreign_keys(connection: &Connection) -> Result<(), AgentAssi
         &[("agent_assignments", "assignment_id")],
     )?;
     Ok(())
-}
-
-fn validate_schema_foreign_keys_pre_home_handoff(
-    connection: &Connection,
-) -> Result<(), AgentAssignmentStoreError> {
-    validate_foreign_keys(
-        connection,
-        "agent_assignments",
-        &[
-            ("workspace", "workspace_id"),
-            ("activities", "activity_id"),
-            ("goals", "goal_id"),
-            ("agent_instances", "coordinator_agent_id"),
-            ("agent_instances", "target_agent_id"),
-            ("agent_instances", "reviewed_agent_id"),
-        ],
-    )?;
-    validate_foreign_keys(
-        connection,
-        "agent_assignment_sources",
-        &[("agent_assignments", "assignment_id")],
-    )
 }
 
 fn validate_sql_length(name: &'static str, sql: &str) -> Result<(), AgentAssignmentStoreError> {
@@ -852,16 +663,6 @@ fn validate_foreign_keys(
     Ok(())
 }
 
-const ASSIGNMENT_SELECT_COLUMNS: &str = "assignment_id, workspace_id, activity_id, goal_id,
-       goal_created_at_ms, goal_revision, dag_revision, dag_head_revision, node_id, node_revision,
-       coordinator_agent_id, coordinator_session_id, coordinator_principal_kind,
-       coordinator_principal_id, coordinator_revision, target_agent_id, target_session_id,
-       target_principal_kind, target_principal_id, target_agent_revision, state,
-       cancellation_requested, report, worktree_root_fingerprint,
-       worktree_repository_fingerprint, worktree_baseline, reviewed_agent_id,
-       reviewed_session_id, reviewed_principal_kind, reviewed_principal_id, reviewed_revision,
-       created_at_ms, updated_at_ms, revision, credit_budget, origin_kind, home_receipt_id";
-
 const ASSIGNMENT_QUERY: &str = "SELECT assignment_id, workspace_id, activity_id, goal_id,
        goal_created_at_ms, goal_revision, dag_revision, dag_head_revision, node_id, node_revision,
        coordinator_agent_id, coordinator_session_id, coordinator_principal_kind,
@@ -870,7 +671,7 @@ const ASSIGNMENT_QUERY: &str = "SELECT assignment_id, workspace_id, activity_id,
        cancellation_requested, report, worktree_root_fingerprint,
        worktree_repository_fingerprint, worktree_baseline, reviewed_agent_id,
        reviewed_session_id, reviewed_principal_kind, reviewed_principal_id, reviewed_revision,
-       created_at_ms, updated_at_ms, revision, credit_budget, origin_kind, home_receipt_id
+       created_at_ms, updated_at_ms, revision, credit_budget
 FROM agent_assignments
 WHERE assignment_id = ?1";
 
@@ -881,7 +682,7 @@ const ACTIVE_ASSIGNMENT_FOR_NODE_SUMMARY_QUERY: &str =
        report IS NOT NULL,
        (SELECT COUNT(*) FROM agent_assignment_sources AS s
         WHERE s.assignment_id = a.assignment_id),
-       created_at_ms, updated_at_ms, revision, goal_created_at_ms, origin_kind, home_receipt_id
+       created_at_ms, updated_at_ms, revision, goal_created_at_ms
 FROM agent_assignments AS a
 WHERE workspace_id = ?1 AND goal_id = ?2 AND dag_revision = ?3 AND node_id = ?4
   AND state IN (0, 1, 2)";
@@ -929,8 +730,6 @@ struct RawAssignment {
     updated_at_ms: i64,
     revision: i64,
     credit_budget: Option<i64>,
-    origin_kind: i64,
-    home_receipt_id: Option<Vec<u8>>,
 }
 
 pub(crate) fn get(
@@ -955,59 +754,6 @@ pub(crate) fn get_in_transaction(
     assignment_id: AgentAssignmentId,
 ) -> Result<Option<RegisteredAgentAssignment>, AgentAssignmentStoreError> {
     get(connection, assignment_id)
-}
-
-pub(crate) fn get_by_ids_in_transaction(
-    connection: &Connection,
-    assignment_ids: &[AgentAssignmentId],
-) -> Result<HashMap<AgentAssignmentId, RegisteredAgentAssignment>, AgentAssignmentStoreError> {
-    let mut seen = HashSet::with_capacity(assignment_ids.len());
-    let unique_ids: Vec<AgentAssignmentId> = assignment_ids
-        .iter()
-        .copied()
-        .filter(|id| seen.insert(*id))
-        .collect();
-    if unique_ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let mut raw_rows = Vec::with_capacity(unique_ids.len());
-    for chunk in unique_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
-        let sql = format!(
-            "SELECT {ASSIGNMENT_SELECT_COLUMNS} FROM agent_assignments WHERE assignment_id IN ({})",
-            crate::sql_placeholders(chunk.len())
-        );
-        let values: Vec<Value> = chunk
-            .iter()
-            .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec()))
-            .collect();
-        let mut statement = connection.prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(values), decode_raw)?;
-        for row in rows {
-            raw_rows.push(row?);
-        }
-    }
-    let mut reported_ids = Vec::new();
-    for raw in &raw_rows {
-        if raw.report.is_some() {
-            let assignment_id = AgentAssignmentId::from_uuid(decode_uuid(
-                "assignment.assignment_id",
-                &raw.assignment_id,
-            )?);
-            reported_ids.push(assignment_id);
-        }
-    }
-    let mut preloaded_sources = preload_sources(connection, &reported_ids)?;
-    let mut result = HashMap::with_capacity(raw_rows.len());
-    for raw in raw_rows {
-        let assignment_id = AgentAssignmentId::from_uuid(decode_uuid(
-            "assignment.assignment_id",
-            &raw.assignment_id,
-        )?);
-        let sources = preloaded_sources.remove(&assignment_id);
-        let assignment = decode_assignment_with_sources(connection, raw, sources)?;
-        result.insert(assignment.id(), assignment);
-    }
-    Ok(result)
 }
 
 pub(crate) fn list(
@@ -1056,7 +802,7 @@ pub(crate) fn active_for_node(
     if decode_timestamp("assignment.goal_created_at_ms", row.get(18)?)? != goal_created_at {
         return Err(AgentAssignmentStoreError::GoalConflict);
     }
-    decode_summary(connection, row, workspace_id, 19, 20).map(Some)
+    decode_summary(row, workspace_id).map(Some)
 }
 
 fn list_summaries(
@@ -1074,7 +820,7 @@ fn list_summaries(
                 report IS NOT NULL,
                 (SELECT COUNT(*) FROM agent_assignment_sources AS s
                  WHERE s.assignment_id = a.assignment_id),
-                created_at_ms, updated_at_ms, revision, origin_kind, home_receipt_id
+                created_at_ms, updated_at_ms, revision
          FROM agent_assignments AS a
          WHERE workspace_id = ?1
            AND (?2 IS NULL OR activity_id = ?2)
@@ -1093,17 +839,14 @@ fn list_summaries(
     ])?;
     let mut result = Vec::new();
     while let Some(row) = rows.next()? {
-        result.push(decode_summary(connection, row, workspace_id, 18, 19)?);
+        result.push(decode_summary(row, workspace_id)?);
     }
     Ok(result)
 }
 
 fn decode_summary(
-    connection: &Connection,
     row: &Row<'_>,
     expected_workspace_id: WorkspaceId,
-    origin_kind_index: usize,
-    receipt_id_index: usize,
 ) -> Result<AgentAssignmentSummary, AgentAssignmentStoreError> {
     let assignment_id = AgentAssignmentId::from_uuid(decode_uuid(
         "assignment.assignment_id",
@@ -1126,12 +869,7 @@ fn decode_summary(
     )?);
     let source_count = u8::try_from(row.get::<_, i64>(14)?)
         .map_err(|_| AgentAssignmentStoreError::TooManySources)?;
-    let origin = home_origin::decode_origin(
-        connection,
-        assignment_id,
-        row.get(origin_kind_index)?,
-        row.get::<_, Option<Vec<u8>>>(receipt_id_index)?.as_deref(),
-    )?;
+    let origin = forge_domain::AgentAssignmentOrigin::CoordinatorOffer;
     Ok(AgentAssignmentSummary::new_for_persistence(
         assignment_id,
         workspace_id,
@@ -1201,8 +939,6 @@ fn decode_raw(row: &Row<'_>) -> rusqlite::Result<RawAssignment> {
         updated_at_ms: row.get(32)?,
         revision: row.get(33)?,
         credit_budget: row.get(34)?,
-        origin_kind: row.get(35)?,
-        home_receipt_id: row.get(36)?,
     })
 }
 
@@ -1240,12 +976,7 @@ fn decode_assignment_with_sources(
         raw.worktree_baseline,
         preloaded_sources,
     )?;
-    let origin = home_origin::decode_origin(
-        connection,
-        assignment_id,
-        raw.origin_kind,
-        raw.home_receipt_id.as_deref(),
-    )?;
+    let origin = forge_domain::AgentAssignmentOrigin::CoordinatorOffer;
     RegisteredAgentAssignment::from_parts(
         assignment_id,
         workspace_id,
@@ -1386,44 +1117,6 @@ fn load_sources(
         sources.push(decode_source_row(row, 1)?);
     }
     Ok(sources)
-}
-
-fn preload_sources(
-    connection: &Connection,
-    assignment_ids: &[AgentAssignmentId],
-) -> Result<HashMap<AgentAssignmentId, Vec<AgentAssignmentSourceRef>>, AgentAssignmentStoreError> {
-    if assignment_ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let mut grouped: HashMap<AgentAssignmentId, Vec<AgentAssignmentSourceRef>> =
-        HashMap::with_capacity(assignment_ids.len());
-    for chunk in assignment_ids.chunks(crate::SQLITE_IN_CLAUSE_CHUNK) {
-        let sql = format!(
-            "SELECT assignment_id, ordinal, source_kind, source_url, provenance_kind, provenance_id
-             FROM agent_assignment_sources
-             WHERE assignment_id IN ({})
-             ORDER BY assignment_id ASC, ordinal ASC",
-            crate::sql_placeholders(chunk.len())
-        );
-        let values: Vec<Value> = chunk
-            .iter()
-            .map(|id| Value::Blob(id.into_uuid().as_bytes().to_vec()))
-            .collect();
-        let mut statement = connection.prepare(&sql)?;
-        let mut rows = statement.query(params_from_iter(values))?;
-        while let Some(row) = rows.next()? {
-            let assignment_id = AgentAssignmentId::from_uuid(decode_uuid(
-                "assignment.assignment_id",
-                &row.get::<_, Vec<u8>>(0)?,
-            )?);
-            let sources = grouped.entry(assignment_id).or_default();
-            if sources.len() >= MAX_AGENT_ASSIGNMENT_SOURCES {
-                return Err(AgentAssignmentStoreError::TooManySources);
-            }
-            sources.push(decode_source_row(row, 2)?);
-        }
-    }
-    Ok(grouped)
 }
 
 fn decode_source_row(
@@ -1725,12 +1418,6 @@ pub(crate) fn offer(
         }
         return Err(AgentAssignmentStoreError::IdentityConflict);
     }
-    if crate::workspace_work_cuts::continuation_successor_reserved(
-        &transaction,
-        command.assignment_id(),
-    )? {
-        return Err(AgentAssignmentStoreError::IdentityConflict);
-    }
     if offer_seal_exists(
         &transaction,
         actor.workspace_id(),
@@ -1771,7 +1458,6 @@ pub(crate) fn offer(
         command.expected_node_revision(),
         true,
     )?;
-    ensure_offer_custody_open(&transaction, command)?;
     let active_count: i64 = transaction.query_row(
         "SELECT COUNT(*) FROM agent_assignments WHERE workspace_id = ?1 AND state IN (0, 1, 2)",
         params![actor.workspace_id().into_uuid().as_bytes()],
@@ -1833,32 +1519,6 @@ pub(crate) fn offer_seal_exists(
         .map_err(Into::into)
 }
 
-fn ensure_offer_custody_open(
-    transaction: &Transaction<'_>,
-    command: &OfferAgentAssignment,
-) -> Result<(), AgentAssignmentStoreError> {
-    let actor = command.coordinator();
-    let target = command.target();
-    crate::workspace_work_cuts::guards::ensure_node_open(
-        transaction,
-        actor.workspace_id(),
-        command.goal_id(),
-        command.dag_revision(),
-        command.node_id(),
-    )?;
-    crate::workspace_work_cuts::guards::ensure_actor_open(
-        transaction,
-        actor.workspace_id(),
-        actor.agent_id(),
-    )?;
-    crate::workspace_work_cuts::guards::ensure_actor_open(
-        transaction,
-        actor.workspace_id(),
-        target.agent_id(),
-    )?;
-    Ok(())
-}
-
 fn offer_payload_matches(
     current: &RegisteredAgentAssignment,
     command: &OfferAgentAssignment,
@@ -1890,13 +1550,6 @@ pub(crate) fn claim(
         AgentAssignmentStoreError::AssignmentNotFound(command.assignment_id()),
     )?;
     let agent = validate_claim_context(&transaction, &current, command, admitted_at)?;
-    crate::workspace_work_cuts::guards::ensure_node_open(
-        &transaction,
-        current.workspace_id(),
-        current.goal_id(),
-        current.dag_revision(),
-        current.node_id(),
-    )?;
     crate::workspace_home_transfers::guards::ensure_actor_open(
         &transaction,
         current.workspace_id(),
@@ -2539,7 +2192,7 @@ fn insert_assignment(
     assignment: &RegisteredAgentAssignment,
 ) -> Result<(), AgentAssignmentStoreError> {
     ensure_ordinary_origin(assignment)?;
-    insert_assignment_row(transaction, assignment, None)
+    insert_assignment_row(transaction, assignment)
 }
 
 #[allow(
@@ -2549,21 +2202,12 @@ fn insert_assignment(
 fn insert_assignment_row(
     transaction: &Transaction<'_>,
     assignment: &RegisteredAgentAssignment,
-    home_receipt_id: Option<Uuid>,
 ) -> Result<(), AgentAssignmentStoreError> {
-    let origin_kind = match (assignment.origin(), home_receipt_id) {
-        (forge_domain::AgentAssignmentOrigin::CoordinatorOffer, None) => 0_i64,
-        (forge_domain::AgentAssignmentOrigin::HomeHandoff(_), Some(receipt_id))
-            if !receipt_id.is_nil() =>
-        {
-            1_i64
-        }
-        _ => {
-            return Err(AgentAssignmentStoreError::CorruptRecord(
-                "assignment.insert_origin_pair",
-            ));
-        }
-    };
+    if assignment.origin() != forge_domain::AgentAssignmentOrigin::CoordinatorOffer {
+        return Err(AgentAssignmentStoreError::CorruptRecord(
+            "assignment.insert_origin_pair",
+        ));
+    }
     let assignment_id = assignment.id().into_uuid().into_bytes();
     let workspace_id = assignment.workspace_id().into_uuid().into_bytes();
     let activity_id = assignment.activity_id().into_uuid().into_bytes();
@@ -2617,11 +2261,11 @@ fn insert_assignment_row(
             cancellation_requested, report, worktree_root_fingerprint,
             worktree_repository_fingerprint, worktree_baseline, reviewed_agent_id,
             reviewed_session_id, reviewed_principal_kind, reviewed_principal_id, reviewed_revision,
-            created_at_ms, updated_at_ms, revision, credit_budget, origin_kind, home_receipt_id
+            created_at_ms, updated_at_ms, revision, credit_budget
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
             ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28,
-            ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37
+            ?29, ?30, ?31, ?32, ?33, ?34, ?35
          )",
         params![
             assignment_id.as_slice(),
@@ -2659,8 +2303,6 @@ fn insert_assignment_row(
             assignment.updated_at().get(),
             assignment.revision().get(),
             assignment.credit_budget().map(WorkCreditBudget::value),
-            origin_kind,
-            home_receipt_id.map(|id| id.into_bytes().to_vec()),
         ],
     )?;
     Ok(())
@@ -2751,111 +2393,6 @@ fn update_assignment(
         target_kind,
         target_principal,
     );
-    Ok(())
-}
-
-/// Persist the exact assignment half of a prevalidated Home transition in the
-/// caller's write transaction. The owning take operation must complete its
-/// live actor, closure, Node/focus, evidence, terminal-ledger and commit checks
-/// in that same transaction. This seam never appends an ordinary offer fact.
-#[allow(
-    dead_code,
-    reason = "Home handoff take transaction seam is wired by the take slice"
-)]
-pub(crate) fn persist_home_handoff_transition_in_transaction(
-    transaction: &Transaction<'_>,
-    before: &RegisteredAgentAssignment,
-    transition: &forge_domain::AgentAssignmentHomeHandoffTransition,
-    acceptance_id: Uuid,
-) -> Result<(), AgentAssignmentStoreError> {
-    if acceptance_id.is_nil() {
-        return Err(AgentAssignmentStoreError::CorruptRecord(
-            "assignment.home_acceptance_id",
-        ));
-    }
-    let current = get_in_transaction(transaction, before.id())?
-        .ok_or(AgentAssignmentStoreError::AssignmentNotFound(before.id()))?;
-    if current != *before {
-        return Err(AgentAssignmentStoreError::RevisionConflict);
-    }
-    validate_home_handoff_assignment_transition(before, transition)?;
-    update_assignment(transaction, before, transition.predecessor())?;
-    insert_assignment_row(transaction, transition.successor(), Some(acceptance_id))
-}
-
-#[allow(
-    dead_code,
-    reason = "Home handoff take transaction seam is wired by the take slice"
-)]
-fn validate_home_handoff_assignment_transition(
-    before: &RegisteredAgentAssignment,
-    transition: &forge_domain::AgentAssignmentHomeHandoffTransition,
-) -> Result<(), AgentAssignmentStoreError> {
-    use forge_domain::{AgentAssignmentOrigin, AgentAssignmentState};
-
-    let root_assignment_id = match before.origin() {
-        AgentAssignmentOrigin::CoordinatorOffer => before.id(),
-        AgentAssignmentOrigin::HomeHandoff(origin) => origin.root_assignment_id(),
-        AgentAssignmentOrigin::CutContinuation(_) => {
-            return Err(AgentAssignmentTransitionError::HomeHandoffLineageUnsupported.into());
-        }
-    };
-    let predecessor = transition.predecessor();
-    let successor = transition.successor();
-    let expected_disposition = match before.state() {
-        AgentAssignmentState::Offered => AgentAssignmentState::Cancelled,
-        AgentAssignmentState::Running => AgentAssignmentState::Interrupted,
-        _ => return Err(AgentAssignmentTransitionError::InvalidState.into()),
-    };
-    let expected_revision = before
-        .revision()
-        .checked_next()
-        .map_err(|_| AgentAssignmentStoreError::RevisionConflict)?;
-    let origin = match successor.origin() {
-        AgentAssignmentOrigin::HomeHandoff(origin) => origin,
-        AgentAssignmentOrigin::CoordinatorOffer | AgentAssignmentOrigin::CutContinuation(_) => {
-            return Err(AgentAssignmentStoreError::CorruptRecord(
-                "assignment.home_successor_origin",
-            ));
-        }
-    };
-
-    if before.cancellation_requested()
-        || predecessor.id() != before.id()
-        || predecessor.origin() != before.origin()
-        || predecessor.state() != expected_disposition
-        || !predecessor.cancellation_requested()
-        || predecessor.revision() != expected_revision
-        || predecessor.updated_at() != successor.created_at()
-        || successor.id() == before.id()
-        || successor.id() == root_assignment_id
-        || origin.predecessor_id() != before.id()
-        || origin.root_assignment_id() != root_assignment_id
-        || origin.handoff_id().is_nil()
-        || origin.preparation_id().is_nil()
-        || successor.state() != AgentAssignmentState::Running
-        || successor.cancellation_requested()
-        || successor.result().is_some()
-        || successor.reviewed_by().is_some()
-        || successor.revision() != AgentAssignmentRevision::INITIAL
-        || successor.updated_at() != successor.created_at()
-        || successor.workspace_id() != before.workspace_id()
-        || successor.activity_id() != before.activity_id()
-        || successor.goal_id() != before.goal_id()
-        || successor.goal_created_at() != before.goal_created_at()
-        || successor.goal_revision() != before.goal_revision()
-        || successor.dag_revision() != before.dag_revision()
-        || successor.dag_head_revision() != before.dag_head_revision()
-        || successor.node_id() != before.node_id()
-        || successor.node_revision().get() < before.node_revision().get()
-        || successor.target().agent_id() == before.target().agent_id()
-        || successor.target().session_id() == before.target().session_id()
-        || successor.credit_budget() != before.credit_budget()
-    {
-        return Err(AgentAssignmentStoreError::CorruptRecord(
-            "assignment.home_transition_pins",
-        ));
-    }
     Ok(())
 }
 
@@ -3098,8 +2635,6 @@ pub enum AgentAssignmentStoreError {
     #[error(transparent)]
     HomeTransfer(#[from] Box<crate::HomeTransferStoreError>),
     #[error(transparent)]
-    WorkCut(#[from] Box<crate::WorkCutError>),
-    #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     Agent(#[from] AgentStoreError),
@@ -3221,12 +2756,6 @@ pub enum AgentAssignmentStoreError {
     SchemaMetadataTooLarge { object: &'static str },
 }
 
-impl From<crate::WorkCutError> for AgentAssignmentStoreError {
-    fn from(error: crate::WorkCutError) -> Self {
-        Self::WorkCut(Box::new(error))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     mod evaluation_evidence;
@@ -3260,7 +2789,6 @@ mod tests {
         let connection = Connection::open_in_memory()?;
         connection.pragma_update(None, "foreign_keys", true)?;
         create_schema(&connection)?;
-        create_offer_seal_schema(&connection)?;
         validate_schema(&connection)?;
         connection.execute_batch("DROP INDEX agent_assignments_active_agent_idx;")?;
         assert!(matches!(
@@ -5132,17 +4660,17 @@ mod tests {
         );
         assert_eq!(fact.submitted_at(), ts(12)?);
         assert_submitted_exact_replay_then_conflict(&fixture, submitted.id())?;
-        let connection = Connection::open(fixture.layout.database_path())?;
-        let stored: String = connection.query_row(
-            "SELECT hex(source_digests) FROM effect_fact_outbox_assignment_submitted WHERE assignment_id=?1 AND source_count=2 AND source_kinds=x'0001'",
-            params![submitted.id().into_uuid().as_bytes()],
-            |row| row.get(0),
-        )?;
+        let digest = fact
+            .source_digests()
+            .ok_or("submitted source digests missing")?;
+        let hex_digest = digest.iter().fold(String::new(), |mut out, b| {
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{b:02X}"));
+            out
+        });
         assert_eq!(
-            stored,
+            hex_digest,
             "6570D12AA8C1D82E0E7379267E29E144A8BAA51AE0E449B443C98893618C25E9"
         );
-        drop(connection);
         fs::remove_dir_all(fixture.root)?;
         Ok(())
     }
@@ -5323,7 +4851,8 @@ mod tests {
         let raw = Connection::open(fixture.layout.database_path())?;
         raw.execute_batch(
             "CREATE TRIGGER fail_assignment_submitted_payload
-             BEFORE INSERT ON effect_fact_outbox_assignment_submitted
+             BEFORE INSERT ON effect_fact_outbox_entries
+             WHEN NEW.fact_kind = 4
              BEGIN
                  SELECT RAISE(ABORT, 'submit payload failure');
              END;",
@@ -5379,15 +4908,6 @@ mod tests {
         );
         assert_eq!(fact_rows, 1, "the old kind-3 offer receipt must remain");
         assert_eq!(submitted_rows, 0, "no kind-4 receipt may survive rollback");
-        let submitted_payload_rows: i64 = connection.query_row(
-            "SELECT COUNT(*) FROM effect_fact_outbox_assignment_submitted",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(
-            submitted_payload_rows, 0,
-            "no kind-4 payload may survive rollback"
-        );
         let result: Option<String> = connection.query_row(
             "SELECT report FROM agent_assignments WHERE assignment_id=?1",
             params![claimed.id().into_uuid().as_bytes()],
@@ -5771,7 +5291,7 @@ mod tests {
 
         let tamper = Connection::open(fixture.layout.database_path())?;
         tamper.execute(
-            "UPDATE effect_fact_outbox_assignment_review SET outcome = 'Rejected'",
+            "UPDATE effect_fact_outbox_entries SET payload = zeroblob(64) WHERE fact_kind = 2",
             [],
         )?;
         drop(tamper);
@@ -5785,15 +5305,27 @@ mod tests {
                 &conflict_transaction,
                 &durable,
             ),
-            Err(crate::EffectFactOutboxError::ReplayConflict)
+            Err(crate::EffectFactOutboxError::CorruptRecord(_))
         ));
         conflict_transaction.rollback()?;
         drop(conflict_connection);
+        let verify = Connection::open(fixture.layout.database_path())?;
         assert_eq!(
-            fixture.store.effect_fact_outbox(0, 64)?.len(),
+            verify.query_row(
+                "SELECT COUNT(*) FROM effect_fact_outbox_entries",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
             3,
-            "a conflicting retry must not mutate the durable fact"
+            "a conflicting retry must not duplicate the durable fact"
         );
+        drop(verify);
+        assert!(matches!(
+            fixture.store.effect_fact_outbox(0, 64),
+            Err(WorkspaceStoreError::EffectFactOutbox(
+                crate::EffectFactOutboxError::CorruptRecord("effect_fact.payload_checksum")
+            ))
+        ));
         Ok(())
     }
 
@@ -5853,7 +5385,7 @@ mod tests {
             "the pre-existing offer and submitted facts must survive the rollback"
         );
         let review_rows: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM effect_fact_outbox_assignment_review",
+            "SELECT COUNT(*) FROM effect_fact_outbox_entries WHERE fact_kind = 2",
             [],
             |row| row.get(0),
         )?;
@@ -6016,7 +5548,7 @@ mod tests {
 
         let tamper = Connection::open(fixture.layout.database_path())?;
         tamper.execute(
-            "UPDATE effect_fact_outbox_assignment_offered SET credit_budget = 5",
+            "UPDATE effect_fact_outbox_entries SET payload = zeroblob(64) WHERE fact_kind = 3",
             [],
         )?;
         drop(tamper);
@@ -6030,15 +5562,27 @@ mod tests {
                 &conflict_transaction,
                 &durable,
             ),
-            Err(crate::EffectFactOutboxError::ReplayConflict)
+            Err(crate::EffectFactOutboxError::CorruptRecord(_))
         ));
         conflict_transaction.rollback()?;
         drop(conflict_connection);
+        let verify = Connection::open(fixture.layout.database_path())?;
         assert_eq!(
-            fixture.store.effect_fact_outbox(0, 64)?.len(),
+            verify.query_row(
+                "SELECT COUNT(*) FROM effect_fact_outbox_entries",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
             1,
-            "a conflicting retry must not mutate the durable fact"
+            "a conflicting retry must not duplicate the durable fact"
         );
+        drop(verify);
+        assert!(matches!(
+            fixture.store.effect_fact_outbox(0, 64),
+            Err(WorkspaceStoreError::EffectFactOutbox(
+                crate::EffectFactOutboxError::CorruptRecord("effect_fact.payload_checksum")
+            ))
+        ));
         Ok(())
     }
 

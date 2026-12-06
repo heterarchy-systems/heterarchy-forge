@@ -9,11 +9,12 @@
 
 use std::collections::HashSet;
 
+#[cfg(test)]
+use forge_domain::DiffId;
 use forge_domain::{
     ActivityId, AgentFocus, AgentFocusEvent, AgentFocusEventKind, AgentFocusEventSequence,
-    AgentInstanceId, CheckpointId, DagHeadRevision, DiffId, ExecutionId, GoalDeletionRequest,
-    GoalDeletionTarget, GoalId, GoalRevision, TimestampMillis, VerificationInputId, WorkspaceId,
-    WorkspaceRootFingerprint,
+    AgentInstanceId, DagHeadRevision, ExecutionId, GoalDeletionRequest, GoalDeletionTarget, GoalId,
+    GoalRevision, TimestampMillis, VerificationInputId, WorkspaceId, WorkspaceRootFingerprint,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use thiserror::Error;
@@ -54,18 +55,18 @@ pub enum GoalDeletionArtifactKind {
 /// reuse until its journal is durably cleared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum GoalDeletionArtifactIdentity {
+    #[cfg(test)]
     Diff(DiffId),
     VerificationInput(VerificationInputId),
-    Checkpoint(CheckpointId),
     GeneratedPackage(ExecutionId),
 }
 
 impl GoalDeletionArtifactIdentity {
     fn id(self) -> [u8; ID_BYTES] {
         match self {
+            #[cfg(test)]
             Self::Diff(id) => id.into_uuid().into_bytes(),
             Self::VerificationInput(id) => id.into_uuid().into_bytes(),
-            Self::Checkpoint(id) => id.into_uuid().into_bytes(),
             Self::GeneratedPackage(id) => id.into_uuid().into_bytes(),
         }
     }
@@ -343,8 +344,6 @@ pub enum GoalDeletionStoreError {
     ActiveGrant { id: Vec<u8> },
     #[error("Goal deletion found an active Writer Lease for Activity {activity_id}")]
     ActiveWriterLease { activity_id: ActivityId },
-    #[error("Goal deletion found an active checkpoint restore {id:?}")]
-    ActiveCheckpointRestore { id: Vec<u8> },
     #[error("Goal deletion found an active verification run {id:?}")]
     ActiveVerificationRun { id: Vec<u8> },
     #[error("Goal deletion found an unsettled Agent assignment {id:?}")]
@@ -1000,6 +999,7 @@ fn artifact_identity_query(
     identity: GoalDeletionArtifactIdentity,
 ) -> (GoalDeletionArtifactKind, &'static str) {
     let (kind, sql) = match identity {
+        #[cfg(test)]
         GoalDeletionArtifactIdentity::Diff(_) => (
             GoalDeletionArtifactKind::DiffCompressed,
             "SELECT EXISTS(
@@ -1012,13 +1012,6 @@ fn artifact_identity_query(
             "SELECT EXISTS(
                  SELECT 1 FROM goal_deletion_cleanup_journal
                  WHERE artifact_kind IN (2, 3, 4) AND artifact_id = ?1
-             )",
-        ),
-        GoalDeletionArtifactIdentity::Checkpoint(_) => (
-            GoalDeletionArtifactKind::CheckpointPre,
-            "SELECT EXISTS(
-                 SELECT 1 FROM goal_deletion_cleanup_journal
-                 WHERE artifact_kind IN (5, 6) AND artifact_id = ?1
              )",
         ),
         GoalDeletionArtifactIdentity::GeneratedPackage(_) => (
@@ -1080,8 +1073,6 @@ struct Closure {
     shared_changesets: HashSet<Vec<u8>>,
     diffs: HashSet<Vec<u8>>,
     shared_diffs: HashSet<Vec<u8>>,
-    checkpoints: HashSet<Vec<u8>>,
-    shared_checkpoints: HashSet<Vec<u8>>,
     verification_runs: HashSet<Vec<u8>>,
     verification_inputs: HashSet<Vec<u8>>,
     shared_verification_inputs: HashSet<Vec<u8>>,
@@ -1101,8 +1092,6 @@ impl Closure {
             shared_changesets: HashSet::new(),
             diffs: HashSet::new(),
             shared_diffs: HashSet::new(),
-            checkpoints: HashSet::new(),
-            shared_checkpoints: HashSet::new(),
             verification_runs: HashSet::new(),
             verification_inputs: HashSet::new(),
             shared_verification_inputs: HashSet::new(),
@@ -1417,7 +1406,7 @@ fn resolve_direct_evidence(
         0 => {
             let row = transaction
                 .query_row(
-                    "SELECT workspace_id, activity_id FROM change_sets WHERE changeset_id = ?1",
+                    "SELECT workspace_id, activity_id FROM diff_evidence WHERE changeset_id = ?1",
                     params![evidence.id.as_slice()],
                     |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
                 )
@@ -1480,55 +1469,8 @@ fn resolve_direct_evidence(
             resolve_execution(transaction, closure, &execution_id.2, execution_shared)?;
         }
         3 => {
-            let row = transaction
-                .query_row(
-                    "SELECT workspace_id, activity_id, changeset_id, pre_commit,
-                            post_commit, state
-                     FROM checkpoints WHERE checkpoint_id = ?1",
-                    params![evidence.id.as_slice()],
-                    |row| {
-                        Ok((
-                            row.get::<_, Vec<u8>>(0)?,
-                            row.get::<_, Vec<u8>>(1)?,
-                            row.get::<_, Vec<u8>>(2)?,
-                            row.get::<_, Vec<u8>>(3)?,
-                            row.get::<_, Option<Vec<u8>>>(4)?,
-                            row.get::<_, i64>(5)?,
-                        ))
-                    },
-                )
-                .optional()?
-                .ok_or_else(|| GoalDeletionStoreError::UnresolvableOwnership {
-                    kind: "Checkpoint",
-                    id: evidence.id.clone(),
-                })?;
-            validate_workspace_activity(closure, &row.0, &row.1, "Checkpoint", &evidence.id)?;
             if !evidence.shared {
                 closure.owned_evidence.insert((3, evidence.id.clone()));
-                closure.checkpoints.insert(evidence.id.clone());
-                closure.add_artifact(
-                    GoalDeletionArtifactKind::CheckpointPre,
-                    &evidence.id,
-                    None,
-                    Some(row.3),
-                    None,
-                    false,
-                )?;
-                if let Some(post) = row.4 {
-                    closure.add_artifact(
-                        GoalDeletionArtifactKind::CheckpointPost,
-                        &evidence.id,
-                        None,
-                        Some(post),
-                        None,
-                        false,
-                    )?;
-                }
-                if has_other_evidence(transaction, 0, &row.2, closure.request.goal_id())? {
-                    closure.shared_changesets.insert(row.2);
-                } else {
-                    closure.changesets.insert(row.2);
-                }
             }
         }
         _ => unreachable!("goal evidence kind was range checked"),
@@ -1765,24 +1707,6 @@ fn load_derived_artifacts(
         if closure.shared_changesets.contains(&changeset_id) {
             continue;
         }
-        for checkpoint_id in query_ids(
-            transaction,
-            "SELECT checkpoint_id FROM checkpoints WHERE changeset_id = ?1 ORDER BY checkpoint_id LIMIT ?2",
-            &changeset_id,
-        )? {
-            if has_other_evidence(transaction, 3, &checkpoint_id, closure.request.goal_id())? {
-                closure.shared_checkpoints.insert(checkpoint_id);
-                // A checkpoint's provenance depends on its ChangeSet. Another
-                // Goal can reference that checkpoint under a different evidence
-                // kind even when only this Goal references the ChangeSet itself.
-                closure.shared_changesets.insert(changeset_id.clone());
-            } else {
-                closure.checkpoints.insert(checkpoint_id);
-            }
-        }
-        if closure.shared_changesets.contains(&changeset_id) {
-            continue;
-        }
         for diff_id in query_ids(
             transaction,
             "SELECT diff_id FROM diff_evidence WHERE changeset_id = ?1 ORDER BY diff_id LIMIT ?2",
@@ -1960,23 +1884,6 @@ fn reject_active_authority(
         return Err(GoalDeletionStoreError::SharedExecutionAuthorityConflict {
             id: execution_id.clone(),
         });
-    }
-    for checkpoint_id in closure
-        .checkpoints
-        .iter()
-        .chain(closure.shared_checkpoints.iter())
-    {
-        let active: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM checkpoint_restores
-             WHERE checkpoint_id = ?1 AND state = 0)",
-            params![checkpoint_id],
-            |row| row.get(0),
-        )?;
-        if active {
-            return Err(GoalDeletionStoreError::ActiveCheckpointRestore {
-                id: checkpoint_id.clone(),
-            });
-        }
     }
     Ok(())
 }
@@ -2609,19 +2516,6 @@ fn delete_changeset_closure(
     transaction: &Transaction<'_>,
     closure: &Closure,
 ) -> Result<(), GoalDeletionStoreError> {
-    for checkpoint_id in &closure.checkpoints {
-        if closure.shared_checkpoints.contains(checkpoint_id) {
-            continue;
-        }
-        transaction.execute(
-            "DELETE FROM checkpoint_restores WHERE checkpoint_id = ?1",
-            params![checkpoint_id],
-        )?;
-        transaction.execute(
-            "DELETE FROM checkpoints WHERE checkpoint_id = ?1",
-            params![checkpoint_id],
-        )?;
-    }
     for diff_id in &closure.diffs {
         if closure.shared_diffs.contains(diff_id) {
             continue;
@@ -2633,31 +2527,6 @@ fn delete_changeset_closure(
         transaction.execute(
             "DELETE FROM diff_evidence WHERE diff_id = ?1",
             params![diff_id],
-        )?;
-    }
-    for changeset_id in &closure.changesets {
-        if closure.shared_changesets.contains(changeset_id) {
-            continue;
-        }
-        transaction.execute(
-            "DELETE FROM source_tree_requests WHERE changeset_id = ?1",
-            params![changeset_id],
-        )?;
-        transaction.execute(
-            "DELETE FROM tree_mutations WHERE changeset_id = ?1",
-            params![changeset_id],
-        )?;
-        transaction.execute(
-            "DELETE FROM file_mutations WHERE changeset_id = ?1",
-            params![changeset_id],
-        )?;
-        transaction.execute(
-            "DELETE FROM checkpoints WHERE changeset_id = ?1",
-            params![changeset_id],
-        )?;
-        transaction.execute(
-            "DELETE FROM change_sets WHERE changeset_id = ?1",
-            params![changeset_id],
         )?;
     }
     Ok(())
@@ -2888,13 +2757,7 @@ mod tests {
                  CREATE TABLE verification_inputs(input_id BLOB PRIMARY KEY, workspace_id BLOB, fingerprint BLOB);
                  CREATE TABLE approval_requests(approval_id BLOB PRIMARY KEY, workspace_id BLOB, activity_id BLOB, execution_id BLOB, state INTEGER);
                  CREATE TABLE execution_grants(execution_id BLOB, state INTEGER);
-                 CREATE TABLE checkpoint_restores(checkpoint_id BLOB, state INTEGER);
-                 CREATE TABLE checkpoints(checkpoint_id BLOB PRIMARY KEY, workspace_id BLOB, activity_id BLOB, changeset_id BLOB, pre_commit BLOB, post_commit BLOB, state INTEGER);
-                 CREATE TABLE change_sets(changeset_id BLOB PRIMARY KEY, workspace_id BLOB, activity_id BLOB);
-                 CREATE TABLE source_tree_requests(changeset_id BLOB);
-                 CREATE TABLE tree_mutations(changeset_id BLOB);
-                 CREATE TABLE file_mutations(changeset_id BLOB);
-                 CREATE TABLE diff_evidence(diff_id BLOB PRIMARY KEY, changeset_id BLOB, state INTEGER, pending_relative_path BLOB, artifact_relative_path BLOB, compressed_hash BLOB, compressed_size INTEGER);
+                 CREATE TABLE diff_evidence(diff_id BLOB PRIMARY KEY, changeset_id BLOB, workspace_id BLOB, activity_id BLOB, state INTEGER, pending_relative_path BLOB, artifact_relative_path BLOB, compressed_hash BLOB, compressed_size INTEGER);
                  CREATE TABLE diff_entries(diff_id BLOB);
                  CREATE TABLE workspace_root_dummy(value INTEGER);",
             )
@@ -2951,18 +2814,20 @@ mod tests {
         );
         let _ = crate::workspace_goals::insert_goal(&mut connection, &goal)?;
         let changeset_id = Uuid::from_u128(104);
-        let runtime_id = Uuid::from_u128(105);
+        let diff_id = forge_domain::DiffId::for_change_set(forge_domain::ChangeSetId::from_uuid(
+            changeset_id,
+        ));
         connection.execute(
-            "INSERT INTO change_sets (
-                 changeset_id, workspace_id, activity_id, runtime_instance_id,
-                 activity_lease_revision, workspace_revision, state, failure_code,
+            "INSERT INTO diff_evidence (
+                 diff_id, changeset_id, workspace_id, activity_id, origin_kind, mutation_id,
+                 state, render_kind, renderer_version, redaction_policy_version,
                  created_at_ms, updated_at_ms, revision
-             ) VALUES (?1, ?2, ?3, ?4, 1, 1, 0, NULL, 20, 20, 1)",
+             ) VALUES (?1, ?2, ?3, ?4, 1, NULL, 2, 3, 1, 1, 20, 20, 1)",
             params![
+                diff_id.into_uuid().as_bytes(),
                 changeset_id.as_bytes(),
                 workspace_id.into_uuid().as_bytes(),
                 activity_id.into_uuid().as_bytes(),
-                runtime_id.as_bytes(),
             ],
         )?;
         connection.execute(
@@ -3172,10 +3037,6 @@ mod tests {
             [0xA1; 32],
             TimestampMillis::new(30)?,
         )?;
-        let fact_transaction =
-            connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        crate::workspace_agent_effect_outbox::append_focus(&fact_transaction, &focus_event)?;
-        fact_transaction.commit()?;
         Ok((agent_id, focus_event, legacy_event))
     }
 
@@ -3214,21 +3075,6 @@ mod tests {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(focus_rows, vec![(3, None)]);
-
-        let old_outbox_focus: i64 = connection.query_row(
-            "SELECT COUNT(*) FROM agent_effect_outbox_focus
-             WHERE focus_goal_id = ?1",
-            params![request.goal_id().into_uuid().as_bytes()],
-            |row| row.get(0),
-        )?;
-        let cleared_outbox_focus: i64 = connection.query_row(
-            "SELECT COUNT(*) FROM agent_effect_outbox_focus
-             WHERE focus_goal_id IS NULL",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(old_outbox_focus, 1);
-        assert_eq!(cleared_outbox_focus, 1);
 
         let legacy_snapshot: (Option<Vec<u8>>, Option<Vec<u8>>) = connection.query_row(
             "SELECT before_goal_id, after_goal_id FROM agent_events WHERE event_id = ?1",
@@ -3823,145 +3669,6 @@ mod tests {
         Ok(())
     }
 
-    fn seed_shared_checkpoint(
-        connection: &mut Connection,
-        request: GoalDeletionRequest,
-    ) -> Result<(GoalId, Uuid), Box<dyn Error>> {
-        let other_goal_id = GoalId::from_uuid(Uuid::from_u128(120));
-        let other_goal = RegisteredGoal::create(
-            other_goal_id,
-            request.workspace_id(),
-            request.activity_id(),
-            GoalContract::new(
-                GoalObjective::new("Keep the shared checkpoint".to_owned())?,
-                vec![GoalStatement::new(
-                    "Checkpoint provenance remains readable".to_owned(),
-                )?],
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            )?,
-            TimestampMillis::new(11)?,
-        );
-        let _ = crate::workspace_goals::insert_goal(connection, &other_goal)?;
-        let checkpoint_id = Uuid::from_u128(121);
-        connection.execute(
-            "INSERT INTO checkpoints (
-                 checkpoint_id, changeset_id, workspace_id, activity_id,
-                 workspace_revision, relative_path, object_format, state,
-                 pre_state, pre_commit, post_state, post_commit,
-                 created_at_ms, updated_at_ms, revision
-             ) VALUES (?1, ?2, ?3, ?4, 1, ?5, 0, 1, 0, ?6, 0, ?7, 20, 21, 2)",
-            params![
-                checkpoint_id.as_bytes(),
-                Uuid::from_u128(104).as_bytes(),
-                request.workspace_id().into_uuid().as_bytes(),
-                request.activity_id().into_uuid().as_bytes(),
-                b"source.rs".as_slice(),
-                [1_u8; 20].as_slice(),
-                [2_u8; 20].as_slice(),
-            ],
-        )?;
-        connection.execute(
-            "INSERT INTO goal_evidence_refs (
-                 goal_id, evidence_kind, evidence_id, associated_at_ms
-             ) VALUES (?1, 3, ?2, 22)",
-            params![
-                other_goal_id.into_uuid().as_bytes(),
-                checkpoint_id.as_bytes()
-            ],
-        )?;
-        let diff_id = forge_domain::DiffId::for_change_set(forge_domain::ChangeSetId::from_uuid(
-            Uuid::from_u128(104),
-        ));
-        connection.execute(
-            "INSERT INTO diff_evidence (
-                 diff_id, changeset_id, workspace_id, activity_id,
-                 origin_kind, mutation_id, state, render_kind,
-                 renderer_version, redaction_policy_version,
-                 created_at_ms, updated_at_ms, revision
-             ) VALUES (?1, ?2, ?3, ?4, 1, NULL, 2, 3, 1, 1, 20, 21, 2)",
-            params![
-                diff_id.into_uuid().as_bytes(),
-                Uuid::from_u128(104).as_bytes(),
-                request.workspace_id().into_uuid().as_bytes(),
-                request.activity_id().into_uuid().as_bytes(),
-            ],
-        )?;
-        Ok((other_goal_id, checkpoint_id))
-    }
-
-    #[test]
-    fn full_schema_cross_kind_shared_checkpoint_preserves_changeset() -> Result<(), Box<dyn Error>>
-    {
-        for target in [GoalDeletionTarget::Goal, GoalDeletionTarget::Dag] {
-            let (root, mut connection, original) = full_schema_fixture()?;
-            let (other_goal, checkpoint) = seed_shared_checkpoint(&mut connection, original)?;
-            let request = GoalDeletionRequest::new(
-                target,
-                original.workspace_id(),
-                original.activity_id(),
-                original.goal_id(),
-                original.goal_created_at(),
-                original.expected_goal_revision(),
-                original.expected_dag_head_revision(),
-            );
-            let layout = WorkspaceStateLayout::inspect_existing(&root)?
-                .ok_or("full schema fixture layout missing")?;
-            let transaction =
-                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let stage = stage_delete_in_transaction(
-                &transaction,
-                request,
-                TimestampMillis::new(30)?,
-                layout.root_fingerprint()?,
-            )?;
-            assert!(
-                stage.artifacts().is_empty(),
-                "shared checkpoint must not be purged"
-            );
-            transaction.commit()?;
-            let retained: bool = connection.query_row(
-                "SELECT EXISTS (
-                     SELECT 1 FROM goal_evidence_refs AS e
-                     JOIN checkpoints AS k ON k.checkpoint_id = e.evidence_id
-                     JOIN change_sets AS c ON c.changeset_id = k.changeset_id
-                     WHERE e.goal_id = ?1 AND e.evidence_kind = 3
-                       AND k.checkpoint_id = ?2 AND c.changeset_id = ?3
-                 )",
-                params![
-                    other_goal.into_uuid().as_bytes(),
-                    checkpoint.as_bytes(),
-                    Uuid::from_u128(104).as_bytes(),
-                ],
-                |row| row.get(0),
-            )?;
-            assert!(
-                retained,
-                "deleting {target:?} broke another Goal's checkpoint evidence"
-            );
-            let retained_diff: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM diff_evidence WHERE changeset_id = ?1 AND state = 2)",
-                params![Uuid::from_u128(104).as_bytes()],
-                |row| row.get(0),
-            )?;
-            assert!(retained_diff, "shared ChangeSet lost its Diff evidence");
-            let foreign_key_violation =
-                connection.prepare("PRAGMA foreign_key_check")?.exists([])?;
-            assert!(!foreign_key_violation);
-            let target_exists: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM goals WHERE goal_id = ?1)",
-                params![request.goal_id().into_uuid().as_bytes()],
-                |row| row.get(0),
-            )?;
-            assert_eq!(target_exists, target == GoalDeletionTarget::Dag);
-            drop(connection);
-            fs::remove_dir_all(root)?;
-        }
-        Ok(())
-    }
-
     #[test]
     fn shared_goal_evidence_is_preserved_for_closure_selection() -> Result<(), Box<dyn Error>> {
         let connection = setup()?;
@@ -3978,9 +3685,10 @@ mod tests {
             ],
         )?;
         connection.execute(
-            "INSERT INTO change_sets(changeset_id, workspace_id, activity_id)
-                 VALUES (?1, ?2, ?3)",
+            "INSERT INTO diff_evidence(diff_id, changeset_id, workspace_id, activity_id, state)
+                 VALUES (?1, ?2, ?3, ?4, 2)",
             params![
+                Uuid::from_u128(505).as_bytes(),
                 change_set.as_slice(),
                 workspace.into_uuid().as_bytes(),
                 activity.into_uuid().as_bytes(),
@@ -4126,10 +3834,12 @@ mod tests {
                      VALUES (?1, 0, ?2)",
                 params![goal.into_uuid().as_bytes(), evidence_id.as_slice()],
             )?;
+            let diff_id = Uuid::from_u128(ordinal as u128 + 10_000).into_bytes();
             connection.execute(
-                "INSERT INTO change_sets(changeset_id, workspace_id, activity_id)
-                     VALUES (?1, ?2, ?3)",
+                "INSERT INTO diff_evidence(diff_id, changeset_id, workspace_id, activity_id, state)
+                     VALUES (?1, ?2, ?3, ?4, 2)",
                 params![
+                    diff_id.as_slice(),
                     evidence_id.as_slice(),
                     workspace.into_uuid().as_bytes(),
                     activity.into_uuid().as_bytes(),

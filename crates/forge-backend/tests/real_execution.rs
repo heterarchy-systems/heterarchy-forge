@@ -52,10 +52,6 @@ pub(crate) use standalone::native_rust_ci::{
 };
 #[path = "real_execution/home_source.rs"]
 mod home_source;
-#[path = "real_execution/work_cut_outage.rs"]
-mod work_cut_outage;
-#[path = "real_execution/work_cuts.rs"]
-mod work_cuts;
 #[path = "real_execution/workspace_registration.rs"]
 mod workspace_registration;
 

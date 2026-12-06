@@ -10,14 +10,12 @@ mod agent_session;
 mod approval;
 mod checkpoint;
 mod coordinator;
-mod coordinator_recovery;
 mod dag;
 mod diff;
 mod diff_retention;
 mod evaluation_evidence;
 mod execution;
 mod execution_admission;
-mod expired_activity_recovery;
 mod filesystem;
 mod generated_command;
 mod goal;
@@ -26,18 +24,12 @@ mod goal_mutation;
 mod home_transfer;
 mod location;
 mod principal;
-mod quiescent_activity_lease_resume;
 mod recovery;
 mod runtime;
-mod source_tree;
-mod started_activity_lease_resume;
 mod swarm;
-mod unstarted_activity_continuation;
 mod verification;
 mod verification_input;
-mod work_cut;
 mod workspace;
-mod workspace_root_recovery;
 mod writer_lease;
 
 pub use evaluation_evidence::{
@@ -54,28 +46,19 @@ pub use evaluation_evidence::{
     EvaluationWorkUnitId, MAX_EVALUATION_MANIFEST_MEMBERS, classify_t1_coverage,
 };
 
-pub use workspace_root_recovery::{
-    WorkspaceRootRecoveryAuthorityMode, WorkspaceRootRecoveryDelegatedAuthority,
-    WorkspaceRootRecoveryDelegationFence, WorkspaceRootRecoveryError,
-    WorkspaceRootRecoveryFreezeFence, WorkspaceRootRecoveryFreezeState,
-    WorkspaceRootRecoveryObservation, WorkspaceRootRecoveryRequest, WorkspaceRootRecoveryWitness,
-    decide_workspace_root_recovery,
-};
-
 pub use agent_assignment::{
-    AcknowledgeAgentAssignmentCancellation, AgentAssignmentContinuationError,
-    AgentAssignmentContinuationOrigin, AgentAssignmentContinuationPlan, AgentAssignmentCoordinator,
-    AgentAssignmentHomeHandoffAcceptance, AgentAssignmentHomeHandoffOrigin,
-    AgentAssignmentHomeHandoffTransition, AgentAssignmentId, AgentAssignmentIdParseError,
-    AgentAssignmentOrigin, AgentAssignmentResult, AgentAssignmentResultError,
-    AgentAssignmentRevision, AgentAssignmentRevisionError, AgentAssignmentSourceError,
-    AgentAssignmentSourceRef, AgentAssignmentSourceUrl, AgentAssignmentState,
-    AgentAssignmentSummary, AgentAssignmentTarget, AgentAssignmentTransitionError,
-    AgentAssignmentWorktreeReceipt, CancelAgentAssignment, ClaimAgentAssignment,
-    InterruptAgentAssignment, MAX_AGENT_ASSIGNMENT_RESULT_BYTES, MAX_AGENT_ASSIGNMENT_SOURCE_BYTES,
-    MAX_AGENT_ASSIGNMENT_SOURCE_URL_BYTES, MAX_AGENT_ASSIGNMENT_SOURCES,
-    MAX_AGENT_ASSIGNMENTS_PER_WORKSPACE, OfferAgentAssignment, RegisteredAgentAssignment,
-    ReviewAgentAssignment, SubmitAgentAssignment, WorkCreditBudget, WorkCreditBudgetError,
+    AcknowledgeAgentAssignmentCancellation, AgentAssignmentContinuationOrigin,
+    AgentAssignmentCoordinator, AgentAssignmentHomeHandoffOrigin, AgentAssignmentId,
+    AgentAssignmentIdParseError, AgentAssignmentOrigin, AgentAssignmentResult,
+    AgentAssignmentResultError, AgentAssignmentRevision, AgentAssignmentRevisionError,
+    AgentAssignmentSourceError, AgentAssignmentSourceRef, AgentAssignmentSourceUrl,
+    AgentAssignmentState, AgentAssignmentSummary, AgentAssignmentTarget,
+    AgentAssignmentTransitionError, AgentAssignmentWorktreeReceipt, CancelAgentAssignment,
+    ClaimAgentAssignment, InterruptAgentAssignment, MAX_AGENT_ASSIGNMENT_RESULT_BYTES,
+    MAX_AGENT_ASSIGNMENT_SOURCE_BYTES, MAX_AGENT_ASSIGNMENT_SOURCE_URL_BYTES,
+    MAX_AGENT_ASSIGNMENT_SOURCES, MAX_AGENT_ASSIGNMENTS_PER_WORKSPACE, OfferAgentAssignment,
+    RegisteredAgentAssignment, ReviewAgentAssignment, SubmitAgentAssignment, WorkCreditBudget,
+    WorkCreditBudgetError,
 };
 pub use goal_deletion::{GoalDeletionRequest, GoalDeletionTarget};
 
@@ -167,7 +150,8 @@ pub use diff::{
     DiffEvidenceTimestamps, DiffId, DiffIdParseError, DiffLineCount, DiffListLimit,
     DiffListLimitError, DiffOrigin, DiffPayloadHash, DiffPayloadProjection,
     DiffRedactionPolicyVersion, DiffRenderKind, DiffRendererVersion, DiffRevision,
-    DiffRevisionError, DiffTransitionError, DiffVersionError, RegisteredDiffEvidence,
+    DiffRevisionError, DiffTransitionError, DiffVersionError, MAX_TREE_CHANGESET_MUTATIONS,
+    RegisteredDiffEvidence,
 };
 pub use diff_retention::{
     BeginDiffPurge, CompleteDiffPurge, DeleteOrphanDiffArtifact, DiffArtifactInvalidInventoryEntry,
@@ -204,15 +188,6 @@ pub use execution_admission::{
     ExecutionAdmissionRequest, ExecutionAdmissionScope, ForgeBackendId, ForgeBackendIdParseError,
     OrchestrationIssuerId, OrchestrationIssuerIdParseError,
 };
-pub use expired_activity_recovery::{
-    EXPIRED_ACTIVITY_RECOVERY_DIGEST_BYTES, EXPIRED_ACTIVITY_RECOVERY_MAX_AGENT_COUNT,
-    EXPIRED_ACTIVITY_RECOVERY_MAX_LOCATOR_BYTES, ExpectedActivityCoordinator,
-    ExpectedExpiredActivity, ExpiredActivityRecoveryAgentSnapshot, ExpiredActivityRecoveryBlocker,
-    ExpiredActivityRecoveryDelegationFence, ExpiredActivityRecoveryExpectation,
-    ExpiredActivityRecoveryFreezeState, ExpiredActivityRecoveryProbe,
-    ExpiredActivityRecoveryProbeScope, ExpiredActivityRecoverySessionEvidence,
-    ExpiredActivityRecoveryValidationError,
-};
 pub use filesystem::{
     BeginFileMutation, BeginFileMutationError, BeginFileMutationResult, BeginFileMutationStatus,
     ChangeSetAttribution, ChangeSetId, ChangeSetIdParseError, ChangeSetRevision,
@@ -240,23 +215,9 @@ pub use goal::{
     RegisteredGoal,
 };
 pub use home_transfer::{
-    HomeArtifactArchive, HomeArtifactArchiveError, HomeArtifactCaptureIntent,
-    HomeArtifactCaptureIntentError, HomeArtifactId, HomeArtifactIdError, HomeArtifactIdParseError,
-    HomeArtifactIntentDigest, HomeArtifactManifest, HomeArtifactManifestDigest,
-    HomeArtifactManifestError, HomeArtifactPathEntry, HomeArtifactPathState,
-    HomeHandoffAcceptanceGrant, HomeHandoffAcceptanceReceiptDigest,
-    HomeHandoffAffinityAdmissionReferenceDigest, HomeHandoffDomainError,
-    HomeHandoffHomeTeamAuthority, HomeHandoffNodeBindingDigest, HomeHandoffProposalRequest,
-    HomeHandoffProposalRequestDigest, HomeHandoffRecipientParticipation, HomeHandoffTakeRequest,
-    HomeHandoffTakeRequestDigest, HomeHandoffTakeRequestSnapshotError,
-    HomeHandoffTemporaryDispatchAuthority, HomeHandoffWorkAuthority,
-    HomeTransferReservationRetirementError, HomeTransferReservationRetirementGrant,
-    HomeTransferReservationRetirementRequest, HomeTransferReservationRetirementRequestDigest,
     HomeTransferSourceAction, HomeTransferSourceBinding, HomeTransferSourceError,
     HomeTransferSourceGrant, HomeTransferSourceRequest, HomeTransferSourceRequestDigest,
     HomeTransferSourceScope, HomeTransferSourceSubject, HomeTransferSourceWitness,
-    MAX_HOME_ARTIFACT_FILE_BYTES, MAX_HOME_ARTIFACT_MANIFEST_BYTES, MAX_HOME_ARTIFACT_PATHS,
-    MAX_HOME_ARTIFACT_TOTAL_BYTES, MAX_HOME_HANDOFF_REQUEST_SNAPSHOT_BYTES,
     MAX_HOME_TRANSFER_SOURCE_BINDINGS, MAX_HOME_TRANSFER_SOURCE_SESSIONS,
 };
 pub use location::{
@@ -268,21 +229,6 @@ pub use location::{
 pub use principal::{
     AuthenticatedPrincipal, DirectTokenId, DirectTokenIdParseError, OAuthGrantId,
     OAuthGrantIdParseError,
-};
-pub use quiescent_activity_lease_resume::{
-    QUIESCENT_ACTIVITY_LEASE_RESUME_CENSUS_VERSION, QUIESCENT_ACTIVITY_LEASE_RESUME_DIGEST_BYTES,
-    QUIESCENT_ACTIVITY_LEASE_RESUME_LEASE_DURATION_MS,
-    QUIESCENT_ACTIVITY_LEASE_RESUME_MAX_AGENT_ROWS,
-    QUIESCENT_ACTIVITY_LEASE_RESUME_MAX_WORK_EVIDENCE_REFS,
-    QUIESCENT_ACTIVITY_LEASE_RESUME_MAX_WORK_UPDATE_ROWS,
-    QUIESCENT_ACTIVITY_LEASE_RESUME_PROBE_TTL_MS, QUIESCENT_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION,
-    QuiescentActivityLeaseResumeAgentCensus, QuiescentActivityLeaseResumeBlocker,
-    QuiescentActivityLeaseResumeCoordinationWork, QuiescentActivityLeaseResumeExpectation,
-    QuiescentActivityLeaseResumeGetRequest, QuiescentActivityLeaseResumeOperation,
-    QuiescentActivityLeaseResumeProbe, QuiescentActivityLeaseResumeProbeRequest,
-    QuiescentActivityLeaseResumeReceipt, QuiescentActivityLeaseResumeReceiptParts,
-    QuiescentActivityLeaseResumeRunRequest, QuiescentActivityLeaseResumeValidationError,
-    QuiescentActivityLeaseResumeWorkHistoryCensus,
 };
 pub use recovery::{
     ClaimRecoveryLease, MAX_RECOVERY_LEASE_DURATION_MILLIS, MIN_RECOVERY_LEASE_DURATION_MILLIS,
@@ -296,36 +242,6 @@ pub use recovery::{
 pub use runtime::{
     RuntimeCommand, RuntimeEvent, RuntimeFailureCode, RuntimeGeneration, RuntimeLifecycle,
     RuntimePhase, RuntimeProjection, RuntimeTransitionError,
-};
-pub use source_tree::{
-    MAX_TREE_CHANGESET_MUTATIONS, MAX_TREE_CHANGESET_PATHS, SourceTreeRequestDigest,
-    TreeChangeSetAdmission, TreeChangeSetAdmissionStatus, TreeChangeSetDraft, TreeChangeSetIntent,
-    TreeChangeSetIntentError, TreeChangeSetPlan, TreeChangeSetPlanError, TreeMutationDraft,
-    TreeMutationId, TreeMutationIntent, TreeMutationOrdinal, TreeMutationPlan,
-};
-pub use started_activity_lease_resume::{
-    STARTED_ACTIVITY_LEASE_RESUME_CENSUS_VERSION, STARTED_ACTIVITY_LEASE_RESUME_DIGEST_BYTES,
-    STARTED_ACTIVITY_LEASE_RESUME_LEASE_DURATION_MS,
-    STARTED_ACTIVITY_LEASE_RESUME_MAX_ASSIGNMENT_ROWS, STARTED_ACTIVITY_LEASE_RESUME_MAX_DAG_EDGES,
-    STARTED_ACTIVITY_LEASE_RESUME_MAX_DAG_HEADS, STARTED_ACTIVITY_LEASE_RESUME_MAX_DAG_NODES,
-    STARTED_ACTIVITY_LEASE_RESUME_MAX_GOAL_ROWS, STARTED_ACTIVITY_LEASE_RESUME_MAX_PHYSICAL_ROWS,
-    STARTED_ACTIVITY_LEASE_RESUME_PROBE_TTL_MS, STARTED_ACTIVITY_LEASE_RESUME_SCHEMA_VERSION,
-    StartedActivityLeaseResumeAgentSnapshot, StartedActivityLeaseResumeAssignmentCensus,
-    StartedActivityLeaseResumeBlocker, StartedActivityLeaseResumeCoordinatorSnapshot,
-    StartedActivityLeaseResumeDagCensus, StartedActivityLeaseResumeDelegation,
-    StartedActivityLeaseResumeExpectation, StartedActivityLeaseResumeGetRequest,
-    StartedActivityLeaseResumeGoalCensus, StartedActivityLeaseResumeOperation,
-    StartedActivityLeaseResumePhysicalCensus, StartedActivityLeaseResumeProbe,
-    StartedActivityLeaseResumeProbeRequest, StartedActivityLeaseResumeReceipt,
-    StartedActivityLeaseResumeRunRequest, StartedActivityLeaseResumeServiceIdentity,
-    StartedActivityLeaseResumeSessionSnapshot, StartedActivityLeaseResumeValidationError,
-};
-pub use unstarted_activity_continuation::{
-    UNSTARTED_ACTIVITY_CONTINUATION_CENSUS_VERSION, UNSTARTED_ACTIVITY_CONTINUATION_DIGEST_BYTES,
-    UNSTARTED_ACTIVITY_CONTINUATION_MAX_AGENT_COUNT, UnstartedActivityContinuationBlocker,
-    UnstartedActivityContinuationExpectation, UnstartedActivityContinuationProbe,
-    UnstartedActivityContinuationRequestId, UnstartedActivityContinuationServiceIdentity,
-    UnstartedActivityContinuationValidationError,
 };
 pub use verification::{
     MAX_VERIFICATION_PROJECTION_ENTRIES, VerificationInputEvidence, VerificationInputEvidenceError,
@@ -343,11 +259,6 @@ pub use verification_input::{
     VerificationInputFingerprint, VerificationInputFingerprintError, VerificationInputId,
     VerificationInputIdError, VerificationInputManifest, VerificationInputManifestError,
     VerificationInputPolicy,
-};
-pub use work_cut::{
-    MAX_WORK_CUT_BINDINGS, MAX_WORK_CUT_SESSIONS, MAX_WORK_CUT_TEAM_NODES, WorkCutBinding,
-    WorkCutGrant, WorkCutNodeScope, WorkCutParty, WorkCutRequest, WorkCutRequestDigest,
-    WorkCutRequestError, WorkCutScope, WorkCutSession, WorkCutSide,
 };
 pub use workspace::{
     ActivityId, ActivityIdParseError, ActivityLeaseBatchLimit, ActivityLeaseBatchLimitError,
@@ -377,12 +288,6 @@ pub use goal_mutation::{
     GoalLifecycleAction, GoalMutationAction, GoalMutationCommand, GoalMutationDigest,
     GoalMutationError, GoalMutationKind, GoalMutationKindError, GoalMutationReceipt,
     GoalMutationReceiptData, GoalMutationRequestId,
-};
-
-pub use coordinator_recovery::{
-    ConfirmedCoordinatorRecovery, CoordinatorRecoveryAgent, CoordinatorRecoveryError,
-    CoordinatorRecoveryFence, CoordinatorRecoveryReason, CoordinatorRecoveryReceipt,
-    MAX_COORDINATOR_RECOVERY_REASON_BYTES,
 };
 pub use swarm::{
     SwarmMemberId, SwarmMemberIdParseError, SwarmRunId, SwarmRunIdParseError,

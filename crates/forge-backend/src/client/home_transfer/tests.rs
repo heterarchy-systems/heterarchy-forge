@@ -25,20 +25,16 @@ use forge_control::{
 };
 use forge_domain::{
     ActivityId, AgentInstanceId, AgentSessionId, AuthenticatedPrincipal, DirectTokenId,
-    EstablishWorkspace, ForgeBackendId, HomeTransferReservationRetirementGrant,
-    HomeTransferReservationRetirementRequest, HomeTransferSourceAction, HomeTransferSourceBinding,
+    EstablishWorkspace, ForgeBackendId, HomeTransferSourceAction, HomeTransferSourceBinding,
     HomeTransferSourceGrant, HomeTransferSourceRequest, HomeTransferSourceScope,
     HomeTransferSourceSubject, HomeTransferSourceWitness, LocationId, LocationRevision,
     OrchestrationIssuerId, TimestampMillis, WorkspaceId, WorkspaceRoot,
 };
 use forge_persistence::{
-    AgentOperationsFreezeRequest, HomeTransferReservationRetirementRecord,
-    HomeTransferReservationRetirementRecordParts, HomeTransferSourceRecord,
-    HomeTransferSourceState, WorkspaceStore,
+    AgentOperationsFreezeRequest, HomeTransferSourceRecord, HomeTransferSourceState, WorkspaceStore,
 };
 use forge_workspace::WorkspaceStateLayout;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::{io::AsyncReadExt, net::TcpListener, sync::oneshot, task::JoinHandle};
 use uuid::Uuid;
 
@@ -202,112 +198,6 @@ fn abort_command(
         },
         operation: HomeTransferSourceOperation::AbortUnstarted { request, grant },
     })
-}
-
-fn retirement_request(
-    fixture: &SourceRecordFixture,
-    reservation_request_id: Uuid,
-) -> TestResult<HomeTransferReservationRetirementRequest> {
-    Ok(HomeTransferReservationRetirementRequest::new(
-        HomeTransferSourceScope::new(
-            fixture.current_scope.workspace_id(),
-            fixture.current_scope.workspace_revision(),
-            fixture.backend_id,
-            fixture.destination_id,
-        )?,
-        fixture.record.request().witness().preparation_id(),
-        fixture.record.request().request_digest(),
-        *fixture.record.outcome_digest(),
-        reservation_request_id,
-    )?)
-}
-
-fn retirement_command(
-    fixture: &SourceRecordFixture,
-    request: HomeTransferReservationRetirementRequest,
-    issued_at: i64,
-    expires_at: i64,
-) -> TestResult<HomeTransferSourceCommand> {
-    let grant = HomeTransferReservationRetirementGrant::new(
-        fixture.issuer,
-        request.request_digest(),
-        timestamp(issued_at)?,
-        timestamp(expires_at)?,
-    )?;
-    Ok(HomeTransferSourceCommand {
-        scope: fixture.current_scope.clone(),
-        service: HomeTransferSourceService {
-            issuer: fixture.issuer,
-            backend_id: fixture.backend_id,
-            destination_id: fixture.destination_id,
-        },
-        operation: HomeTransferSourceOperation::RetireUnusedReservation { request, grant },
-    })
-}
-
-fn retirement_record(
-    request: HomeTransferReservationRetirementRequest,
-    issuer: OrchestrationIssuerId,
-) -> TestResult<HomeTransferReservationRetirementRecord> {
-    let observed_at = timestamp(40)?;
-    let grant_issued_at = timestamp(20)?;
-    let grant_expires_at = timestamp(100)?;
-    let source_inventory_digest = [0xD1; 32];
-    let reservation_digest = [0xD2; 32];
-    let receipt_digest = retirement_receipt_digest(
-        &request,
-        issuer,
-        observed_at,
-        grant_issued_at,
-        grant_expires_at,
-        &source_inventory_digest,
-        &reservation_digest,
-    );
-    Ok(HomeTransferReservationRetirementRecord::from_parts(
-        &HomeTransferReservationRetirementRecordParts {
-            request,
-            issuer,
-            observed_at,
-            grant_issued_at,
-            grant_expires_at,
-            source_inventory_digest,
-            reservation_digest,
-            receipt_digest,
-        },
-    )?)
-}
-
-fn retirement_receipt_digest(
-    request: &HomeTransferReservationRetirementRequest,
-    issuer: OrchestrationIssuerId,
-    observed_at: TimestampMillis,
-    grant_issued_at: TimestampMillis,
-    grant_expires_at: TimestampMillis,
-    source_inventory_digest: &[u8; 32],
-    reservation_digest: &[u8; 32],
-) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update(b"forge.home-transfer.reservation-retirement.receipt.v1\0");
-    hash.update([1]);
-    let request_digest = request.request_digest();
-    let issuer_uuid = issuer.into_uuid();
-    let observed_at_bytes = observed_at.get().to_be_bytes();
-    let grant_issued_at_bytes = grant_issued_at.get().to_be_bytes();
-    let grant_expires_at_bytes = grant_expires_at.get().to_be_bytes();
-    let fields: [(u8, u8, &[u8]); 7] = [
-        (1, 32, request_digest.as_bytes()),
-        (2, 16, issuer_uuid.as_bytes()),
-        (3, 8, &observed_at_bytes),
-        (4, 8, &grant_issued_at_bytes),
-        (5, 8, &grant_expires_at_bytes),
-        (6, 32, source_inventory_digest),
-        (7, 32, reservation_digest),
-    ];
-    for (tag, length, value) in fields {
-        hash.update([tag, length]);
-        hash.update(value);
-    }
-    hash.finalize().into()
 }
 
 fn get_command(fixture: &SourceRecordFixture) -> HomeTransferSourceCommand {
@@ -539,206 +429,6 @@ async fn dispatched_transport_loss_retains_exact_prepared_attempt_without_retry(
 }
 
 #[tokio::test]
-async fn retirement_unknown_outcome_keeps_exact_prepared_command_and_builds_only_its_get()
--> TestResult<()> {
-    let fixture = source_record_fixture()?;
-    let request = retirement_request(&fixture, Uuid::from_u128(0xA410))?;
-    let command = retirement_command(&fixture, request, 200, 300)?;
-    let mut host = DropHost::start().await?;
-    let client = make_client(host.address, fixture.backend_id, fixture.destination_id)?;
-    let prepared =
-        client.prepare_home_transfer_source_command(&command, Uuid::from_u128(0xA411))?;
-
-    let result = client.send_prepared_home_transfer_source(&prepared).await;
-    let received = host.receive_request().await?;
-    assert_eq!(received, prepared.body_bytes());
-    match result {
-        Err(ForgeHttpHomeTransferSourceError::UnknownOutcome {
-            prepared: retained,
-            cause,
-        }) => {
-            assert_eq!(retained.as_ref(), &prepared);
-            assert!(matches!(
-                cause,
-                ForgeHttpClientError::Transport | ForgeHttpClientError::Protocol
-            ));
-            let readback = retained
-                .reservation_retirement_readback_command(&fixture.current_scope)
-                .ok_or("unknown retirement did not retain its exact readback identity")?;
-            assert_eq!(
-                readback.operation,
-                HomeTransferSourceOperation::GetReservationRetirement {
-                    preparation_id: request.preparation_id(),
-                    reservation_request_id: request.reservation_request_id(),
-                    request_digest: request.request_digest(),
-                }
-            );
-            assert_eq!(readback.scope, command.scope);
-            assert_eq!(readback.service, command.service);
-        }
-        Ok(_) => return Err("transport loss was reported as a successful retirement".into()),
-        Err(error) => return Err(format!("retirement loss was not unknown: {error}").into()),
-    }
-    assert_eq!(host.accepted.load(Ordering::Acquire), 1);
-    host.finish().await?;
-
-    let get_host = MockHost::start_success(json!({"record": null})).await?;
-    let get_client = make_client(get_host.address, fixture.backend_id, fixture.destination_id)?;
-    let get = prepared
-        .reservation_retirement_readback_command(&fixture.current_scope)
-        .ok_or("prepared retirement did not yield an exact readback")?;
-    let get_prepared =
-        get_client.prepare_home_transfer_source_command(&get, Uuid::from_u128(0xA412))?;
-    let envelope: Value = serde_json::from_slice(get_prepared.body_bytes())?;
-    assert_eq!(envelope["op"], "home_transfer.reservation_retirement_get");
-    assert_eq!(
-        envelope["payload"]["preparation_id"],
-        json!(request.preparation_id())
-    );
-    assert_eq!(
-        envelope["payload"]["reservation_request_id"],
-        json!(request.reservation_request_id())
-    );
-    assert_eq!(
-        envelope["payload"]["request_digest"],
-        json!(crate::ops::home_transfers::wire::encode_digest(
-            request.request_digest().as_bytes()
-        ))
-    );
-    assert!(matches!(
-        get_client
-            .send_prepared_home_transfer_source(&get_prepared)
-            .await?,
-        HomeTransferSourceResponse::ReservationRetirementRecord(None)
-    ));
-    assert_eq!(get_host.calls(), 1);
-    get_host.finish().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn retirement_response_checks_receipt_and_exact_reservation_key() -> TestResult<()> {
-    let fixture = source_record_fixture()?;
-    let request = retirement_request(&fixture, Uuid::from_u128(0xA420))?;
-    let record = retirement_record(request, fixture.issuer)?;
-    let record_json = crate::ops::home_transfers::wire::retirement_record_json(&record);
-    let host = MockHost::start_success(json!({"record": record_json.clone()})).await?;
-    let client = make_client(host.address, fixture.backend_id, fixture.destination_id)?;
-    let command = retirement_command(&fixture, request, 200, 300)?;
-    let prepared =
-        client.prepare_home_transfer_source_command(&command, Uuid::from_u128(0xA421))?;
-    let envelope: Value = serde_json::from_slice(prepared.body_bytes())?;
-    assert_eq!(envelope["op"], "home_transfer.reservation_retire_unused");
-    assert_eq!(envelope["payload"]["grant"]["issued_at_ms"], 200);
-    assert_eq!(envelope["payload"]["grant"]["expires_at_ms"], 300);
-    assert_eq!(
-        envelope["payload"]["request"]["request_digest"],
-        json!(crate::ops::home_transfers::wire::encode_digest(
-            request.request_digest().as_bytes()
-        ))
-    );
-    let response = client.send_prepared_home_transfer_source(&prepared).await?;
-    let HomeTransferSourceResponse::ReservationRetirementOutcome(receipt) = response else {
-        return Err("retirement mutation returned the wrong response variant".into());
-    };
-    assert_eq!(receipt, record);
-    assert_eq!(receipt.grant_issued_at(), timestamp(20)?);
-    assert_eq!(receipt.grant_expires_at(), timestamp(100)?);
-    assert_ne!(receipt.grant_issued_at(), timestamp(200)?);
-    host.finish().await?;
-
-    let readback_host = MockHost::start_success(json!({"record": record_json.clone()})).await?;
-    let readback_client = make_client(
-        readback_host.address,
-        fixture.backend_id,
-        fixture.destination_id,
-    )?;
-    let readback_command = prepared
-        .reservation_retirement_readback_command(&fixture.current_scope)
-        .ok_or("successful retirement did not yield its exact readback")?;
-    let readback = readback_client
-        .prepare_home_transfer_source_command(&readback_command, Uuid::from_u128(0xA425))?;
-    let HomeTransferSourceResponse::ReservationRetirementRecord(Some(readback_record)) =
-        readback_client
-            .send_prepared_home_transfer_source(&readback)
-            .await?
-    else {
-        return Err("exact retirement Get did not return its immutable record".into());
-    };
-    assert_eq!(readback_record, record);
-    readback_host.finish().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn retirement_rejects_hostile_record_fields_and_other_reservation_key() -> TestResult<()> {
-    let fixture = source_record_fixture()?;
-    let request = retirement_request(&fixture, Uuid::from_u128(0xA420))?;
-    let record = retirement_record(request, fixture.issuer)?;
-    let record_json = crate::ops::home_transfers::wire::retirement_record_json(&record);
-    let command = retirement_command(&fixture, request, 200, 300)?;
-
-    let mut unknown_fields = record_json.clone();
-    unknown_fields["unexpected"] = json!(true);
-    let hostile_host = MockHost::start_success(json!({"record": unknown_fields})).await?;
-    let hostile_client = make_client(
-        hostile_host.address,
-        fixture.backend_id,
-        fixture.destination_id,
-    )?;
-    let prepared =
-        hostile_client.prepare_home_transfer_source_command(&command, Uuid::from_u128(0xA422))?;
-    assert!(matches!(
-        hostile_client
-            .send_prepared_home_transfer_source(&prepared)
-            .await,
-        Err(ForgeHttpHomeTransferSourceError::UnknownOutcome {
-            cause: ForgeHttpClientError::Protocol,
-            ..
-        })
-    ));
-    hostile_host.finish().await?;
-
-    let other_request = retirement_request(&fixture, Uuid::from_u128(0xA423))?;
-    let other_record = retirement_record(other_request, fixture.issuer)?;
-    let wrong_key_host = MockHost::start_success(json!({
-        "record": crate::ops::home_transfers::wire::retirement_record_json(&other_record),
-    }))
-    .await?;
-    let wrong_key_client = make_client(
-        wrong_key_host.address,
-        fixture.backend_id,
-        fixture.destination_id,
-    )?;
-    let get_command = HomeTransferSourceCommand {
-        scope: fixture.current_scope.clone(),
-        service: HomeTransferSourceService {
-            issuer: fixture.issuer,
-            backend_id: fixture.backend_id,
-            destination_id: fixture.destination_id,
-        },
-        operation: HomeTransferSourceOperation::GetReservationRetirement {
-            preparation_id: request.preparation_id(),
-            reservation_request_id: request.reservation_request_id(),
-            request_digest: request.request_digest(),
-        },
-    };
-    let get = wrong_key_client
-        .prepare_home_transfer_source_command(&get_command, Uuid::from_u128(0xA424))?;
-    assert!(matches!(
-        wrong_key_client
-            .send_prepared_home_transfer_source(&get)
-            .await,
-        Err(ForgeHttpHomeTransferSourceError::ReadFailed {
-            cause: ForgeHttpClientError::Protocol,
-            ..
-        })
-    ));
-    wrong_key_host.finish().await?;
-    Ok(())
-}
-
-#[tokio::test]
 async fn strict_record_decoder_rejects_unknown_fields_and_noncanonical_capsule() -> TestResult<()> {
     let fixture = source_record_fixture()?;
     let mut unknown_record = crate::ops::home_transfers::record_json(&fixture.record);
@@ -918,14 +608,6 @@ impl MockHost {
             )
             .route(
                 "/api/v1/commands/home_transfer.source_get",
-                post(mock_home_source_response),
-            )
-            .route(
-                "/api/v1/commands/home_transfer.reservation_retire_unused",
-                post(mock_home_source_response),
-            )
-            .route(
-                "/api/v1/commands/home_transfer.reservation_retirement_get",
                 post(mock_home_source_response),
             )
             .with_state(Arc::clone(&state));

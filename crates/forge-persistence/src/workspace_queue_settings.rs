@@ -1,6 +1,5 @@
 //! `SQLite` authority for the optional per-Workspace queue-capacity preference.
 //!
-//! The app-global queue settings catalog remains a separate legacy surface.
 //! This module stores only a Workspace-attributed preference and never creates
 //! a missing row while reading it.
 
@@ -10,10 +9,154 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::queue_settings_catalog::{
-    QueueSettings, QueueSettingsRevision, QueueSettingsRevisionError, QueueSettingsTransitionError,
-    RegisteredQueueSettings,
-};
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct QueueSettingsRevision(u64);
+
+impl QueueSettingsRevision {
+    pub const INITIAL: Self = Self(1);
+
+    pub const fn new(value: u64) -> Result<Self, QueueSettingsRevisionError> {
+        if value == 0 {
+            Err(QueueSettingsRevisionError::Zero)
+        } else {
+            Ok(Self(value))
+        }
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    pub const fn checked_next(self) -> Result<Self, QueueSettingsRevisionError> {
+        match self.0.checked_add(1) {
+            Some(value) => Ok(Self(value)),
+            None => Err(QueueSettingsRevisionError::Overflow { current: self.0 }),
+        }
+    }
+}
+
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub enum QueueSettingsRevisionError {
+    #[error("queue settings revision must be nonzero")]
+    Zero,
+    #[error("queue settings revision overflowed at {current}")]
+    Overflow { current: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueSettings {
+    capacity: QueueCapacity,
+}
+
+impl QueueSettings {
+    pub const fn new(capacity: QueueCapacity) -> Self {
+        Self { capacity }
+    }
+
+    pub const fn capacity(self) -> QueueCapacity {
+        self.capacity
+    }
+
+    pub const fn slots(self) -> u16 {
+        self.capacity.slots()
+    }
+}
+
+impl Default for QueueSettings {
+    fn default() -> Self {
+        Self::new(QueueCapacity::default())
+    }
+}
+
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegisteredQueueSettings {
+    settings: QueueSettings,
+    created_at: TimestampMillis,
+    updated_at: TimestampMillis,
+    revision: QueueSettingsRevision,
+}
+
+impl RegisteredQueueSettings {
+    pub const fn initial(settings: QueueSettings, observed_at: TimestampMillis) -> Self {
+        Self {
+            settings,
+            created_at: observed_at,
+            updated_at: observed_at,
+            revision: QueueSettingsRevision::INITIAL,
+        }
+    }
+
+    pub fn from_parts(
+        settings: QueueSettings,
+        created_at: TimestampMillis,
+        updated_at: TimestampMillis,
+        revision: QueueSettingsRevision,
+    ) -> Result<Self, QueueSettingsTransitionError> {
+        if updated_at.get() < created_at.get() {
+            return Err(QueueSettingsTransitionError::TimestampOrder);
+        }
+        Ok(Self {
+            settings,
+            created_at,
+            updated_at,
+            revision,
+        })
+    }
+
+    pub fn update(
+        &self,
+        settings: QueueSettings,
+        expected_revision: QueueSettingsRevision,
+        observed_at: TimestampMillis,
+    ) -> Result<Self, QueueSettingsTransitionError> {
+        if self.revision != expected_revision {
+            return Err(QueueSettingsTransitionError::RevisionConflict);
+        }
+        if observed_at.get() < self.updated_at.get() {
+            return Err(QueueSettingsTransitionError::TimestampOrder);
+        }
+        Ok(Self {
+            settings,
+            updated_at: observed_at,
+            revision: self
+                .revision
+                .checked_next()
+                .map_err(QueueSettingsTransitionError::RevisionOverflow)?,
+            ..*self
+        })
+    }
+
+    pub const fn settings(self) -> QueueSettings {
+        self.settings
+    }
+
+    pub const fn capacity(self) -> QueueCapacity {
+        self.settings.capacity()
+    }
+
+    pub const fn created_at(self) -> TimestampMillis {
+        self.created_at
+    }
+
+    pub const fn updated_at(self) -> TimestampMillis {
+        self.updated_at
+    }
+
+    pub const fn revision(self) -> QueueSettingsRevision {
+        self.revision
+    }
+}
+
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub enum QueueSettingsTransitionError {
+    #[error("queue settings revision conflict")]
+    RevisionConflict,
+    #[error("queue settings timestamp moved backwards")]
+    TimestampOrder,
+    #[error("queue settings revision overflowed")]
+    RevisionOverflow(#[source] QueueSettingsRevisionError),
+}
 
 pub(crate) const WORKSPACE_QUEUE_SETTINGS_TABLE_SQL: &str = "CREATE TABLE workspace_queue_settings (workspace_id BLOB PRIMARY KEY NOT NULL REFERENCES workspace(workspace_id) CHECK(length(workspace_id) = 16), capacity_slots INTEGER NOT NULL CHECK(capacity_slots IN (32, 64, 128, 256)), created_at_ms INTEGER NOT NULL CHECK(created_at_ms >= 0), updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms >= created_at_ms), revision INTEGER NOT NULL CHECK(revision >= 1))";
 
@@ -400,26 +543,13 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         crate::evaluation_schema_fixture::remove_empty_evaluation_schema(connection)?;
         connection.execute_batch(
-            "DROP TABLE IF EXISTS unstarted_activity_continuation_receipts;
-             DROP TRIGGER IF EXISTS agent_binding_activations_block_rejection;
+            "DROP TRIGGER IF EXISTS agent_binding_activations_block_rejection;
              DROP TRIGGER IF EXISTS agent_binding_rejections_block_activation;
              DROP TABLE IF EXISTS agent_binding_rejections;
-             DROP TABLE IF EXISTS expired_activity_recovery_agents;
-             DROP INDEX IF EXISTS expired_activity_recovery_receipts_successor_uidx;
-             DROP TABLE IF EXISTS expired_activity_recovery_receipts;
-             DROP TABLE root_recovery_delegation_receipts;
-             DROP TABLE recovery_run_executions;
-             DROP TABLE recovery_run_activities;
-             DROP TABLE recovery_runs;
-             DROP TABLE workspace_root_recovery_receipts;
-             DROP TABLE workspace_execution_stop_settlement_targets;
-             DROP TABLE workspace_execution_stop_settlements;
-             DROP TABLE workspace_execution_stop_fences;
-             DROP TABLE execution_native_closures;
-             DROP TABLE authority_stop_targets;
-             DROP TABLE authority_stop_batches;
-             DROP TABLE workspace_execution_stop_targets;
-             DROP TABLE workspace_execution_stops;",
+             DROP TABLE IF EXISTS recovery_run_executions;
+             DROP TABLE IF EXISTS recovery_run_activities;
+             DROP TABLE IF EXISTS recovery_runs;
+             DROP TABLE IF EXISTS execution_native_closures;",
         )?;
         Ok(())
     }
@@ -565,71 +695,40 @@ mod tests {
         let database = layout.database_path();
         let connection = Connection::open(&database)?;
         connection.pragma_update(None, "journal_mode", "DELETE")?;
-        crate::evaluation_schema_fixture::remove_empty_home_reservation_retirement_schema_objects(
-            &connection,
-        )?;
-        for (kind, name) in crate::workspace_effect_fact_outbox::base_schema_objects()
+        for (kind, name) in crate::workspace_effect_fact_outbox::schema_objects()
             .into_iter()
-            .chain(crate::workspace_effect_fact_outbox::change_set_schema_objects())
-            .chain(crate::workspace_effect_fact_outbox::work_credit_schema_objects())
-            .chain(crate::workspace_effect_fact_outbox::assignment_offered_schema_objects())
-            .chain(crate::workspace_effect_fact_outbox::assignment_submitted_schema_objects())
             .chain(crate::workspace_semantic_events::schema_objects())
             .chain(crate::workspace_admission_envelopes::schema_objects())
             .chain(crate::workspace_goal_mutations::schema_objects())
-            .chain(crate::workspace_coordinator_recovery::schema_objects())
             .chain(crate::workspace_goal_creation_watermarks::schema_objects())
-            .chain(crate::workspace_work_cuts::schema_objects())
-            .chain(crate::workspace_work_cuts::continuation_schema_objects())
             .rev()
         {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
+            connection.execute_batch(&format!("DROP {kind} IF EXISTS {name}"))?;
         }
         for (kind, name) in crate::workspace_agent_departure_reconciliation::schema_objects()
             .into_iter()
             .rev()
         {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
+            connection.execute_batch(&format!("DROP {kind} IF EXISTS {name}"))?;
         }
-        for (kind, name) in crate::workspace_agent_session_reconciliation::schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        connection.execute_batch(
-            "DROP TABLE IF EXISTS unstarted_activity_continuation_receipts;
-             DROP TRIGGER IF EXISTS agent_binding_activations_block_rejection;
-             DROP TRIGGER IF EXISTS agent_binding_rejections_block_activation;
-             DROP TABLE IF EXISTS agent_binding_rejections;
-             DROP TABLE IF EXISTS expired_activity_recovery_agents;
-             DROP INDEX IF EXISTS expired_activity_recovery_receipts_successor_uidx;
-             DROP TABLE IF EXISTS expired_activity_recovery_receipts;",
-        )?;
         for (kind, name) in crate::workspace_agent_binding_activation::schema_objects()
             .into_iter()
             .rev()
         {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
-        }
-        for (kind, name) in crate::workspace_agent_effect_outbox::schema_objects()
-            .into_iter()
-            .rev()
-        {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
+            connection.execute_batch(&format!("DROP {kind} IF EXISTS {name}"))?;
         }
         for (kind, name) in crate::workspace_agent_delegation::schema_objects()
             .into_iter()
             .rev()
         {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
+            connection.execute_batch(&format!("DROP {kind} IF EXISTS {name}"))?;
         }
-        connection.execute_batch("DROP TABLE agent_binding_reservations")?;
+        connection.execute_batch("DROP TABLE IF EXISTS agent_binding_reservations")?;
         for (kind, name) in crate::workspace_agent_migration::schema_objects()
             .into_iter()
             .rev()
         {
-            connection.execute_batch(&format!("DROP {kind} {name}"))?;
+            connection.execute_batch(&format!("DROP {kind} IF EXISTS {name}"))?;
         }
         drop_recovery_and_stop_fixture_tables(&connection)?;
         connection.execute_batch(

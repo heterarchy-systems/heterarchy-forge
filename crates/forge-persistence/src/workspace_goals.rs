@@ -881,21 +881,6 @@ fn review_goal_with_file_results(
         .map_err(|_| GoalStoreError::ReviewMismatch)
 }
 
-#[cfg(test)]
-pub(crate) fn evidence_is_goal_linked(
-    connection: &Connection,
-    evidence: GoalEvidenceRef,
-) -> Result<bool, GoalStoreError> {
-    let (kind, id) = encode_evidence(evidence);
-    connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM goal_evidence_refs WHERE evidence_kind = ?1 AND evidence_id = ?2)",
-            params![kind, id],
-            |row| row.get(0),
-        )
-        .map_err(GoalStoreError::from)
-}
-
 #[derive(Debug)]
 struct RawGoal {
     id: GoalId,
@@ -1614,37 +1599,36 @@ fn validate_evidence_source(
     evidence: GoalEvidenceRef,
 ) -> Result<(), GoalStoreError> {
     if let GoalEvidenceRef::ChangeSet(id) = evidence {
-        let actual: Option<(Vec<u8>, Option<i64>)> = connection
+        let actual: Option<(Vec<u8>, i64)> = connection
             .query_row(
-                "SELECT c.workspace_id, d.state
-                 FROM change_sets AS c
-                 LEFT JOIN diff_evidence AS d ON d.changeset_id = c.changeset_id
-                 WHERE c.changeset_id = ?1",
+                "SELECT workspace_id, state
+                 FROM diff_evidence
+                 WHERE changeset_id = ?1",
                 params![id.into_uuid().as_bytes()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
         return match actual {
-            Some((actual_workspace, Some(0..=3)))
+            Some((actual_workspace, 0..=3))
                 if actual_workspace.as_slice() == workspace_id.into_uuid().as_bytes() =>
             {
                 Ok(())
             }
-            Some((actual_workspace, Some(0..=3)))
+            Some((actual_workspace, 0..=3))
                 if actual_workspace.as_slice() != workspace_id.into_uuid().as_bytes() =>
             {
                 Err(GoalStoreError::WorkspaceMismatch)
             }
-            Some((_, Some(4 | 5))) => Err(GoalStoreError::EvidenceConflict),
-            Some((_, Some(_))) => Err(GoalStoreError::CorruptRecord("diff.state")),
-            Some((_, None)) | None => Err(GoalStoreError::EvidenceMissing),
+            Some((_, 4 | 5)) => Err(GoalStoreError::EvidenceConflict),
+            Some((_, _)) => Err(GoalStoreError::CorruptRecord("diff.state")),
+            None => Err(GoalStoreError::EvidenceMissing),
         };
     }
     let (table, column, id) = match evidence {
         GoalEvidenceRef::ChangeSet(_) => unreachable!("ChangeSet handled above"),
         GoalEvidenceRef::Execution(id) => ("executions", "execution_id", id.into_uuid()),
         GoalEvidenceRef::Approval(id) => ("approval_requests", "approval_id", id.into_uuid()),
-        GoalEvidenceRef::Checkpoint(id) => ("checkpoints", "checkpoint_id", id.into_uuid()),
+        GoalEvidenceRef::Checkpoint(_) => return Err(GoalStoreError::EvidenceMissing),
     };
     let sql = format!("SELECT workspace_id FROM {table} WHERE {column} = ?1");
     let actual: Option<Vec<u8>> = connection
@@ -1733,15 +1717,34 @@ fn preload_evidence_facts(
     let mut execution_ids = Vec::new();
     let mut approval_ids = Vec::new();
     let mut change_set_ids = Vec::new();
-    let mut checkpoint_ids = Vec::new();
     for record in evidence {
         match record.evidence() {
             GoalEvidenceRef::Execution(id) => execution_ids.push(id),
             GoalEvidenceRef::Approval(id) => approval_ids.push(id),
             GoalEvidenceRef::ChangeSet(id) => change_set_ids.push(id),
-            GoalEvidenceRef::Checkpoint(id) => checkpoint_ids.push(id),
+            GoalEvidenceRef::Checkpoint(_) => {}
         }
     }
+    let raw_diff_states = preload_state_facts(
+        connection,
+        workspace_id,
+        "diff_evidence",
+        "changeset_id",
+        &change_set_ids,
+        ChangeSetId::from_uuid,
+        ChangeSetId::into_uuid,
+    )?;
+    let change_sets = raw_diff_states
+        .into_iter()
+        .map(|(id, diff_state)| {
+            let mapped = match diff_state {
+                0 => 0,
+                1 | 2 | 4 | 5 => 1,
+                _ => 2,
+            };
+            (id, mapped)
+        })
+        .collect();
     Ok(GoalEvidenceFacts {
         executions: preload_execution_facts(connection, workspace_id, &execution_ids)?,
         approvals: preload_state_facts(
@@ -1753,24 +1756,8 @@ fn preload_evidence_facts(
             ApprovalRequestId::from_uuid,
             ApprovalRequestId::into_uuid,
         )?,
-        change_sets: preload_state_facts(
-            connection,
-            workspace_id,
-            "change_sets",
-            "changeset_id",
-            &change_set_ids,
-            ChangeSetId::from_uuid,
-            ChangeSetId::into_uuid,
-        )?,
-        checkpoints: preload_state_facts(
-            connection,
-            workspace_id,
-            "checkpoints",
-            "checkpoint_id",
-            &checkpoint_ids,
-            CheckpointId::from_uuid,
-            CheckpointId::into_uuid,
-        )?,
+        change_sets,
+        checkpoints: HashMap::new(),
     })
 }
 
@@ -2081,13 +2068,9 @@ mod tests {
                 lease_owner_id BLOB,
                 lease_until_ms INTEGER
              );
-             CREATE TABLE change_sets (
-                changeset_id BLOB PRIMARY KEY NOT NULL,
-                workspace_id BLOB NOT NULL,
-                state INTEGER NOT NULL
-             );
              CREATE TABLE diff_evidence (
                 changeset_id BLOB PRIMARY KEY NOT NULL,
+                workspace_id BLOB NOT NULL,
                 state INTEGER NOT NULL
              );
              CREATE TABLE executions (
@@ -2098,11 +2081,6 @@ mod tests {
              );
              CREATE TABLE approval_requests (
                 approval_id BLOB PRIMARY KEY NOT NULL,
-                workspace_id BLOB NOT NULL,
-                state INTEGER NOT NULL
-             );
-             CREATE TABLE checkpoints (
-                checkpoint_id BLOB PRIMARY KEY NOT NULL,
                 workspace_id BLOB NOT NULL,
                 state INTEGER NOT NULL
              );",
@@ -2125,7 +2103,6 @@ mod tests {
         crate::workspace_goal_creation_watermarks::create_schema(&connection)?;
         crate::workspace_goal_deletion::create_schema(&connection)?;
         crate::workspace_semantic_events::create_schema(&connection)?;
-        crate::workspace_work_cuts::create_schema(&connection)?;
         Ok(connection)
     }
 
@@ -2133,7 +2110,6 @@ mod tests {
         execution: ExecutionId,
         approval: ApprovalRequestId,
         changeset: ChangeSetId,
-        checkpoint: CheckpointId,
         digest: ExecutionRequestDigest,
     }
 
@@ -2144,7 +2120,6 @@ mod tests {
             execution: ExecutionId::from_uuid(Uuid::from_u128(20)),
             approval: ApprovalRequestId::from_uuid(Uuid::from_u128(21)),
             changeset: ChangeSetId::from_uuid(Uuid::from_u128(22)),
-            checkpoint: CheckpointId::from_uuid(Uuid::from_u128(23)),
             digest: ExecutionRequestDigest::from_bytes([7; ExecutionRequestDigest::BYTE_LEN]),
         };
         connection.execute(
@@ -2164,20 +2139,9 @@ mod tests {
             ],
         )?;
         connection.execute(
-            "INSERT INTO change_sets (changeset_id, workspace_id, state) VALUES (?1, ?2, 0)",
+            "INSERT INTO diff_evidence (changeset_id, workspace_id, state) VALUES (?1, ?2, 0)",
             params![
                 seeded.changeset.into_uuid().as_bytes(),
-                workspace_id().into_uuid().as_bytes()
-            ],
-        )?;
-        connection.execute(
-            "INSERT INTO diff_evidence (changeset_id, state) VALUES (?1, 0)",
-            params![seeded.changeset.into_uuid().as_bytes()],
-        )?;
-        connection.execute(
-            "INSERT INTO checkpoints (checkpoint_id, workspace_id, state) VALUES (?1, ?2, 0)",
-            params![
-                seeded.checkpoint.into_uuid().as_bytes(),
                 workspace_id().into_uuid().as_bytes()
             ],
         )?;
@@ -2196,10 +2160,6 @@ mod tests {
                 change_set_id: seeded.changeset,
                 description: statement("ChangeSet is applied")?,
             },
-            GoalVerificationRequirement::CheckpointReady {
-                checkpoint_id: seeded.checkpoint,
-                description: statement("Checkpoint is ready")?,
-            },
         ])
     }
 
@@ -2216,12 +2176,8 @@ mod tests {
             params![seeded.approval.into_uuid().as_bytes()],
         )?;
         connection.execute(
-            "UPDATE change_sets SET state = 1 WHERE changeset_id = ?1",
+            "UPDATE diff_evidence SET state = 1 WHERE changeset_id = ?1",
             params![seeded.changeset.into_uuid().as_bytes()],
-        )?;
-        connection.execute(
-            "UPDATE checkpoints SET state = 1 WHERE checkpoint_id = ?1",
-            params![seeded.checkpoint.into_uuid().as_bytes()],
         )?;
         Ok(())
     }
@@ -2360,7 +2316,6 @@ mod tests {
             GoalEvidenceRef::Execution(seeded.execution),
             GoalEvidenceRef::Approval(seeded.approval),
             GoalEvidenceRef::ChangeSet(seeded.changeset),
-            GoalEvidenceRef::Checkpoint(seeded.checkpoint),
         ]
         .into_iter()
         .enumerate()
@@ -2375,7 +2330,7 @@ mod tests {
             )?;
             assert_eq!(record.evidence(), evidence);
         }
-        assert_eq!(list_evidence(&connection, goal.id(), 10)?.len(), 4);
+        assert_eq!(list_evidence(&connection, goal.id(), 10)?.len(), 3);
         let blocked = review_goal(&connection, goal.id())?;
         assert!(!blocked.can_complete());
         assert!(
@@ -2398,7 +2353,7 @@ mod tests {
             goal.revision(),
             timestamp(30)?,
             u16::try_from(review.hard_checks().len())?,
-            4,
+            3,
         );
         assert_eq!(
             complete_goal(
@@ -2521,7 +2476,6 @@ mod tests {
             GoalEvidenceRef::Execution(seeded.execution),
             GoalEvidenceRef::Approval(seeded.approval),
             GoalEvidenceRef::ChangeSet(seeded.changeset),
-            GoalEvidenceRef::Checkpoint(seeded.checkpoint),
         ] {
             associate_evidence(
                 &mut connection,
@@ -2541,11 +2495,11 @@ mod tests {
             goal.revision(),
             timestamp(30)?,
             u16::try_from(stale_review.hard_checks().len())?,
-            4,
+            3,
         );
         connection.execute(
-            "UPDATE checkpoints SET state = 0 WHERE checkpoint_id = ?1",
-            params![seeded.checkpoint.into_uuid().as_bytes()],
+            "UPDATE diff_evidence SET state = 0 WHERE changeset_id = ?1",
+            params![seeded.changeset.into_uuid().as_bytes()],
         )?;
 
         assert!(matches!(

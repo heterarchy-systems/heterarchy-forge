@@ -148,7 +148,6 @@ The capability endpoint reports the current command surface:
 | `file.list`, `text.search`, `file.read_slice` | Perform bounded confined source reads through Forge control. |
 | `writer_lease.acquire`, `writer_lease.renew`, `writer_lease.release`, `writer_lease.get`, `writer_lease.list` | Manage revision-fenced Writer Leases and read bounded scope pages. |
 | `writer_lease.recovery_release` | Perform the control-owned expired/orphaned lease recovery with exact revision checks. |
-| `work_cut.inventory`, `work_cut.prepare`, `work_cut.get`, `work_cut.drain` | Observe attested work inventory, capture bounded leadership custody, read its immutable receipt, or observe captured effects settling. Drain grants no custody release. |
 | `file.apply_patch` | Apply one bounded Add, Update or Delete through the existing source authority. |
 | `source_tree.apply`, `source_tree.readback` | Apply a bounded journaled tree mutation group and observe its historical result. |
 | `file.mutation_readback` | Observe the recorded outcome and Diff identity of one historical file mutation. |
@@ -723,27 +722,6 @@ empty history when migrating60 and does not infer receipts from legacy rows.
 `recovery.lease.get` takes exact `scope`. Claim adds non-nil `owner_id` and
 `duration_ms` (1,000..=300,000). Renew also requires `expected_epoch` (>=0)
 and `expected_revision` (>=1); release takes those fences without duration.
-`work_cut.inventory` and `work_cut.prepare` take exact `scope`, configured
-`service` (`issuer`, `backend_id`, `destination_id`) and a checked `request`.
-The request includes cut/election IDs, Workspace and leadership revisions,
-nonzero roster digest, distinct `parties.incumbent`/`parties.elected`, side-tagged
-sessions/bindings and `scope.kind` (`workspace` or bounded `team` nodes).
-Prepare also takes `grant` with issuer, canonical request digest and issued/expiry
-window. Service UUIDs are configuration fences; existing bearer authentication
-authenticates the issuer. The server resolves each bound session/principal before
-capture. Inventory uses the same live session check; neither operation has a
-local fallback when the provider is unavailable.
-
-`work_cut.get` takes exact scope/service, `cut_id` and nonzero `request_digest`.
-It reads immutable history without resolving sessions. `work_cut.drain` adds a
-positive `expected_revision` and reports captured effects' current settlement;
-`custody_released` remains false. Held cuts reject fresh source effects and
-captured actors' new Writer Leases while preserving original recovery/readback
-and normal exact owner release. Team cuts preserve unselected actors' work.
-Unknown Prepare replies include the original cut/scope/digest readback hint;
-read that identity before retrying. Get absence alone does not cancel queued work.
-Limits remain sessions128, bindings256, team nodes256 and captured effects1024.
-These operations do not transfer membership or release custody.
 
 These are authenticated service/operator operations. The owner UUID selects
 native runtime ownership; it is not authentication or logical membership.
@@ -932,64 +910,3 @@ IDs. Schema59 stores actual native closure/reap/output/manifest facts atomically
 with terminal evidence. Stop target settlement and admission release remain
 unimplemented follow-through. Source and Writer Lease quiescence are outside
 this execution-stop intent.
-
-## Home-transfer reservation retirement
-
-`home_transfer.reservation_retire_unused` retires one exact, still-unused
-binding reservation captured as Pending in an original Home Source preparation.
-It uses the configured private Source service identity and a distinct,
-short-lived retirement grant bound to the complete retirement request digest.
-Prepare and Abort grants do not authorize it. The request identifies the current
-Workspace scope, original preparation ID, original Source request/outcome
-digests and selected reservation request ID.
-
-The Workspace owner validates current scope/delegation and the original capture
-under one immediate transaction. It compares the native reservation provenance
-and rejects existing activation, rejection, materialized Agent or attributable
-work/history. Source time is sampled after those checks. Schema72 records an
-immutable retirement and prevents later activation, rejection or materialization
-of the retired identity. An already-used reservation must follow its actual
-handoff/settlement path; it is not relabeled as unused.
-
-`home_transfer.reservation_retirement_get` reads the original receipt by both
-preparation ID and reservation request ID, plus the expected retirement request
-digest. It does not require an OPEN target Session or an unexpired old grant.
-Unknown mutation replies retain those exact readback keys. The Rust client
-retains its prepared mutation and can construct this Get using a freshly
-resolved Workspace scope; it does not resend the mutation. A missing result
-remains unconfirmed and does not release a hold or authorize another operation.
-
-The old reservation and original Prepared capsule remain unchanged. Current
-inventory version2 can describe a Retired reservation, while version1 capsules
-remain readable and retain their original bytes. The original record's
-`captured_pending_binding_reservation_ids` method returns historical candidates,
-not current eligibility. Retirement Get validates its own terminal provenance;
-full Source readiness must validate the original capture and remaining work
-separately.
-
-Retirement does not settle other reservations, assignments, leases or effects,
-remove the Prepared fence, change Home membership, decide fault/credit or
-activate a destination binding. The Orchestration preparation/Source-dispatch
-APIs are separate consumers; no automatic retirement orchestration is implied
-by exposing these Source operations.
-## Home handback archives
-
-Workspace schema 73 adds a native Home artifact stage/seal journal. The native
-WorkspaceStore capture and member-read methods preserve declared file bytes in
-the Forge-owned Git store. They require current Source authority and retain the
-original Prepared record. There is no artifact mutation HTTP command in this
-slice, and a sealed archive does not grant a recipient an Assignment or change
-Team membership.
-
-`workspace.doctor` includes `home_artifacts`. Its `metadata_only` field is true:
-`retained_ref_matched` confirms the recorded ref/commit relationship, not a full
-blob-integrity audit. `pending_capture` and `published_pending_seal` require
-owner recovery; missing/conflicting/unmatched refs are not cleanup candidates.
-Truncated observations remain incomplete.
-
-An uncertain capture is recovered by its exact original identity. A missing
-ref does not authorize recapturing changed live files or releasing its durable
-pin. Pending and sealed pins protect Workspace removal/root recovery; archived
-paths are not an atomic Workspace snapshot or proof that all unfinished work
-has been handed over. Actual recipient acceptance, assignment application and
-provider-worktree custody remain separate required operations.

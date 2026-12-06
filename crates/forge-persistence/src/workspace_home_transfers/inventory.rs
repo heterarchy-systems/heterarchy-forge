@@ -15,7 +15,7 @@ use forge_domain::{
     AuthenticatedPrincipal, HomeTransferSourceRequest, RegisteredAgentInstance, TimestampMillis,
     WorkspaceId,
 };
-use rusqlite::{Connection, Transaction, params, params_from_iter, types::Value};
+use rusqlite::{Connection, Transaction, params_from_iter, types::Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
@@ -63,8 +63,6 @@ pub enum HomeTransferSourceInventoryError {
     Execution(#[from] crate::ExecutionStoreError),
     #[error(transparent)]
     Approval(#[from] crate::ApprovalStoreError),
-    #[error(transparent)]
-    ChangeSet(#[from] crate::ChangeSetStoreError),
     #[error("Home-transfer source inventory has too many {0}")]
     Bounds(&'static str),
     #[error("Home-transfer source Workspace identity or revision changed")]
@@ -160,8 +158,7 @@ impl HomeTransferSourceInventory {
             &affected_activities,
             &approvals,
         )?;
-        let change_sets =
-            load_change_sets(tx, request.scope().workspace_id(), &affected_activities)?;
+        let change_sets: Vec<SourceChangeSet> = Vec::new();
 
         enforce_entry_bound(source_entry_count(
             agents.len(),
@@ -1158,38 +1155,7 @@ fn load_binding_reservations(
                 "reservation has both activation and rejection receipts",
             ));
         }
-        let retirement =
-            crate::workspace_home_transfers::retirements::get_for_reservation(tx, request_id)?;
-        if retirement.is_some() && (activation.is_some() || rejection.is_some()) {
-            return Err(HomeTransferSourceInventoryError::Corrupt(
-                "reservation retirement competes with activation or rejection",
-            ));
-        }
-        let retirement_settled = if retirement.is_some() {
-            if !crate::workspace_home_transfers::retirements::is_valid_settlement(tx, &reservation)?
-            {
-                return Err(HomeTransferSourceInventoryError::Corrupt(
-                    "reservation retirement is not a current settlement",
-                ));
-            }
-            true
-        } else {
-            false
-        };
-        let outcome = if let Some(retirement) = retirement.filter(|_| retirement_settled) {
-            let request = retirement.request();
-            if request.reservation_request_id() != request_id {
-                return Err(HomeTransferSourceInventoryError::Corrupt(
-                    "retirement reservation identity",
-                ));
-            }
-            SourceReservationOutcome::Retired {
-                preparation_id: request.preparation_id(),
-                request_digest: *request.request_digest().as_bytes(),
-                receipt_digest: *retirement.receipt_digest(),
-                observed_at_ms: retirement.observed_at().get(),
-            }
-        } else if let Some(activation) = activation {
+        let outcome = if let Some(activation) = activation {
             if activation.reservation() != &reservation {
                 return Err(HomeTransferSourceInventoryError::Corrupt(
                     "activation source reservation",
@@ -2156,205 +2122,6 @@ fn add_approval_ids(
     Ok(())
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "typed file/tree intents and their ChangeSet scope are one source evidence unit"
-)]
-fn load_change_sets(
-    tx: &Transaction<'_>,
-    workspace_id: WorkspaceId,
-    activities: &BTreeSet<Uuid>,
-) -> Result<Vec<SourceChangeSet>, HomeTransferSourceInventoryError> {
-    if activities.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut change_set_ids = BTreeSet::new();
-    let activity_ids = activities.iter().copied().collect::<Vec<_>>();
-    for chunk in activity_ids.chunks(128) {
-        let sql = format!(
-            "SELECT substr(changeset_id, 1, 17)
-               FROM change_sets
-              WHERE workspace_id = ? AND activity_id IN ({}) AND state != 1
-              ORDER BY changeset_id ASC LIMIT ?",
-            placeholders(chunk.len())
-        );
-        let mut values = Vec::with_capacity(chunk.len() + 2);
-        values.push(Value::Blob(id_bytes(workspace_id.into_uuid())));
-        values.extend(chunk.iter().map(|id| Value::Blob(id_bytes(*id))));
-        values.push(Value::Integer(source_query_limit(MAX_HOME_SOURCE_ENTRIES)?));
-        let mut statement = tx.prepare(&sql)?;
-        let raw_ids = statement
-            .query_map(params_from_iter(values), |row| row.get::<_, Vec<u8>>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        if raw_ids.len() > MAX_HOME_SOURCE_ENTRIES {
-            return Err(HomeTransferSourceInventoryError::Bounds("ChangeSets"));
-        }
-        for raw_id in raw_ids {
-            change_set_ids.insert(decode_uuid(&raw_id, "ChangeSet ID")?);
-            enforce_entry_bound(change_set_ids.len())?;
-        }
-    }
-
-    let mut records = Vec::with_capacity(change_set_ids.len());
-    let mut mutation_entries = 0_usize;
-    for uuid in change_set_ids {
-        let id = forge_domain::ChangeSetId::from_uuid(uuid);
-        let file_record = crate::workspace_changesets::get(tx, id)?;
-        let tree_record = crate::workspace_changesets::tree_change_set_read_data(tx, id)?;
-        if file_record.is_some() && tree_record.is_some() {
-            return Err(HomeTransferSourceInventoryError::Corrupt(
-                "ChangeSet has both file and tree intent",
-            ));
-        }
-        let (change_set, file_mutation, source_tree_request_digest, tree_mutations) =
-            if let Some(record) = file_record {
-                let change_set = record.change_set().clone();
-                let mutation = record.mutation();
-                (
-                    change_set,
-                    Some(source_file_mutation(mutation)),
-                    None,
-                    Vec::new(),
-                )
-            } else if let Some(tree) = tree_record {
-                let digest = tree.request_digest.map(|digest| *digest.as_bytes());
-                let change_set = tree.change_set.clone();
-                let mutations = load_tree_mutations(tx, id, &tree.applied_mutations)?;
-                if mutations.len() != tree.mutation_count {
-                    return Err(HomeTransferSourceInventoryError::Corrupt(
-                        "tree mutation count changed in transaction",
-                    ));
-                }
-                (change_set, None, digest, mutations)
-            } else {
-                return Err(HomeTransferSourceInventoryError::SourceRowMissing);
-            };
-        if change_set.workspace_id() != workspace_id
-            || !activities.contains(&change_set.activity_id().into_uuid())
-        {
-            return Err(HomeTransferSourceInventoryError::Corrupt("ChangeSet scope"));
-        }
-        mutation_entries = mutation_entries
-            .checked_add(usize::from(file_mutation.is_some()))
-            .and_then(|value| value.checked_add(tree_mutations.len()))
-            .ok_or(HomeTransferSourceInventoryError::Bounds(
-                "ChangeSet mutations",
-            ))?;
-        enforce_entry_bound(
-            records
-                .len()
-                .checked_add(1)
-                .and_then(|value| value.checked_add(mutation_entries))
-                .ok_or(HomeTransferSourceInventoryError::Bounds(
-                    "ChangeSet mutations",
-                ))?,
-        )?;
-        records.push(SourceChangeSet {
-            change_set_id: change_set.id().into_uuid(),
-            workspace_id: change_set.workspace_id().into_uuid(),
-            activity_id: change_set.activity_id().into_uuid(),
-            runtime_instance_id: change_set.runtime_instance_id().into_uuid(),
-            workspace_revision: change_set.workspace_revision().get(),
-            activity_lease_revision: change_set.activity_lease_revision().get(),
-            state: source_change_set_state(change_set.state()),
-            source_tree_request_digest,
-            revision: change_set.revision().get(),
-            created_at_ms: change_set.created_at().get(),
-            updated_at_ms: change_set.updated_at().get(),
-            file_mutation,
-            tree_mutations,
-        });
-    }
-    records.sort_unstable_by_key(|record| record.change_set_id);
-    Ok(records)
-}
-
-fn load_tree_mutations(
-    tx: &Connection,
-    change_set_id: forge_domain::ChangeSetId,
-    owner_applied_ids: &[forge_domain::TreeMutationId],
-) -> Result<Vec<SourceTreeMutation>, HomeTransferSourceInventoryError> {
-    let mut statement = tx.prepare(
-        "SELECT substr(mutation_id, 1, 17), ordinal, kind, primary_path,
-                secondary_path, expected_hash, intended_hash, applied, revision
-           FROM tree_mutations
-          WHERE changeset_id = ?1 ORDER BY ordinal ASC LIMIT ?2",
-    )?;
-    let limit = i64::try_from(forge_domain::MAX_TREE_CHANGESET_MUTATIONS + QUERY_PROBE_EXTRA)
-        .map_err(|_| HomeTransferSourceInventoryError::Bounds("tree mutations"))?;
-    let mut rows = statement.query(params![change_set_id.into_uuid().as_bytes(), limit])?;
-    let mut mutations = Vec::new();
-    let mut applied_ids = Vec::new();
-    while let Some(row) = rows.next()? {
-        if mutations.len() >= forge_domain::MAX_TREE_CHANGESET_MUTATIONS {
-            return Err(HomeTransferSourceInventoryError::Bounds("tree mutations"));
-        }
-        let raw_id = row.get::<_, Vec<u8>>(0)?;
-        let ordinal = row.get::<_, i64>(1)?;
-        let kind = source_tree_mutation_kind(row.get(2)?)?;
-        let primary_path: Vec<u8> = row.get(3)?;
-        let secondary_path: Option<Vec<u8>> = row.get(4)?;
-        let expected_hash = row
-            .get::<_, Option<Vec<u8>>>(5)?
-            .map(|value| decode_digest(&value, "tree expected hash"))
-            .transpose()?;
-        let intended_hash = row
-            .get::<_, Option<Vec<u8>>>(6)?
-            .map(|value| decode_digest(&value, "tree intended hash"))
-            .transpose()?;
-        let applied = match row.get::<_, i64>(7)? {
-            0 => false,
-            1 => true,
-            _ => {
-                return Err(HomeTransferSourceInventoryError::Corrupt(
-                    "tree applied state",
-                ));
-            }
-        };
-        let revision = row.get::<_, i64>(8)?;
-        if ordinal < 0
-            || usize::try_from(ordinal)
-                .ok()
-                .is_none_or(|value| value >= forge_domain::MAX_TREE_CHANGESET_MUTATIONS)
-            || primary_path.is_empty()
-            || primary_path.len() > forge_domain::MAX_WORKSPACE_RELATIVE_PATH_BYTES
-            || secondary_path.as_ref().is_some_and(|path| {
-                path.is_empty() || path.len() > forge_domain::MAX_WORKSPACE_RELATIVE_PATH_BYTES
-            })
-            || revision < 1
-        {
-            return Err(HomeTransferSourceInventoryError::Corrupt(
-                "tree mutation shape",
-            ));
-        }
-        let mutation_id = decode_uuid(&raw_id, "tree mutation ID")?;
-        if applied {
-            applied_ids.push(forge_domain::TreeMutationId::from_uuid(mutation_id));
-        }
-        mutations.push(SourceTreeMutation {
-            mutation_id,
-            ordinal,
-            kind,
-            primary_path,
-            secondary_path,
-            expected_hash,
-            intended_hash,
-            applied,
-            revision,
-        });
-    }
-    let mut actual_applied = applied_ids;
-    let mut expected_applied = owner_applied_ids.to_vec();
-    actual_applied.sort_unstable();
-    expected_applied.sort_unstable();
-    if actual_applied != expected_applied {
-        return Err(HomeTransferSourceInventoryError::Corrupt(
-            "tree applied mutation owner readback",
-        ));
-    }
-    Ok(mutations)
-}
-
 fn source_agent(agent: &RegisteredAgentInstance) -> SourceAgent {
     let focus = agent.focus();
     let goal = focus.goal();
@@ -2667,67 +2434,6 @@ fn source_approval_state(value: forge_domain::ApprovalRequestState) -> SourceApp
     }
 }
 
-fn source_change_set_state(value: forge_domain::ChangeSetState) -> SourceChangeSetState {
-    match value {
-        forge_domain::ChangeSetState::Starting => SourceChangeSetState::Starting,
-        forge_domain::ChangeSetState::Applied => SourceChangeSetState::Applied,
-        forge_domain::ChangeSetState::Failed => SourceChangeSetState::Failed,
-    }
-}
-
-fn source_file_mutation(mutation: &forge_domain::RegisteredFileMutation) -> SourceFileMutation {
-    let kind = match mutation.kind() {
-        forge_domain::FileMutationKind::Create => SourceFileMutationKind::Create,
-        forge_domain::FileMutationKind::Replace => SourceFileMutationKind::Replace,
-        forge_domain::FileMutationKind::Delete => SourceFileMutationKind::Delete,
-    };
-    let precondition = match mutation.precondition() {
-        forge_domain::FilePrecondition::Absent => SourceFilePrecondition::Absent,
-        forge_domain::FilePrecondition::Matches(hash) => SourceFilePrecondition::Matches {
-            expected_hash: *hash.as_bytes(),
-        },
-    };
-    SourceFileMutation {
-        mutation_id: mutation.id().into_uuid(),
-        path: mutation.path().as_path().as_os_str().as_bytes().to_vec(),
-        kind,
-        precondition,
-        intended_hash: mutation
-            .intended_content_hash()
-            .map(|hash| *hash.as_bytes()),
-        pre_state: source_file_path_state(mutation.pre_state()),
-        post_state: mutation.post_state().map(source_file_path_state),
-        revision: mutation.revision().get(),
-    }
-}
-
-fn source_file_path_state(value: forge_domain::FilePathState) -> SourceFilePathState {
-    match value {
-        forge_domain::FilePathState::Absent => SourceFilePathState::Absent,
-        forge_domain::FilePathState::Regular { hash, size } => SourceFilePathState::Regular {
-            hash: *hash.as_bytes(),
-            size: size.get(),
-        },
-    }
-}
-
-fn source_tree_mutation_kind(
-    value: i64,
-) -> Result<SourceTreeMutationKind, HomeTransferSourceInventoryError> {
-    match value {
-        0 => Ok(SourceTreeMutationKind::CreateDirectory),
-        1 => Ok(SourceTreeMutationKind::CreateFile),
-        2 => Ok(SourceTreeMutationKind::UpdateFile),
-        3 => Ok(SourceTreeMutationKind::DeleteFile),
-        4 => Ok(SourceTreeMutationKind::MoveFile),
-        5 => Ok(SourceTreeMutationKind::MoveDirectory),
-        6 => Ok(SourceTreeMutationKind::DeleteDirectory),
-        _ => Err(HomeTransferSourceInventoryError::Corrupt(
-            "tree mutation kind",
-        )),
-    }
-}
-
 fn placeholders(count: usize) -> String {
     vec!["?"; count].join(",")
 }
@@ -2749,15 +2455,6 @@ fn decode_uuid(
         return Err(HomeTransferSourceInventoryError::Corrupt(field));
     }
     Ok(id)
-}
-
-fn decode_digest(
-    bytes: &[u8],
-    field: &'static str,
-) -> Result<[u8; 32], HomeTransferSourceInventoryError> {
-    bytes
-        .try_into()
-        .map_err(|_| HomeTransferSourceInventoryError::Corrupt(field))
 }
 
 fn strictly_sorted<T: Ord>(values: &[T]) -> bool {
@@ -3616,13 +3313,11 @@ mod tests {
     use forge_domain::{
         AcquireWriterLease, ActivityId, AgentDeclaredRole, AgentDisplayName, AgentEventId,
         AgentInstanceId, AgentSessionId, AgentTransportKind, AuthenticatedPrincipal,
-        CreateActivity, EstablishWorkspace, ForgeBackendId, HomeTransferReservationRetirementGrant,
-        HomeTransferReservationRetirementRequest, HomeTransferSourceAction,
-        HomeTransferSourceBinding, HomeTransferSourceGrant, HomeTransferSourceRequest,
-        HomeTransferSourceScope, HomeTransferSourceSubject, HomeTransferSourceWitness, LocationId,
-        OrchestrationIssuerId, RegisteredAgentInstance, TimestampMillis, WorkspaceId,
-        WorkspaceRelativePath, WorkspaceRoot, WriterLeaseDurationMillis, WriterLeaseId,
-        WriterLeaseScope, WriterLeaseScopeEntry, WriterLeaseScopeKind,
+        CreateActivity, EstablishWorkspace, ForgeBackendId, HomeTransferSourceBinding,
+        HomeTransferSourceRequest, HomeTransferSourceScope, HomeTransferSourceSubject,
+        HomeTransferSourceWitness, LocationId, RegisteredAgentInstance, TimestampMillis,
+        WorkspaceId, WorkspaceRelativePath, WorkspaceRoot, WriterLeaseDurationMillis,
+        WriterLeaseId, WriterLeaseScope, WriterLeaseScopeEntry, WriterLeaseScopeKind,
     };
     use rusqlite::{Connection, TransactionBehavior};
     use uuid::Uuid;
@@ -3657,10 +3352,6 @@ mod tests {
 
     fn timestamp(value: i64) -> Result<TimestampMillis, Box<dyn Error>> {
         Ok(TimestampMillis::new(value)?)
-    }
-
-    fn source_clock(value: i64) -> Result<TimestampMillis, crate::HomeTransferStoreError> {
-        TimestampMillis::new(value).map_err(|_| crate::HomeTransferStoreError::Clock)
     }
 
     fn id(seed: u128) -> Uuid {
@@ -4268,90 +3959,6 @@ mod tests {
             Err(super::HomeTransferSourceInventoryError::Corrupt(_))
         ));
         transaction.rollback()?;
-
-        let issuer = OrchestrationIssuerId::from_uuid(id(Uuid::now_v7().as_u128()));
-        let backend = request.scope().backend_id();
-        let destination = request.scope().destination_id();
-        let source_grant = HomeTransferSourceGrant::new(
-            issuer,
-            HomeTransferSourceAction::Prepare,
-            request.request_digest(),
-            timestamp(8)?,
-            timestamp(50)?,
-        )?;
-        let prepared = store.prepare_home_transfer_source(
-            &request,
-            source_grant,
-            issuer,
-            backend,
-            destination,
-            || source_clock(10),
-        )?;
-        let preparation_id = request.witness().preparation_id();
-        let original_inventory = prepared
-            .record()
-            .inventory_payload()
-            .ok_or("Prepared source has no inventory")?
-            .to_vec();
-
-        let retirement_request = HomeTransferReservationRetirementRequest::new(
-            request.scope(),
-            preparation_id,
-            request.request_digest(),
-            *prepared.record().outcome_digest(),
-            reservation_request.request_id(),
-        )?;
-        let retirement_grant = HomeTransferReservationRetirementGrant::new(
-            issuer,
-            retirement_request.request_digest(),
-            timestamp(11)?,
-            timestamp(50)?,
-        )?;
-        let retirement = store.retire_home_transfer_unused_reservation(
-            &retirement_request,
-            retirement_grant,
-            issuer,
-            backend,
-            destination,
-            || source_clock(12),
-        )?;
-        assert_eq!(retirement.record().request(), &retirement_request);
-
-        let current_transaction =
-            source_connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = HomeTransferSourceInventory::capture(&current_transaction, &request)?;
-        current.validate_for_request(&request)?;
-        assert_eq!(current.version, 2);
-        assert!(current.agents.is_empty());
-        assert_eq!(current.reservations.len(), 1);
-        assert!(matches!(
-            &current.reservations[0].outcome,
-            SourceReservationOutcome::Retired {
-                preparation_id: actual_preparation_id,
-                request_digest,
-                receipt_digest,
-                observed_at_ms: 12,
-            } if *actual_preparation_id == preparation_id
-                && request_digest == retirement_request.request_digest().as_bytes()
-                && receipt_digest == retirement.record().receipt_digest()
-        ));
-        assert!(current.affected_activity_ids.is_empty());
-        current_transaction.rollback()?;
-        assert!(
-            crate::workspace_home_transfers::blocks_activity_continuation(
-                &source_connection,
-                request.scope().workspace_id(),
-                activity.id(),
-            )?
-        );
-
-        let persisted = store
-            .get_home_transfer_source(preparation_id, issuer, backend, destination)?
-            .ok_or("Prepared source disappeared after retirement")?;
-        assert_eq!(
-            persisted.inventory_payload(),
-            Some(original_inventory.as_slice())
-        );
         Ok(())
     }
 
@@ -4552,203 +4159,6 @@ mod tests {
                 .iter()
                 .any(|entry| entry.approval_id == unrelated_approval_id)
         );
-        transaction.rollback()?;
-        Ok(())
-    }
-
-    #[test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one live owner fixture admits both file and tree intents before one source capture"
-    )]
-    fn captures_real_pending_file_and_tree_changesets_from_owner_transitions()
-    -> Result<(), Box<dyn Error>> {
-        let mut fixture = live_source_fixture()?;
-        let lease_path = WorkspaceRelativePath::new(PathBuf::from("src"))?;
-        let lease_scope = WriterLeaseScope::new(vec![WriterLeaseScopeEntry::new(
-            WriterLeaseScopeKind::DirectorySubtree,
-            lease_path,
-        )])?;
-        let lease = fixture
-            .store
-            .acquire_writer_lease(&AcquireWriterLease::new(
-                WriterLeaseId::from_uuid(Uuid::now_v7()),
-                fixture.workspace_id,
-                fixture.activity.id(),
-                fixture.agent.id(),
-                lease_scope,
-                WriterLeaseDurationMillis::MIN,
-                timestamp(12)?,
-                fixture.session_id,
-                fixture.agent.principal(),
-            )?)?;
-        let source_authority = forge_domain::SourceWriteAuthority::new(
-            fixture.agent.id(),
-            fixture.agent.revision(),
-            fixture.agent.principal(),
-            fixture.goal_node,
-            lease.id(),
-            lease.revision(),
-            fixture.session_id,
-        );
-        let workspace_revision = fixture.store.workspace()?.revision();
-
-        let file_change_set_id = forge_domain::ChangeSetId::from_uuid(Uuid::now_v7());
-        let file_mutation_id = forge_domain::FileMutationId::from_uuid(Uuid::now_v7());
-        let file_identity =
-            forge_domain::FileMutationIdentity::new(file_change_set_id, file_mutation_id);
-        let file_path = WorkspaceRelativePath::new(PathBuf::from("src/pending-file.txt"))?;
-        let file_hash = forge_domain::FileContentHash::from_bytes([0x61; 32]);
-        let file_begin = forge_domain::BeginFileMutation::new(
-            file_identity,
-            forge_domain::FileMutationScope::new(
-                fixture.workspace_id,
-                workspace_revision,
-                fixture.activity.id(),
-                fixture.runtime_id,
-                fixture.activity.lease_revision(),
-            ),
-            forge_domain::FileMutationPlan::new(
-                file_path.clone(),
-                forge_domain::FileMutationKind::Create,
-                forge_domain::FilePrecondition::Absent,
-            ),
-            Some(file_hash),
-            forge_domain::FilePathState::Absent,
-            timestamp(20)?,
-        )?;
-        let file_diff = forge_domain::BeginDiffEvidence::new(
-            forge_domain::DiffAttribution::for_file_mutation(
-                forge_domain::DiffId::for_change_set(file_change_set_id),
-                fixture.workspace_id,
-                fixture.activity.id(),
-                file_change_set_id,
-                file_mutation_id,
-            ),
-            vec![forge_domain::DiffEntrySummary::new(
-                forge_domain::DiffEntrySubject::File,
-                file_path.clone(),
-                None,
-                forge_domain::DiffChangeKind::Created,
-                forge_domain::DiffLineCount::new(0),
-                forge_domain::DiffLineCount::new(0),
-            )?],
-            forge_domain::DiffPayloadProjection::IntentSummary {
-                render_kind: forge_domain::DiffRenderKind::Binary,
-            },
-            timestamp(20)?,
-            forge_domain::DiffContractVersions::V1,
-        )?;
-        let file_started =
-            fixture
-                .store
-                .begin_file_mutation(&file_begin, &file_diff, source_authority)?;
-        assert_eq!(
-            file_started.status(),
-            forge_domain::BeginFileMutationStatus::Started
-        );
-
-        let tree_change_set_id = forge_domain::ChangeSetId::from_uuid(Uuid::now_v7());
-        let tree_mutation_id = forge_domain::TreeMutationId::from_uuid(Uuid::now_v7());
-        let tree_path = WorkspaceRelativePath::new(PathBuf::from("src/pending-tree"))?;
-        let tree_draft =
-            forge_domain::TreeChangeSetDraft::new(&[forge_domain::TreeMutationDraft::new(
-                tree_mutation_id,
-                forge_domain::TreeMutationPlan::create_directory(tree_path.clone()),
-            )])?;
-        let tree_intent = forge_domain::TreeChangeSetIntent::from_draft(
-            forge_domain::ChangeSetAttribution::new(
-                tree_change_set_id,
-                fixture.workspace_id,
-                workspace_revision,
-                fixture.activity.id(),
-                fixture.runtime_id,
-                fixture.activity.lease_revision(),
-            ),
-            &tree_draft,
-            timestamp(21)?,
-        )?;
-        let tree_diff_id = forge_domain::DiffId::for_change_set(tree_change_set_id);
-        let tree_diff = forge_domain::BeginDiffEvidence::new(
-            forge_domain::DiffAttribution::for_tree_change_set(
-                tree_diff_id,
-                fixture.workspace_id,
-                fixture.activity.id(),
-                tree_change_set_id,
-            ),
-            tree_intent.diff_entries().to_vec(),
-            forge_domain::DiffPayloadProjection::IntentSummary {
-                render_kind: forge_domain::DiffRenderKind::Structured,
-            },
-            timestamp(21)?,
-            forge_domain::DiffContractVersions::V1,
-        )?;
-        let tree_started =
-            fixture
-                .store
-                .begin_tree_change_set(&tree_intent, &tree_diff, source_authority)?;
-        assert_eq!(
-            tree_started.status(),
-            forge_domain::TreeChangeSetAdmissionStatus::Started
-        );
-
-        let request = source_request_for_live_fixture(&fixture, Uuid::now_v7().as_u128())?;
-        let mut source_connection = Connection::open(fixture.layout.database_path())?;
-        source_connection.pragma_update(None, "foreign_keys", true)?;
-        let transaction =
-            source_connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let inventory = HomeTransferSourceInventory::capture(&transaction, &request)?;
-        inventory.validate_for_request(&request)?;
-
-        assert_eq!(inventory.writer_leases.len(), 1);
-        assert_eq!(
-            inventory.writer_leases[0].agent_id,
-            fixture.agent.id().into_uuid()
-        );
-        assert_eq!(inventory.writer_leases[0].revision, lease.revision().get());
-        assert_eq!(
-            inventory.writer_leases[0].state,
-            super::SourceWriterLeaseState::Active
-        );
-        assert_eq!(inventory.change_sets.len(), 2);
-        let file_record = inventory
-            .change_sets
-            .iter()
-            .find(|record| record.change_set_id == file_change_set_id.into_uuid())
-            .ok_or("file ChangeSet missing from source capture")?;
-        assert_eq!(file_record.state, super::SourceChangeSetState::Starting);
-        let file_mutation = file_record
-            .file_mutation
-            .as_ref()
-            .ok_or("file mutation missing from source capture")?;
-        assert_eq!(file_mutation.mutation_id, file_mutation_id.into_uuid());
-        assert_eq!(file_mutation.path.as_slice(), b"src/pending-file.txt");
-        assert_eq!(file_mutation.revision, 1);
-
-        let tree_record = inventory
-            .change_sets
-            .iter()
-            .find(|record| record.change_set_id == tree_change_set_id.into_uuid())
-            .ok_or("tree ChangeSet missing from source capture")?;
-        assert_eq!(tree_record.state, super::SourceChangeSetState::Starting);
-        assert_eq!(
-            tree_record.source_tree_request_digest, None,
-            "legacy tree intent must not acquire invented source provenance"
-        );
-        assert_eq!(tree_record.tree_mutations.len(), 1);
-        assert_eq!(
-            tree_record.tree_mutations[0].mutation_id,
-            tree_mutation_id.into_uuid()
-        );
-        assert_eq!(
-            tree_record.tree_mutations[0].kind,
-            super::SourceTreeMutationKind::CreateDirectory
-        );
-        assert_eq!(
-            tree_record.tree_mutations[0].primary_path.as_slice(),
-            b"src/pending-tree"
-        );
-        assert!(!tree_record.tree_mutations[0].applied);
         transaction.rollback()?;
         Ok(())
     }

@@ -55,22 +55,12 @@ pub use ops::swarm::{
     SwarmSettlementReceiptWire, SwarmTargetWire, SwarmWorkspaceGetWire, SwarmWorkspaceModeWire,
     SwarmWorkspaceReceiptWire,
 };
-pub use ops::workspace_root_recovery::{
-    WorkspaceRootRecoveryAuthorityModeWire, WorkspaceRootRecoveryCommitStatus,
-    WorkspaceRootRecoveryCommitWire, WorkspaceRootRecoveryDelegationFenceWire,
-    WorkspaceRootRecoveryDelegationReceiptWire, WorkspaceRootRecoveryFreezeFenceWire,
-    WorkspaceRootRecoveryObservationWire, WorkspaceRootRecoveryProbeStatus,
-    WorkspaceRootRecoveryProbeWire, WorkspaceRootRecoveryReadbackStatus,
-    WorkspaceRootRecoveryReadbackWire, WorkspaceRootRecoveryReceiptWire,
-    WorkspaceRootRecoveryWorkspaceWire,
-};
 pub use ops::{Command, CommandOp, parse_command};
 pub use recovery::{StartupRecoveryReport, run_startup_recovery};
 pub use serve_fence::{ServeFence, ServeFenceError};
 // Public immutable Source observation contracts used by the official client.
 // These codecs validate consistency; they grant no Source authentication.
 pub use forge_persistence::{
-    HomeTransferReservationRetirementRecord, HomeTransferReservationRetirementRecordParts,
     HomeTransferSourceRecord, HomeTransferSourceRecordParts, HomeTransferSourceState,
     decode_home_transfer_source_request, encode_home_transfer_source_request,
 };

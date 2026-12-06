@@ -77,6 +77,7 @@ enum RemovalModeBody {
         expected_root_fingerprint: String,
         expected_state: RemovalStateBody,
     },
+    PurgeMissing,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +133,10 @@ fn decode_remove_body(body: RemoveBody) -> Result<LocationRemovalRequest, ForgeE
             expected_revision,
             expected_root_fingerprint: decode_root_fingerprint(&expected_root_fingerprint)?,
             expected_state: decode_state(&expected_state)?,
+        }),
+        RemovalModeBody::PurgeMissing => Ok(LocationRemovalRequest::PurgeMissing {
+            id,
+            expected_revision,
         }),
     }
 }
@@ -260,6 +265,9 @@ fn project_remove(
             LocationRemovalRequest::DeleteState { .. },
             WorkspaceRemovalCleanup::StateAlreadyAbsent,
         ) => "state_already_absent",
+        (LocationRemovalRequest::PurgeMissing { .. }, WorkspaceRemovalCleanup::PurgedMissing) => {
+            "purged_missing"
+        }
         (_, WorkspaceRemovalCleanup::Incomplete(_)) => {
             return Err(ForgeError::unknown_outcome(command.readback_hint()));
         }
@@ -278,8 +286,21 @@ fn validate_removed_location(
     location: &RegisteredLocation,
 ) -> Result<(), ForgeError> {
     let expected_revision = request_expected_revision(request);
-    if location.id() != request_location_id(request) || location.state() != LocationState::Disabled
-    {
+    if location.id() != request_location_id(request) {
+        return Err(ForgeError::resync_required(
+            "Location removal returned an unexpected Location identity",
+        ));
+    }
+    if matches!(request, LocationRemovalRequest::PurgeMissing { .. }) {
+        return if location.revision() == expected_revision {
+            Ok(())
+        } else {
+            Err(ForgeError::resync_required(
+                "Location purge revision did not match the request fence",
+            ))
+        };
+    }
+    if location.state() != LocationState::Disabled {
         return Err(ForgeError::resync_required(
             "Location removal returned an unexpected disabled Location",
         ));
@@ -348,7 +369,8 @@ fn removal_state_hint(
 fn request_location_id(request: &LocationRemovalRequest) -> LocationId {
     match request {
         LocationRemovalRequest::ListOnly { id, .. }
-        | LocationRemovalRequest::DeleteState { id, .. } => *id,
+        | LocationRemovalRequest::DeleteState { id, .. }
+        | LocationRemovalRequest::PurgeMissing { id, .. } => *id,
     }
 }
 
@@ -358,6 +380,9 @@ fn request_expected_revision(request: &LocationRemovalRequest) -> LocationRevisi
             expected_revision, ..
         }
         | LocationRemovalRequest::DeleteState {
+            expected_revision, ..
+        }
+        | LocationRemovalRequest::PurgeMissing {
             expected_revision, ..
         } => *expected_revision,
     }
@@ -371,6 +396,9 @@ fn request_mode(request: &LocationRemovalRequest) -> crate::error::LocationRemov
         LocationRemovalRequest::DeleteState { .. } => {
             crate::error::LocationRemovalReadbackMode::DeleteState
         }
+        LocationRemovalRequest::PurgeMissing { .. } => {
+            crate::error::LocationRemovalReadbackMode::PurgeMissing
+        }
     }
 }
 
@@ -378,7 +406,9 @@ fn request_expected_root_fingerprint(
     request: &LocationRemovalRequest,
 ) -> Option<WorkspaceRootFingerprint> {
     match request {
-        LocationRemovalRequest::ListOnly { .. } => None,
+        LocationRemovalRequest::ListOnly { .. } | LocationRemovalRequest::PurgeMissing { .. } => {
+            None
+        }
         LocationRemovalRequest::DeleteState {
             expected_root_fingerprint,
             ..
@@ -388,7 +418,9 @@ fn request_expected_root_fingerprint(
 
 fn request_expected_state(request: &LocationRemovalRequest) -> Option<&RemovalStateExpectation> {
     match request {
-        LocationRemovalRequest::ListOnly { .. } => None,
+        LocationRemovalRequest::ListOnly { .. } | LocationRemovalRequest::PurgeMissing { .. } => {
+            None
+        }
         LocationRemovalRequest::DeleteState { expected_state, .. } => Some(expected_state),
     }
 }
@@ -589,6 +621,59 @@ mod tests {
         assert_eq!(response["cleanup"], "listing_only");
         assert_eq!(response["retry_authorized"], false);
         assert_eq!(response["request_equivalence_proven"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn purge_missing_parses_readback_hint_and_enforces_exact_revision_on_projection()
+    -> Result<(), ForgeError> {
+        let command = parse(
+            CommandOp::LocationRemove,
+            &json!({
+                "location_id": id(1),
+                "expected_revision": 2,
+                "mode": {"kind": "purge_missing"},
+            }),
+        )?;
+        assert_eq!(
+            command.readback_hint(),
+            Some(crate::error::ReadbackHint::LocationRemoval {
+                location_id: id(1),
+                expected_revision: 2,
+                mode: crate::error::LocationRemovalReadbackMode::PurgeMissing,
+                expected_root_fingerprint: None,
+                expected_state: None,
+            })
+        );
+
+        let response = project_remove(
+            &command,
+            &WorkspaceRemovalOutcome {
+                location: location(LocationState::Enabled, 2)?,
+                cleanup: WorkspaceRemovalCleanup::PurgedMissing,
+            },
+        )?;
+        assert_eq!(response["location"]["location_id"], json!(id(1)));
+        assert_eq!(response["location"]["revision"], 2);
+        assert_eq!(response["location"]["state"], "enabled");
+        assert_eq!(response["cleanup"], "purged_missing");
+        assert_eq!(response["retry_authorized"], false);
+        assert_eq!(response["request_equivalence_proven"], false);
+
+        let drifted_revision = project_remove(
+            &command,
+            &WorkspaceRemovalOutcome {
+                location: location(LocationState::Disabled, 3)?,
+                cleanup: WorkspaceRemovalCleanup::PurgedMissing,
+            },
+        )
+        .err()
+        .ok_or_else(ForgeError::internal)?;
+        assert_eq!(drifted_revision.code(), ErrorCode::UnknownOutcome);
+        assert_eq!(
+            drifted_revision.readback(),
+            command.readback_hint().as_ref()
+        );
         Ok(())
     }
 }

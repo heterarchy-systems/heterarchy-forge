@@ -1,21 +1,16 @@
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 use forge_control::{
     HomeTransferSourceCommand, HomeTransferSourceOperation, HomeTransferSourceService,
 };
 use forge_domain::{
-    ActivityId, AgentInstanceId, AgentSessionId, ForgeBackendId,
-    HomeTransferReservationRetirementGrant, HomeTransferReservationRetirementRequest,
-    HomeTransferReservationRetirementRequestDigest, HomeTransferSourceAction,
+    ActivityId, AgentInstanceId, AgentSessionId, ForgeBackendId, HomeTransferSourceAction,
     HomeTransferSourceBinding, HomeTransferSourceGrant, HomeTransferSourceRequest,
     HomeTransferSourceRequestDigest, HomeTransferSourceScope, HomeTransferSourceSubject,
     HomeTransferSourceWitness, OrchestrationIssuerId, TimestampMillis, WorkspaceId,
     WorkspaceRevision,
-};
-use forge_persistence::{
-    HomeTransferReservationRetirementRecord, HomeTransferReservationRetirementRecordParts,
 };
 
 use crate::error::ForgeError;
@@ -40,59 +35,7 @@ struct GetBody {
     request_digest: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct RetireReservationBody {
-    scope: ScopeDto,
-    service: ServiceBody,
-    request: Value,
-    grant: Value,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct RetirementGetBody {
-    scope: ScopeDto,
-    service: ServiceBody,
-    preparation_id: Uuid,
-    reservation_request_id: Uuid,
-    request_digest: String,
-}
-
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RetirementRequestBody {
-    scope: SourceScopeBody,
-    preparation_id: Uuid,
-    source_request_digest: String,
-    source_outcome_digest: String,
-    reservation_request_id: Uuid,
-    request_digest: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RetirementGrantBody {
-    issuer: Uuid,
-    request_digest: String,
-    issued_at_ms: i64,
-    expires_at_ms: i64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RetirementRecordWire {
-    request: Value,
-    issuer: Uuid,
-    observed_at_ms: i64,
-    grant_issued_at_ms: i64,
-    grant_expires_at_ms: i64,
-    source_inventory_digest: String,
-    reservation_digest: String,
-    receipt_digest: String,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ServiceBody {
     issuer: Uuid,
@@ -209,57 +152,6 @@ pub(super) fn parse(
                 },
             })
         }
-        CommandOp::HomeTransferReservationRetireUnused => {
-            let body: RetireReservationBody = super::super::parse_body(
-                payload,
-                "home_transfer.reservation_retire_unused payload is invalid",
-            )?;
-            ensure_canonical_body(&body, payload, "reservation retirement mutation")?;
-            let scope = super::super::decode_scope(&body.scope)?;
-            let service = decode_service(&body.service)?;
-            let request = decode_retirement_request_json(&body.request)?;
-            let grant = decode_retirement_grant_json(&body.grant)?;
-            if request.scope().workspace_id() != scope.workspace_id()
-                || request.scope().workspace_revision() != scope.workspace_revision()
-                || request.scope().backend_id() != service.backend_id
-                || request.scope().destination_id() != service.destination_id
-                || grant.issuer() != service.issuer
-                || grant.request_digest() != request.request_digest()
-            {
-                return Err(ForgeError::auth_failed());
-            }
-            Ok(HomeTransferSourceCommand {
-                scope,
-                service,
-                operation: HomeTransferSourceOperation::RetireUnusedReservation { request, grant },
-            })
-        }
-        CommandOp::HomeTransferReservationRetirementGet => {
-            let body: RetirementGetBody = super::super::parse_body(
-                payload,
-                "home_transfer.reservation_retirement_get payload is invalid",
-            )?;
-            ensure_canonical_body(&body, payload, "reservation retirement readback")?;
-            let scope = super::super::decode_scope(&body.scope)?;
-            let service = decode_service(&body.service)?;
-            if body.preparation_id.is_nil() || body.reservation_request_id.is_nil() {
-                return Err(ForgeError::invalid_input(
-                    "Home reservation retirement readback identities must not be nil",
-                ));
-            }
-            let request_digest = HomeTransferReservationRetirementRequestDigest::from_bytes(
-                decode_canonical_digest(&body.request_digest, "request_digest")?,
-            );
-            Ok(HomeTransferSourceCommand {
-                scope,
-                service,
-                operation: HomeTransferSourceOperation::GetReservationRetirement {
-                    preparation_id: body.preparation_id,
-                    reservation_request_id: body.reservation_request_id,
-                    request_digest,
-                },
-            })
-        }
         _ => Err(ForgeError::invalid_input(
             "operation is not a Home-transfer source operation",
         )),
@@ -275,123 +167,6 @@ pub(crate) fn decode_request_json(
     let body: RequestBody =
         super::super::parse_body(payload, "Home source record request is invalid")?;
     decode_request(body)
-}
-
-pub(crate) fn retirement_request_json(request: &HomeTransferReservationRetirementRequest) -> Value {
-    let scope = request.scope();
-    json!({
-        "scope": {
-            "workspace_id": scope.workspace_id().into_uuid(),
-            "workspace_revision": scope.workspace_revision().get(),
-            "backend_id": scope.backend_id().into_uuid(),
-            "destination_id": scope.destination_id(),
-        },
-        "preparation_id": request.preparation_id(),
-        "source_request_digest": encode_digest(request.source_request_digest().as_bytes()),
-        "source_outcome_digest": encode_digest(&request.source_outcome_digest()),
-        "reservation_request_id": request.reservation_request_id(),
-        "request_digest": encode_digest(request.request_digest().as_bytes()),
-    })
-}
-
-pub(crate) fn retirement_grant_json(grant: HomeTransferReservationRetirementGrant) -> Value {
-    json!({
-        "issuer": grant.issuer().into_uuid(),
-        "request_digest": encode_digest(grant.request_digest().as_bytes()),
-        "issued_at_ms": grant.issued_at().get(),
-        "expires_at_ms": grant.expires_at().get(),
-    })
-}
-
-pub(crate) fn retirement_record_json(record: &HomeTransferReservationRetirementRecord) -> Value {
-    json!({
-        "request": retirement_request_json(record.request()),
-        "issuer": record.issuer().into_uuid(),
-        "observed_at_ms": record.observed_at().get(),
-        "grant_issued_at_ms": record.grant_issued_at().get(),
-        "grant_expires_at_ms": record.grant_expires_at().get(),
-        "source_inventory_digest": encode_digest(record.source_inventory_digest()),
-        "reservation_digest": encode_digest(record.reservation_digest()),
-        "receipt_digest": encode_digest(record.receipt_digest()),
-    })
-}
-
-pub(crate) fn decode_retirement_request_json(
-    payload: &Value,
-) -> Result<HomeTransferReservationRetirementRequest, ForgeError> {
-    let body: RetirementRequestBody =
-        super::super::parse_body(payload, "Home reservation retirement request is invalid")?;
-    let request = decode_retirement_request(&body)?;
-    if retirement_request_json(&request) != *payload {
-        return Err(ForgeError::invalid_input(
-            "Home reservation retirement request is not canonical",
-        ));
-    }
-    Ok(request)
-}
-
-pub(crate) fn decode_retirement_grant_json(
-    payload: &Value,
-) -> Result<HomeTransferReservationRetirementGrant, ForgeError> {
-    let body: RetirementGrantBody =
-        super::super::parse_body(payload, "Home reservation retirement grant is invalid")?;
-    let grant = decode_retirement_grant(&body)?;
-    if retirement_grant_json(grant) != *payload {
-        return Err(ForgeError::invalid_input(
-            "Home reservation retirement grant is not canonical",
-        ));
-    }
-    Ok(grant)
-}
-
-pub(crate) fn decode_retirement_record_json(
-    payload: &Value,
-) -> Result<HomeTransferReservationRetirementRecord, ForgeError> {
-    if !exact_fields(
-        payload,
-        &[
-            "request",
-            "issuer",
-            "observed_at_ms",
-            "grant_issued_at_ms",
-            "grant_expires_at_ms",
-            "source_inventory_digest",
-            "reservation_digest",
-            "receipt_digest",
-        ],
-    ) {
-        return Err(ForgeError::invalid_input(
-            "Home reservation retirement record fields are invalid",
-        ));
-    }
-    let wire: RetirementRecordWire = serde_json::from_value(payload.clone())
-        .map_err(|_| ForgeError::invalid_input("Home reservation retirement record is invalid"))?;
-    let request = decode_retirement_request_json(&wire.request)?;
-    let record = HomeTransferReservationRetirementRecord::from_parts(
-        &HomeTransferReservationRetirementRecordParts {
-            request,
-            issuer: OrchestrationIssuerId::from_uuid(wire.issuer),
-            observed_at: decode_timestamp(wire.observed_at_ms)?,
-            grant_issued_at: decode_timestamp(wire.grant_issued_at_ms)?,
-            grant_expires_at: decode_timestamp(wire.grant_expires_at_ms)?,
-            source_inventory_digest: decode_canonical_digest(
-                &wire.source_inventory_digest,
-                "source_inventory_digest",
-            )?,
-            reservation_digest: decode_canonical_digest(
-                &wire.reservation_digest,
-                "reservation_digest",
-            )?,
-            receipt_digest: decode_canonical_digest(&wire.receipt_digest, "receipt_digest")?,
-        },
-    )
-    .map_err(|_| ForgeError::invalid_input("Home reservation retirement record is inconsistent"))?;
-    if retirement_record_json(&record) != *payload {
-        return Err(ForgeError::invalid_input(
-            "Home reservation retirement record is not canonical",
-        ));
-    }
-    Ok(record)
 }
 
 fn decode_prepare(
@@ -499,58 +274,6 @@ fn decode_request(body: RequestBody) -> Result<HomeTransferSourceRequest, ForgeE
     Ok(request)
 }
 
-fn decode_retirement_request(
-    body: &RetirementRequestBody,
-) -> Result<HomeTransferReservationRetirementRequest, ForgeError> {
-    let scope = decode_source_scope(&body.scope)?;
-    let source_request_digest = HomeTransferSourceRequestDigest::from_bytes(
-        decode_canonical_digest(&body.source_request_digest, "source_request_digest")?,
-    );
-    let source_outcome_digest =
-        decode_canonical_digest(&body.source_outcome_digest, "source_outcome_digest")?;
-    let request = HomeTransferReservationRetirementRequest::new(
-        scope,
-        body.preparation_id,
-        source_request_digest,
-        source_outcome_digest,
-        body.reservation_request_id,
-    )
-    .map_err(|_| ForgeError::invalid_input("Home reservation retirement request is invalid"))?;
-    let expected_digest = decode_canonical_digest(&body.request_digest, "request_digest")?;
-    if request.request_digest().as_bytes() != &expected_digest {
-        return Err(ForgeError::invalid_input(
-            "Home reservation retirement request digest does not match its canonical fields",
-        ));
-    }
-    Ok(request)
-}
-
-fn decode_retirement_grant(
-    body: &RetirementGrantBody,
-) -> Result<HomeTransferReservationRetirementGrant, ForgeError> {
-    HomeTransferReservationRetirementGrant::new(
-        OrchestrationIssuerId::from_uuid(require_non_nil(body.issuer, "grant issuer")?),
-        HomeTransferReservationRetirementRequestDigest::from_bytes(decode_canonical_digest(
-            &body.request_digest,
-            "grant request_digest",
-        )?),
-        decode_timestamp(body.issued_at_ms)?,
-        decode_timestamp(body.expires_at_ms)?,
-    )
-    .map_err(|_| ForgeError::invalid_input("Home reservation retirement grant is invalid"))
-}
-
-fn decode_source_scope(body: &SourceScopeBody) -> Result<HomeTransferSourceScope, ForgeError> {
-    HomeTransferSourceScope::new(
-        WorkspaceId::from_uuid(require_non_nil(body.workspace_id, "request workspace_id")?),
-        WorkspaceRevision::new(body.workspace_revision)
-            .map_err(|_| ForgeError::invalid_input("Home source workspace revision is invalid"))?,
-        ForgeBackendId::from_uuid(require_non_nil(body.backend_id, "request backend_id")?),
-        require_non_nil(body.destination_id, "request destination_id")?,
-    )
-    .map_err(|_| ForgeError::invalid_input("Home source scope is invalid"))
-}
-
 fn decode_grant(
     body: &GrantBody,
     expected_action: HomeTransferSourceAction,
@@ -583,30 +306,6 @@ fn decode_timestamp(value: i64) -> Result<TimestampMillis, ForgeError> {
     TimestampMillis::new(value).map_err(|_| ForgeError::invalid_input("timestamp is invalid"))
 }
 
-fn exact_fields(value: &Value, expected: &[&str]) -> bool {
-    let Some(object) = value.as_object() else {
-        return false;
-    };
-    object.len() == expected.len() && expected.iter().all(|field| object.contains_key(*field))
-}
-
-fn ensure_canonical_body<T>(
-    body: &T,
-    payload: &Value,
-    label: &'static str,
-) -> Result<(), ForgeError>
-where
-    T: Serialize,
-{
-    let canonical = serde_json::to_value(body).map_err(|_| ForgeError::internal())?;
-    if canonical != *payload {
-        return Err(ForgeError::invalid_input(format!(
-            "Home {label} body is not canonical"
-        )));
-    }
-    Ok(())
-}
-
 pub(crate) fn decode_digest(value: &str, label: &'static str) -> Result<[u8; 32], ForgeError> {
     if value.len() != 64 {
         return Err(ForgeError::invalid_input(format!(
@@ -620,16 +319,6 @@ pub(crate) fn decode_digest(value: &str, label: &'static str) -> Result<[u8; 32]
     if digest == [0; 32] {
         return Err(ForgeError::invalid_input(format!(
             "Home source {label} must be nonzero"
-        )));
-    }
-    Ok(digest)
-}
-
-fn decode_canonical_digest(value: &str, label: &'static str) -> Result<[u8; 32], ForgeError> {
-    let digest = decode_digest(value, label)?;
-    if encode_digest(&digest) != value {
-        return Err(ForgeError::invalid_input(format!(
-            "Home source {label} is not canonical lowercase hexadecimal"
         )));
     }
     Ok(digest)

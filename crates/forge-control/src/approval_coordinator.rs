@@ -477,24 +477,6 @@ enum ApprovalCoordinatorRequest {
         workspace_id: WorkspaceId,
         response: Response<usize>,
     },
-    StopWorkspaceDurable {
-        scope: ResolvedWorkspaceScope,
-        request: Box<forge_persistence::ExecutionStopRequest>,
-        response: Response<crate::execution_coordinator::OwnedWorkspaceExecutionStopObservation>,
-    },
-    StopWorkspaceIntent {
-        intent: Box<crate::WorkspaceStopIntent>,
-        response: Response<crate::OwnedWorkspaceExecutionStopObservation>,
-    },
-    ObserveWorkspaceStopIntent {
-        intent: Box<crate::WorkspaceStopIntent>,
-        response: Response<
-            Option<(
-                forge_persistence::ExecutionStopRecord,
-                forge_persistence::AuthorityStopReceipt,
-            )>,
-        >,
-    },
     StopActivity {
         workspace_id: WorkspaceId,
         activity_id: ActivityId,
@@ -674,89 +656,6 @@ impl ForgeApprovalCoordinatorClient {
             workspace_id,
             response,
         })
-    }
-
-    /// Stop only a Workspace already attached to this administrative owner.
-    /// A supplied scope/request cannot mint a cleanup permit or prove completion.
-    pub fn stop_workspace_durable(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        request: forge_persistence::ExecutionStopRequest,
-    ) -> Result<
-        crate::execution_coordinator::OwnedWorkspaceExecutionStopObservation,
-        ForgeApprovalCoordinatorError,
-    > {
-        self.submit_stop_workspace_durable(scope, request)?.recv()
-    }
-
-    pub fn submit_stop_workspace_durable(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        request: forge_persistence::ExecutionStopRequest,
-    ) -> Result<
-        PendingApproval<crate::execution_coordinator::OwnedWorkspaceExecutionStopObservation>,
-        ForgeApprovalCoordinatorError,
-    > {
-        self.submit_pending(
-            |response| ApprovalCoordinatorRequest::StopWorkspaceDurable {
-                scope,
-                request: Box::new(request),
-                response,
-            },
-        )
-    }
-
-    pub fn stop_workspace_intent(
-        &self,
-        intent: crate::WorkspaceStopIntent,
-    ) -> Result<crate::OwnedWorkspaceExecutionStopObservation, ForgeApprovalCoordinatorError> {
-        self.submit_stop_workspace_intent(intent)?.recv()
-    }
-
-    pub fn submit_stop_workspace_intent(
-        &self,
-        intent: crate::WorkspaceStopIntent,
-    ) -> Result<
-        PendingApproval<crate::OwnedWorkspaceExecutionStopObservation>,
-        ForgeApprovalCoordinatorError,
-    > {
-        self.submit_pending(|response| ApprovalCoordinatorRequest::StopWorkspaceIntent {
-            intent: Box::new(intent),
-            response,
-        })
-    }
-
-    pub fn observe_workspace_stop_intent(
-        &self,
-        intent: crate::WorkspaceStopIntent,
-    ) -> Result<
-        Option<(
-            forge_persistence::ExecutionStopRecord,
-            forge_persistence::AuthorityStopReceipt,
-        )>,
-        ForgeApprovalCoordinatorError,
-    > {
-        self.submit_observe_workspace_stop_intent(intent)?.recv()
-    }
-
-    pub fn submit_observe_workspace_stop_intent(
-        &self,
-        intent: crate::WorkspaceStopIntent,
-    ) -> Result<
-        PendingApproval<
-            Option<(
-                forge_persistence::ExecutionStopRecord,
-                forge_persistence::AuthorityStopReceipt,
-            )>,
-        >,
-        ForgeApprovalCoordinatorError,
-    > {
-        self.submit_pending(
-            |response| ApprovalCoordinatorRequest::ObserveWorkspaceStopIntent {
-                intent: Box::new(intent),
-                response,
-            },
-        )
     }
 
     pub fn submit_stop_workspace(
@@ -1049,22 +948,6 @@ impl ApprovalRuntime {
                 response,
             } => {
                 let result = self.stop_workspace(workspace_id);
-                let _ignored = response.send(result);
-            }
-            ApprovalCoordinatorRequest::StopWorkspaceDurable {
-                scope,
-                request,
-                response,
-            } => {
-                let result = self.stop_workspace_durable(&scope, *request);
-                let _ignored = response.send(result);
-            }
-            ApprovalCoordinatorRequest::StopWorkspaceIntent { intent, response } => {
-                let result = self.stop_workspace_intent(&intent);
-                let _ignored = response.send(result);
-            }
-            ApprovalCoordinatorRequest::ObserveWorkspaceStopIntent { intent, response } => {
-                let result = self.observe_workspace_stop_intent(&intent);
                 let _ignored = response.send(result);
             }
             ApprovalCoordinatorRequest::StopActivity {
@@ -2047,108 +1930,6 @@ impl ApprovalRuntime {
         Ok((plan, PendingCleanupPhase::Apply))
     }
 
-    fn owned_stop_permit(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<ApprovalCleanupPermit, ForgeApprovalCoordinatorError> {
-        if self.known_scopes.get(&scope.workspace_id()) != Some(scope) {
-            return Err(ForgeApprovalCoordinatorError::AttributionMismatch);
-        }
-        let permit = self
-            .cleanup_permits
-            .get(&scope.workspace_id())
-            .ok_or(ForgeApprovalCoordinatorError::AttributionMismatch)?;
-        if permit.scope() != scope {
-            return Err(ForgeApprovalCoordinatorError::AttributionMismatch);
-        }
-        Ok(permit.clone())
-    }
-
-    fn validate_workspace_stop_intent(
-        &self,
-        intent: &crate::WorkspaceStopIntent,
-    ) -> Result<ApprovalCleanupPermit, ForgeApprovalCoordinatorError> {
-        let permit = self.owned_stop_permit(intent.scope())?;
-        // Provider resolution verifies logical identity, not Workspace permission.
-        // The original owner/permit above is the administrative authority.
-        let _session = self
-            .control
-            .agent_session_resolve(crate::AgentSessionResolveRequest {
-                session_id: intent.session_id(),
-                principal: intent.principal(),
-            })
-            .map_err(ForgeApprovalCoordinatorError::WorkspaceStopValidation)?;
-        Ok(permit)
-    }
-
-    fn stop_workspace_intent(
-        &mut self,
-        intent: &crate::WorkspaceStopIntent,
-    ) -> Result<crate::OwnedWorkspaceExecutionStopObservation, ForgeApprovalCoordinatorError> {
-        let _permit = self.validate_workspace_stop_intent(intent)?;
-        let request = intent.execution_request(current_timestamp_millis()?);
-        self.stop_workspace_durable(intent.scope(), request)
-    }
-
-    fn observe_workspace_stop_intent(
-        &self,
-        intent: &crate::WorkspaceStopIntent,
-    ) -> Result<
-        Option<(
-            forge_persistence::ExecutionStopRecord,
-            forge_persistence::AuthorityStopReceipt,
-        )>,
-        ForgeApprovalCoordinatorError,
-    > {
-        let permit = self.validate_workspace_stop_intent(intent)?;
-        let request = intent.execution_request(current_timestamp_millis()?);
-        let context = self.control.prepare_owned_execution_stop_context(
-            permit,
-            self.cleanup_owner,
-            request,
-        )?;
-        self.control
-            .observe_owned_execution_stop_context(context)
-            .map_err(Into::into)
-    }
-
-    fn stop_workspace_durable(
-        &mut self,
-        scope: &ResolvedWorkspaceScope,
-        request: forge_persistence::ExecutionStopRequest,
-    ) -> Result<
-        crate::execution_coordinator::OwnedWorkspaceExecutionStopObservation,
-        ForgeApprovalCoordinatorError,
-    > {
-        let workspace_id = scope.workspace_id();
-        if request.workspace_id() != workspace_id
-            || self.known_scopes.get(&workspace_id) != Some(scope)
-        {
-            return Err(ForgeApprovalCoordinatorError::AttributionMismatch);
-        }
-        // Do not replace an unresolved cleanup/expiry cohort with a new stop.
-        if self
-            .pending_cleanup
-            .keys()
-            .any(|(id, _)| *id == workspace_id)
-            || self.pending_expiry.contains_key(&workspace_id)
-        {
-            return Err(ForgeApprovalCoordinatorError::CleanupIncomplete);
-        }
-        let permit = self.owned_stop_permit(scope)?;
-        let observation =
-            self.execution
-                .stop_owned_workspace_durable(permit, self.cleanup_owner, request)?;
-        // The validated authority receipt permits removing transient payloads;
-        // keep original ownership for exact replay and unresolved native closure.
-        self.auto_preferences.remove(&workspace_id);
-        self.pending
-            .retain(|_, payload| payload.scope.workspace_id() != workspace_id);
-        self.auto_scopes
-            .retain(|_, scope| scope.workspace_id() != workspace_id);
-        Ok(observation)
-    }
-
     fn stop_workspace(
         &mut self,
         workspace_id: WorkspaceId,
@@ -3011,86 +2792,6 @@ mod tests {
     }
 
     #[test]
-    fn owned_stop_requires_prior_attachment_and_replays_original_receipt_after_disable()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut fixture = ExpiryRuntimeFixture::new()?;
-        let control = fixture.control.take().ok_or("fixture control missing")?;
-        let (client, mut worker) = crate::ForgeControlWorker::start(control)?;
-        let mut execution = ForgeExecutionCoordinator::start(client.clone(), 1)?;
-        let (_sender, receiver) = mpsc::sync_channel(1);
-        let mut runtime = super::ApprovalRuntime::new(
-            client.clone(),
-            execution.client(),
-            receiver,
-            Arc::new(AtomicBool::new(true)),
-        );
-        let request = forge_persistence::ExecutionStopRequest::new(
-            id(0xE290),
-            fixture.scope.workspace_id(),
-            id(0xE291),
-            forge_domain::RuntimeInstanceId::from_uuid(id(0xE292)),
-            [0x92; 32],
-            TimestampMillis::new(20)?,
-        );
-        let flow = (|| -> Result<(), Box<dyn std::error::Error>> {
-            assert!(matches!(
-                runtime.stop_workspace_durable(&fixture.scope, request),
-                Err(ForgeApprovalCoordinatorError::AttributionMismatch)
-            ));
-            assert!(runtime.cleanup_permits.is_empty());
-            runtime.attach_workspace(&fixture.scope)?;
-            let original = runtime
-                .cleanup_permits
-                .get(&fixture.scope.workspace_id())
-                .ok_or("permit missing")?
-                .clone();
-            client.set_location_state(forge_domain::SetLocationState::new(
-                fixture.scope.locator().location_id(),
-                LocationRevision::INITIAL,
-                forge_domain::LocationState::Disabled,
-                TimestampMillis::new(21)?,
-            ))?;
-            let before_capture = super::current_timestamp_millis()?;
-            let first = runtime.stop_workspace_durable(&fixture.scope, request)?;
-            let after_capture = super::current_timestamp_millis()?;
-            assert!(first.record().created_at() >= before_capture);
-            assert!(first.record().created_at() <= after_capture);
-            assert_ne!(first.record().created_at(), request.observed_at());
-            assert_eq!(first.authority().observed_at(), first.record().created_at());
-            assert_eq!(
-                first.record().status(),
-                forge_persistence::ExecutionStopStatus::Completed
-            );
-            assert_eq!(first.authority().targets().len(), 2);
-            assert!(matches!(first.native_result(), Some(Ok(0))));
-            let retry = runtime.stop_workspace_durable(&fixture.scope, request)?;
-            assert_eq!(retry.record(), first.record());
-            assert_eq!(retry.authority(), first.authority());
-            assert_eq!(
-                runtime.cleanup_permits.get(&fixture.scope.workspace_id()),
-                Some(&original)
-            );
-            assert_eq!(
-                fixture.read_states()?,
-                (
-                    forge_domain::ApprovalRequestState::Expired,
-                    forge_domain::ApprovalRequestState::Expired,
-                )
-            );
-            Ok(())
-        })();
-        drop(runtime);
-        let native_shutdown = execution.shutdown();
-        drop(client);
-        let worker_shutdown = worker.shutdown();
-        fixture.finish()?;
-        flow?;
-        let _native = native_shutdown?;
-        worker_shutdown?;
-        Ok(())
-    }
-
-    #[test]
     fn shutdown_error_still_joins_the_owned_worker() -> Result<(), Box<dyn std::error::Error>> {
         use std::sync::{
             Arc,
@@ -3565,8 +3266,6 @@ pub enum ForgeApprovalCoordinatorError {
     InternalInvariant,
     #[error(transparent)]
     Control(#[from] ControlClientError),
-    #[error("Workspace stop logical identity validation failed before effects")]
-    WorkspaceStopValidation(#[source] ControlClientError),
     #[error(transparent)]
     Execution(#[from] ForgeExecutionCoordinatorError),
 }
@@ -3576,7 +3275,6 @@ impl ForgeApprovalCoordinatorError {
     pub fn view(&self) -> crate::ControlErrorView {
         use crate::{ControlErrorCode as Code, ControlErrorView as View};
         match self {
-            Self::WorkspaceStopValidation(error) => View::not_admitted(error.view().code()),
             Self::Control(error) => error.view().after_admission(),
             Self::Execution(error) => error.view().after_admission(),
             Self::QueueFull => View::retryable_admission(),

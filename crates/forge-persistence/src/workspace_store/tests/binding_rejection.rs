@@ -84,14 +84,6 @@ fn rejection_records_replays_reads_back_and_blocks_only_until_valid_settlement()
     )?;
     let reservation = store.reserve_agent_binding(&freeze, &reservation_request, timestamp(11)?)?;
     let delegation = store.delegate_agent_operations(&freeze, [0x31; 32], timestamp(20)?)?;
-    assert_eq!(
-        crate::workspace_store::expired_activity_recovery::first_blocker(
-            &store.connection,
-            workspace.id(),
-            activity_id,
-        )?,
-        Some(forge_domain::ExpiredActivityRecoveryBlocker::PendingBindingActivation)
-    );
     let native = rejection_request(
         &store,
         &workspace,
@@ -149,14 +141,6 @@ fn rejection_records_replays_reads_back_and_blocks_only_until_valid_settlement()
     assert!(
         activation_after_rejection.is_err(),
         "activation trigger allowed a settled rejection"
-    );
-    assert_eq!(
-        crate::workspace_store::expired_activity_recovery::first_blocker(
-            &store.connection,
-            workspace.id(),
-            activity_id,
-        )?,
-        None
     );
 
     let mut replay_clock_called = false;
@@ -219,15 +203,6 @@ fn rejection_records_replays_reads_back_and_blocks_only_until_valid_settlement()
         reopened
             .agent_binding_rejection(reservation_request.request_id())
             .is_err()
-    );
-    assert!(
-        crate::workspace_store::expired_activity_recovery::first_blocker(
-            &reopened.connection,
-            workspace.id(),
-            activity_id,
-        )
-        .is_err(),
-        "corrupt rejection must not clear a recovery blocker"
     );
     reopened.connection.execute(
         "UPDATE agent_binding_rejections SET receipt_digest=?1 WHERE request_id=?2",
@@ -397,7 +372,6 @@ fn schema_v64_to_v65_recreates_rejection_objects_without_losing_activation_histo
         "DROP TRIGGER IF EXISTS agent_binding_activations_block_rejection;
          DROP TRIGGER IF EXISTS agent_binding_rejections_block_activation;
          DROP TABLE IF EXISTS agent_binding_rejections;
-         DROP TABLE unstarted_activity_continuation_receipts;
          PRAGMA user_version = 64;",
     )?;
     drop(store);

@@ -151,9 +151,7 @@ async fn assert_remote_session_outage(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The Orchestration process is the only live session-read authority for
     // the child backend. Stopping it must fail every exact execution command.
-    let cut = work_cut_outage::prepare_while_live(backend_address, fixture).await?;
     session_authority.shutdown(CHILD_SHUTDOWN_TIMEOUT).await?;
-    work_cut_outage::assert_after_provider_shutdown(backend_address, fixture, &cut).await?;
     assert!(
         catalog_path.is_file(),
         "the controlled session catalog vanished"

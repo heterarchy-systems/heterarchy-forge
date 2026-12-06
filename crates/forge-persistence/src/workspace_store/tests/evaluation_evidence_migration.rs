@@ -20,11 +20,7 @@ fn schema_v69_migrates_without_fabricating_evaluation_provenance()
             .connection
             .execute_batch(&format!("DROP {kind} IF EXISTS {name}"))?;
     }
-    store.connection.pragma_update(
-        None,
-        "user_version",
-        PREVIOUS_EVALUATION_EVIDENCE_SCHEMA_VERSION,
-    )?;
+    store.connection.pragma_update(None, "user_version", 69)?;
     drop(store);
 
     let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("Workspace missing")?;

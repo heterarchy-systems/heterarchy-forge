@@ -10,23 +10,21 @@ use forge_control::{
     AgentBindingReserveReferenceRequest, AgentDepartureReconcileDestinationRequest,
     AgentDepartureReconcileReadRequest, AgentDepartureReconcileRequest,
     AgentOperationsDelegateReferenceRequest, AgentOperationsDelegationReadRequest,
-    AgentOperationsDelegationReference, AgentOperationsFreezeReference,
-    AgentSessionReconcileDestinationRequest, AgentSessionReconcileReadRequest,
-    AgentSessionReconcileRequest, ForgeControlClient, ResolvedWorkspaceScope,
+    AgentOperationsDelegationReference, AgentOperationsFreezeReference, ForgeControlClient,
+    ResolvedWorkspaceScope,
 };
 use forge_domain::{
     ActivityCoordinatorActor, ActivityCoordinatorRevision, ActivityId, AgentDeclaredRole,
     AgentDisplayName, AgentEventId, AgentFocusNode, AgentHandoff, AgentInstanceId,
     AgentInstanceRevision, AgentSessionId, AgentTransportKind, AuthenticatedPrincipal,
-    BindExistingAgentSession, CoordinationSnapshot, DagHeadRevision, DagNodeId, DagNodeRevision,
-    DagRevisionNumber, GoalAttribution, GoalId, GoalRevision, OrchestrationIssuerId,
-    TimestampMillis, WorkspaceId,
+    CoordinationSnapshot, DagHeadRevision, DagNodeId, DagNodeRevision, DagRevisionNumber,
+    GoalAttribution, GoalId, GoalRevision, OrchestrationIssuerId, TimestampMillis, WorkspaceId,
 };
 use forge_persistence::{
     AgentBindingActivation, AgentBindingActivationRequest, AgentBindingReservation,
     AgentBindingReservationRequest, AgentDepartureCommand, AgentDepartureKind,
     AgentDepartureReconciliation, AgentDepartureReconciliationRequest, AgentOperationsDelegation,
-    AgentOperationsFreezeState, AgentSessionReconciliation, AgentSessionReconciliationRequest,
+    AgentOperationsFreezeState,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -92,14 +90,6 @@ pub enum BindingLifecycleRequest {
         session_id: AgentSessionId,
         principal: AuthenticatedPrincipal,
     },
-    AgentSessionReconcile {
-        reconciliation: AgentSessionReconciliationRequest,
-    },
-    AgentSessionReconciliationGet {
-        request_id: Uuid,
-        session_id: AgentSessionId,
-        principal: AuthenticatedPrincipal,
-    },
     AgentDepartureReconcile {
         reconciliation: AgentDepartureReconciliationRequest,
     },
@@ -120,8 +110,6 @@ impl BindingLifecycleRequest {
             Self::AgentBindingReservationGet { .. } => CommandOp::AgentBindingReservationGet,
             Self::AgentBindingActivate { .. } => CommandOp::AgentBindingActivate,
             Self::AgentBindingActivationGet { .. } => CommandOp::AgentBindingActivationGet,
-            Self::AgentSessionReconcile { .. } => CommandOp::AgentSessionReconcile,
-            Self::AgentSessionReconciliationGet { .. } => CommandOp::AgentSessionReconciliationGet,
             Self::AgentDepartureReconcile { .. } => CommandOp::AgentDepartureReconcile,
             Self::AgentDepartureReconciliationGet { .. } => {
                 CommandOp::AgentDepartureReconciliationGet
@@ -171,15 +159,6 @@ pub(super) fn readback_hint(
             request_id: activation.request_id(),
             session_id: (*session_id).into_uuid(),
         }),
-        BindingLifecycleRequest::AgentSessionReconcile { reconciliation } => {
-            let command = reconciliation.command();
-            Some(crate::error::ReadbackHint::AgentSessionReconciliation {
-                workspace_id,
-                destination_id,
-                request_id: reconciliation.request_id(),
-                session_id: command.session_id().into_uuid(),
-            })
-        }
         BindingLifecycleRequest::AgentDepartureReconcile { reconciliation } => {
             Some(crate::error::ReadbackHint::AgentDepartureReconciliation {
                 workspace_id,
@@ -191,7 +170,6 @@ pub(super) fn readback_hint(
         BindingLifecycleRequest::AgentOperationsDelegationGet { .. }
         | BindingLifecycleRequest::AgentBindingReservationGet { .. }
         | BindingLifecycleRequest::AgentBindingActivationGet { .. }
-        | BindingLifecycleRequest::AgentSessionReconciliationGet { .. }
         | BindingLifecycleRequest::AgentDepartureReconciliationGet { .. } => None,
     }
 }
@@ -312,38 +290,6 @@ struct ActivationGetBody {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SessionReconcileBody {
-    scope: ScopeDto,
-    issuer_id: Uuid,
-    destination_id: Uuid,
-    reconciliation: SessionReconciliationDto,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SessionReconciliationDto {
-    request_id: Uuid,
-    activity_id: Uuid,
-    agent_id: Uuid,
-    session_id: Uuid,
-    principal: PrincipalDto,
-    expected_agent_revision: i64,
-    observed_at_ms: i64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SessionReconciliationGetBody {
-    scope: ScopeDto,
-    issuer_id: Uuid,
-    destination_id: Uuid,
-    request_id: Uuid,
-    session_id: Uuid,
-    principal: PrincipalDto,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct DepartureReconcileBody {
     scope: ScopeDto,
     issuer_id: Uuid,
@@ -421,8 +367,6 @@ pub(super) fn parse(op: CommandOp, payload: &Value) -> Result<BindingLifecycleCo
         CommandOp::AgentBindingReservationGet => parse_reservation_get(payload),
         CommandOp::AgentBindingActivate => parse_activate(payload),
         CommandOp::AgentBindingActivationGet => parse_activation_get(payload),
-        CommandOp::AgentSessionReconcile => parse_session_reconcile(payload),
-        CommandOp::AgentSessionReconciliationGet => parse_session_reconciliation_get(payload),
         CommandOp::AgentDepartureReconcile => parse_departure_reconcile(payload),
         CommandOp::AgentDepartureReconciliationGet => parse_departure_reconciliation_get(payload),
         _ => Err(ForgeError::invalid_input(
@@ -536,41 +480,6 @@ fn parse_activation_get(payload: &Value) -> Result<BindingLifecycleCommand, Forg
         request: BindingLifecycleRequest::AgentBindingActivationGet {
             request_id: require_id(body.request_id, "activation request id")?,
             session_id: decode_session_id(body.session_id, "activation session id")?,
-            principal: decode_principal(&body.principal)?,
-        },
-    })
-}
-
-fn parse_session_reconcile(payload: &Value) -> Result<BindingLifecycleCommand, ForgeError> {
-    let body: SessionReconcileBody =
-        super::parse_body(payload, "agent.session.reconcile payload is invalid")?;
-    let (scope, issuer_id, destination_id) =
-        decode_common(&body.scope, body.issuer_id, body.destination_id)?;
-    let reconciliation = decode_session_reconciliation(&body.reconciliation, scope.workspace_id())?;
-    Ok(BindingLifecycleCommand {
-        scope,
-        issuer_id,
-        destination_id,
-        request: BindingLifecycleRequest::AgentSessionReconcile { reconciliation },
-    })
-}
-
-fn parse_session_reconciliation_get(
-    payload: &Value,
-) -> Result<BindingLifecycleCommand, ForgeError> {
-    let body: SessionReconciliationGetBody = super::parse_body(
-        payload,
-        "agent.session.reconciliation_get payload is invalid",
-    )?;
-    let (scope, issuer_id, destination_id) =
-        decode_common(&body.scope, body.issuer_id, body.destination_id)?;
-    Ok(BindingLifecycleCommand {
-        scope,
-        issuer_id,
-        destination_id,
-        request: BindingLifecycleRequest::AgentSessionReconciliationGet {
-            request_id: require_id(body.request_id, "session reconciliation request id")?,
-            session_id: decode_session_id(body.session_id, "reconciliation session id")?,
             principal: decode_principal(&body.principal)?,
         },
     })
@@ -690,26 +599,6 @@ fn decode_activation(value: ActivationDto) -> Result<AgentBindingActivationReque
         decode_transport(value.transport),
     )
     .map_err(|_| ForgeError::invalid_input("agent binding activation is invalid"))
-}
-
-fn decode_session_reconciliation(
-    value: &SessionReconciliationDto,
-    workspace_id: WorkspaceId,
-) -> Result<AgentSessionReconciliationRequest, ForgeError> {
-    let command = BindExistingAgentSession::new(
-        workspace_id,
-        decode_activity_id(value.activity_id, "session reconciliation activity id")?,
-        decode_agent_id(value.agent_id, "session reconciliation agent id")?,
-        decode_session_id(value.session_id, "session reconciliation session id")?,
-        decode_principal(&value.principal)?,
-        decode_agent_revision(value.expected_agent_revision)?,
-        decode_timestamp(value.observed_at_ms)?,
-    );
-    AgentSessionReconciliationRequest::new(
-        require_id(value.request_id, "session reconciliation request id")?,
-        command,
-    )
-    .map_err(|_| ForgeError::invalid_input("agent session reconciliation is invalid"))
 }
 
 fn decode_departure_reconciliation(
@@ -1000,21 +889,6 @@ fn execute_request(
             *session_id,
             *principal,
         ),
-        BindingLifecycleRequest::AgentSessionReconcile { reconciliation } => {
-            execute_session_reconcile(client, &command.scope, trusted_destination, *reconciliation)
-        }
-        BindingLifecycleRequest::AgentSessionReconciliationGet {
-            request_id,
-            session_id,
-            principal,
-        } => execute_session_reconciliation_get(
-            client,
-            &command.scope,
-            trusted_destination,
-            *request_id,
-            *session_id,
-            *principal,
-        ),
         BindingLifecycleRequest::AgentDepartureReconcile { reconciliation } => {
             execute_departure_reconcile(client, &command.scope, trusted_destination, reconciliation)
         }
@@ -1151,46 +1025,6 @@ fn execute_activation_get(
         .map_err(|error| super::forge_error_of_client(&error))?;
     match receipt {
         Some(receipt) => project_activation(scope, destination_id, &receipt),
-        None => not_found(scope, destination_id),
-    }
-}
-
-fn execute_session_reconcile(
-    client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
-    destination_id: Uuid,
-    reconciliation: AgentSessionReconciliationRequest,
-) -> ValueResult {
-    let receipt = client
-        .reconcile_agent_session_destination(AgentSessionReconcileDestinationRequest {
-            request: AgentSessionReconcileRequest {
-                scope: scope.clone(),
-                reconciliation,
-            },
-            destination_id,
-        })
-        .map_err(|error| super::forge_error_of_client(&error))?;
-    project_session_reconciliation(scope, destination_id, &receipt)
-}
-
-fn execute_session_reconciliation_get(
-    client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
-    destination_id: Uuid,
-    request_id: Uuid,
-    session_id: AgentSessionId,
-    principal: AuthenticatedPrincipal,
-) -> ValueResult {
-    let receipt = client
-        .agent_session_reconciliation(AgentSessionReconcileReadRequest {
-            scope: scope.clone(),
-            request_id,
-            session_id,
-            principal,
-        })
-        .map_err(|error| super::forge_error_of_client(&error))?;
-    match receipt {
-        Some(receipt) => project_session_reconciliation(scope, destination_id, &receipt),
         None => not_found(scope, destination_id),
     }
 }
@@ -1396,44 +1230,6 @@ fn project_activation(
     result.insert(
         "activated_at_ms".to_owned(),
         json!(receipt.activated_at().get()),
-    );
-    Ok(Value::Object(result))
-}
-
-fn project_session_reconciliation(
-    scope: &ResolvedWorkspaceScope,
-    destination_id: Uuid,
-    receipt: &AgentSessionReconciliation,
-) -> ValueResult {
-    ensure_workspace(scope, receipt.workspace_id())?;
-    ensure_destination(receipt.destination_id(), destination_id)?;
-    let mut result = base_projection(scope, destination_id, true)?;
-    result.insert(
-        "workspace_id".to_owned(),
-        json!(receipt.workspace_id().into_uuid()),
-    );
-    result.insert("migration_id".to_owned(), json!(receipt.migration_id()));
-    result.insert("request_id".to_owned(), json!(receipt.request_id()));
-    result.insert(
-        "activity_id".to_owned(),
-        json!(receipt.activity_id().into_uuid()),
-    );
-    result.insert("agent_id".to_owned(), json!(receipt.agent_id().into_uuid()));
-    result.insert(
-        "session_id".to_owned(),
-        json!(receipt.session_id().into_uuid()),
-    );
-    result.insert(
-        "expected_agent_revision".to_owned(),
-        json!(receipt.expected_agent_revision().get()),
-    );
-    result.insert(
-        "result_agent_revision".to_owned(),
-        json!(receipt.result_agent_revision().get()),
-    );
-    result.insert(
-        "reconciled_at_ms".to_owned(),
-        json!(receipt.reconciled_at().get()),
     );
     Ok(Value::Object(result))
 }

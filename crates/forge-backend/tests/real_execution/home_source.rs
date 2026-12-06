@@ -16,9 +16,6 @@ use super::binding_lifecycle::{HttpBindingFixture, open_command_without_read};
 use super::lease_readback::{post_ok, scope_json};
 use super::*;
 
-#[path = "home_source/retirement.rs"]
-mod retirement;
-
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

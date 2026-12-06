@@ -214,7 +214,6 @@ struct ParticipationBaselines {
     presence: i64,
     events: i64,
     inbox: i64,
-    outbox: i64,
 }
 
 fn participation_baselines(fixture: &Fixture) -> TestResult<ParticipationBaselines> {
@@ -223,10 +222,6 @@ fn participation_baselines(fixture: &Fixture) -> TestResult<ParticipationBaselin
         presence: count(&connection, "SELECT COUNT(*) FROM agent_presence")?,
         events: count(&connection, "SELECT COUNT(*) FROM agent_events")?,
         inbox: count(&connection, "SELECT COUNT(*) FROM agent_inbox")?,
-        outbox: count(
-            &connection,
-            "SELECT COUNT(*) FROM agent_effect_outbox_transitions",
-        )?,
     };
     drop(connection);
     Ok(baselines)
@@ -251,14 +246,6 @@ fn assert_participation_unchanged(
         count(&connection, "SELECT COUNT(*) FROM agent_inbox")?,
         baselines.inbox,
         "inbox receipts are Orchestration-owned"
-    );
-    assert_eq!(
-        count(
-            &connection,
-            "SELECT COUNT(*) FROM agent_effect_outbox_transitions"
-        )?,
-        baselines.outbox,
-        "membership transition facts are Orchestration-owned"
     );
     Ok(())
 }
@@ -721,46 +708,32 @@ fn delegated_handoff_fences_roll_back_without_partial_facts() -> TestResult {
 fn drop_post_v38_schema_objects(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     crate::evaluation_schema_fixture::remove_empty_evaluation_schema(conn)?;
     conn.execute_batch(
-        "DROP TABLE IF EXISTS unstarted_activity_continuation_receipts;
-        DROP TRIGGER IF EXISTS agent_binding_activations_block_rejection;
+        "DROP TRIGGER IF EXISTS agent_binding_activations_block_rejection;
         DROP TRIGGER IF EXISTS agent_binding_rejections_block_activation;
         DROP TABLE IF EXISTS agent_binding_rejections;
-        DROP TABLE IF EXISTS expired_activity_recovery_agents;
-        DROP INDEX IF EXISTS expired_activity_recovery_receipts_successor_uidx;
-        DROP TABLE IF EXISTS expired_activity_recovery_receipts;
-        DROP TABLE root_recovery_delegation_receipts;
-        DROP TABLE recovery_run_executions;
-        DROP TABLE recovery_run_activities;
-        DROP TABLE recovery_runs;
-        DROP TABLE workspace_root_recovery_receipts;",
+        DROP TABLE IF EXISTS recovery_run_executions;
+        DROP TABLE IF EXISTS recovery_run_activities;
+        DROP TABLE IF EXISTS recovery_runs;
+        DROP TRIGGER IF EXISTS agent_assignment_offer_seals_no_delete;
+        DROP TRIGGER IF EXISTS agent_assignment_offer_seals_no_update;
+        DROP TABLE IF EXISTS agent_assignment_offer_seals;",
     )?;
-    for (kind, name) in crate::workspace_effect_fact_outbox::base_schema_objects()
+    for (kind, name) in crate::workspace_effect_fact_outbox::schema_objects()
         .into_iter()
-        .chain(crate::workspace_effect_fact_outbox::change_set_schema_objects())
-        .chain(crate::workspace_effect_fact_outbox::work_credit_schema_objects())
-        .chain(crate::workspace_effect_fact_outbox::assignment_offered_schema_objects())
-        .chain(crate::workspace_effect_fact_outbox::assignment_submitted_schema_objects())
         .chain(crate::workspace_semantic_events::schema_objects())
         .chain(crate::workspace_admission_envelopes::schema_objects())
         .chain(crate::workspace_goal_mutations::schema_objects())
-        .chain(crate::workspace_coordinator_recovery::schema_objects())
         .chain(crate::workspace_goal_creation_watermarks::schema_objects())
-        .chain(crate::workspace_agent_assignments::offer_seal_schema_objects())
-        .chain(crate::workspace_work_cuts::schema_objects())
-        .chain(crate::workspace_work_cuts::continuation_schema_objects())
-        .chain(crate::workspace_execution_stops::schema_objects())
-        .chain(crate::workspace_approvals::cleanup::stop_receipts::schema_objects())
         .chain(crate::workspace_executions::native_closure::schema_objects())
-        .chain(crate::workspace_execution_stops::settlement::schema_objects())
         .rev()
     {
-        conn.execute_batch(&format!("DROP {kind} {name}"))?;
+        conn.execute_batch(&format!("DROP {kind} IF EXISTS {name}"))?;
     }
     for (kind, name) in crate::workspace_agent_migration::approval_authority_schema_objects()
         .into_iter()
         .rev()
     {
-        conn.execute_batch(&format!("DROP {kind} {name}"))?;
+        conn.execute_batch(&format!("DROP {kind} IF EXISTS {name}"))?;
     }
     Ok(())
 }

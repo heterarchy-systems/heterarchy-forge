@@ -5,20 +5,6 @@ use forge_domain::{ActivityId, ApprovalRequestId, ExecutionId, FileEntryKind, Wr
 
 const PROJECTION_RESYNC_REQUIRED_SUMMARY: &str = "the operational projection cannot continue from its durable source cursor and requires resynchronization";
 
-/// Recognize only a real Home fence carried through a `WorkCut` boundary.
-/// Other Home failures and ordinary election-cut conflicts keep their existing
-/// persistence/conflict classification.
-pub(crate) fn is_home_transfer_cut_fence(error: &forge_persistence::WorkCutError) -> bool {
-    matches!(
-        error,
-        forge_persistence::WorkCutError::HomeTransfer(source)
-            if matches!(
-                source.as_ref(),
-                forge_persistence::HomeTransferStoreError::Fenced { .. }
-            )
-    )
-}
-
 /// Stable machine-readable application-control error category.
 ///
 /// Detailed codes and their derived guidance are remote-safe. Underlying
@@ -78,9 +64,6 @@ pub enum ControlErrorCode {
     DagNotFound = 1860,
     DagConflict = 1861,
     RecoveryLeaseConflict = 1870,
-    CheckpointNotFound = 1871,
-    CheckpointStateConflict = 1874,
-    CheckpointUnavailable = 1875,
     WriterLeaseNotFound = 1880,
     WriterLeaseConflict = 1881,
     WriterLeaseRecoveryRequired = 1882,
@@ -92,7 +75,6 @@ pub enum ControlErrorCode {
     AgentDagReplayConflict = 1895,
     CoordinatorNotFound = 1896,
     CoordinatorConflict = 1897,
-    WorkSelectionAmbiguous = 1898,
     HomeTransferFenced = 1899,
     AgentSessionNotFound = 1910,
     AgentSessionClosed = 1911,
@@ -157,9 +139,6 @@ impl ControlErrorCode {
             Self::DagNotFound => "CONTROL_DAG_NOT_FOUND",
             Self::DagConflict => "CONTROL_DAG_CONFLICT",
             Self::RecoveryLeaseConflict => "CONTROL_RECOVERY_LEASE_CONFLICT",
-            Self::CheckpointNotFound => "CONTROL_CHECKPOINT_NOT_FOUND",
-            Self::CheckpointStateConflict => "CONTROL_CHECKPOINT_STATE_CONFLICT",
-            Self::CheckpointUnavailable => "CONTROL_CHECKPOINT_UNAVAILABLE",
             Self::WriterLeaseNotFound => "CONTROL_WRITER_LEASE_NOT_FOUND",
             Self::WriterLeaseConflict => "CONTROL_WRITER_LEASE_CONFLICT",
             Self::WriterLeaseRecoveryRequired => "CONTROL_WRITER_LEASE_RECOVERY_REQUIRED",
@@ -171,7 +150,6 @@ impl ControlErrorCode {
             Self::AgentDagReplayConflict => "CONTROL_AGENT_DAG_REPLAY_CONFLICT",
             Self::CoordinatorNotFound => "CONTROL_COORDINATOR_NOT_FOUND",
             Self::CoordinatorConflict => "CONTROL_COORDINATOR_CONFLICT",
-            Self::WorkSelectionAmbiguous => "CONTROL_WORK_SELECTION_AMBIGUOUS",
             Self::HomeTransferFenced => "CONTROL_HOME_TRANSFER_FENCED",
             Self::AgentSessionNotFound => "CONTROL_AGENT_SESSION_NOT_FOUND",
             Self::AgentSessionClosed => "CONTROL_AGENT_SESSION_CLOSED",
@@ -250,13 +228,6 @@ impl ControlErrorCode {
             Self::RecoveryLeaseConflict => {
                 "the recovery-maintenance lease conflicts with durable state"
             }
-            Self::CheckpointNotFound => "the requested checkpoint was not found",
-            Self::CheckpointStateConflict => {
-                "the current path state differs from the checkpoint POST state"
-            }
-            Self::CheckpointUnavailable => {
-                "the checkpoint object store is unavailable for this workspace"
-            }
             Self::WriterLeaseNotFound => "the requested Writer Lease was not found",
             Self::WriterLeaseConflict => "the Writer Lease conflicts with durable source authority",
             Self::WriterLeaseRecoveryRequired => {
@@ -276,9 +247,6 @@ impl ControlErrorCode {
             }
             Self::CoordinatorNotFound => "the Activity planning Coordinator was not found",
             Self::CoordinatorConflict => "the Activity planning Coordinator fence conflicts",
-            Self::WorkSelectionAmbiguous => {
-                "multiple active Goal or DAG candidates are eligible for work reuse"
-            }
             Self::HomeTransferFenced => {
                 "new work is paused while a Home-transfer preparation holds this source"
             }
@@ -572,14 +540,10 @@ impl ControlErrorCode {
             | Self::GoalCompletionBlocked
             | Self::DagNotFound
             | Self::AgentNotFound
-            | Self::CoordinatorNotFound
-            | Self::WorkSelectionAmbiguous => ControlErrorCategory::WorkState,
+            | Self::CoordinatorNotFound => ControlErrorCategory::WorkState,
             Self::PersistenceFailure
             | Self::CommittedButUnconfirmed
             | Self::ProjectionResyncRequired
-            | Self::CheckpointNotFound
-            | Self::CheckpointStateConflict
-            | Self::CheckpointUnavailable
             | Self::WriterLeaseRecoveryRequired => ControlErrorCategory::RecoveryRequired,
             Self::AgentSessionNotFound
             | Self::AgentSessionClosed
@@ -631,7 +595,6 @@ impl ControlErrorCode {
             | Self::AgentDagPlanConflict
             | Self::CoordinatorNotFound
             | Self::CoordinatorConflict
-            | Self::WorkSelectionAmbiguous
             | Self::HomeTransferFenced => ControlRecoveryAction::RefreshWork,
             Self::FileNotFound | Self::FileConflict => ControlRecoveryAction::ReadSource,
             Self::ActivityLeaseConflict
@@ -657,12 +620,9 @@ impl ControlErrorCode {
             Self::AgentDagReplayConflict | Self::ProjectionResyncRequired => {
                 ControlRecoveryAction::InspectReplay
             }
-            Self::PersistenceFailure
-            | Self::CommittedButUnconfirmed
-            | Self::CheckpointNotFound
-            | Self::CheckpointStateConflict
-            | Self::CheckpointUnavailable
-            | Self::Internal => ControlRecoveryAction::ReadBack,
+            Self::PersistenceFailure | Self::CommittedButUnconfirmed | Self::Internal => {
+                ControlRecoveryAction::ReadBack
+            }
         }
     }
 }
@@ -924,23 +884,6 @@ mod tests {
         assert_eq!(view.outcome(), ControlOperationOutcome::Unknown);
         assert!(!view.retryable());
         assert_eq!(view.recovery_action(), ControlRecoveryAction::ReadSource);
-    }
-
-    #[test]
-    fn home_cut_predicate_matches_only_a_nested_fence() {
-        let fenced = forge_persistence::WorkCutError::HomeTransfer(Box::new(
-            forge_persistence::HomeTransferStoreError::Fenced {
-                preparation_id: Uuid::from_u128(1),
-            },
-        ));
-        let corrupt = forge_persistence::WorkCutError::HomeTransfer(Box::new(
-            forge_persistence::HomeTransferStoreError::Corrupt("test"),
-        ));
-        let election_conflict = forge_persistence::WorkCutError::Conflict("node");
-
-        assert!(is_home_transfer_cut_fence(&fenced));
-        assert!(!is_home_transfer_cut_fence(&corrupt));
-        assert!(!is_home_transfer_cut_fence(&election_conflict));
     }
 
     #[test]

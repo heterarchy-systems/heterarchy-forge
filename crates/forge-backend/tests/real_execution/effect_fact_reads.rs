@@ -59,10 +59,76 @@ async fn http_page(
     .await
 }
 
+fn seed_execution_terminal_facts(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
+    let layout = forge_workspace::WorkspaceStateLayout::inspect_existing(&fixture.workspace_root)?
+        .ok_or("workspace state layout missing")?;
+    let mut store = forge_persistence::WorkspaceStore::open_existing(&layout)?;
+    let now = timestamp_now()?;
+    for idx in 0_u8..2 {
+        let execution_id = ExecutionId::from_uuid(Uuid::now_v7());
+        let observed_at = add_millis(now, i64::from(idx) * 10)?;
+        let request = forge_domain::ExecutionRequest::new(
+            forge_domain::ExecutionAttribution::new(
+                execution_id,
+                fixture.scope.workspace_id(),
+                fixture.activity_id,
+            ),
+            forge_domain::ExecutionKind::Structured {
+                program: forge_domain::ExecutionProgram::new(PathBuf::from("/usr/bin/true"))?,
+                arguments: Vec::new(),
+            },
+            None,
+            forge_domain::ExecutionLimits::new(
+                forge_domain::ExecutionTimeoutMillis::new(1_000)?,
+                forge_domain::ExecutionOutputLimit::DEFAULT,
+            ),
+            forge_domain::ExecutionPermissions::new(true, false, false),
+        )?;
+        let provenance = forge_domain::ExecutionAgentProvenance::new(
+            execution_id,
+            fixture.agent_id,
+            fixture.agent_revision,
+            AuthenticatedPrincipal::TrustedStdio,
+            fixture.attribution,
+            ExecutionCommandId::new(format!("effect-fact-proof-{idx}"))?,
+            fixture.session_id,
+        );
+        let digest = forge_domain::ExecutionRequestDigest::from_bytes([0x41 + idx; 32]);
+        let begin = forge_domain::BeginExecution::from_request(&request, digest, observed_at)
+            .with_runtime_owner(fixture.runtime_instance_id)
+            .with_provenance(provenance)?;
+        let started = store.begin_execution(&begin)?;
+        let running = store.mark_execution_running(forge_domain::MarkExecutionRunning::new(
+            execution_id,
+            started.record().revision(),
+            add_millis(observed_at, 1)?,
+        ))?;
+        let outcome = forge_domain::ExecutionOutcome::new(
+            execution_id,
+            forge_domain::ExecutionTermination::new(
+                forge_domain::ExecutionCompletionStatus::Exited,
+                Some(0),
+                None,
+            ),
+            1,
+            forge_domain::BoundedExecutionOutput::new(Vec::new(), 0, false),
+            forge_domain::BoundedExecutionOutput::new(Vec::new(), 0, false),
+        );
+        let complete = forge_domain::CompleteExecution::new(
+            running.revision(),
+            add_millis(observed_at, 2)?,
+            outcome,
+        );
+        let _completed = store.complete_execution(&complete)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn assert_http_effect_fact_outbox(
     address: SocketAddr,
     fixture: &Fixture,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    seed_execution_terminal_facts(fixture)?;
     let (migration_id, destination_id, native) = native_entries(fixture)?;
     if native.is_empty() {
         return Err("real fixture produced no delegated effect facts".into());
@@ -89,7 +155,7 @@ pub(super) async fn assert_http_effect_fact_outbox(
     assert!(
         full_entries
             .iter()
-            .any(|entry| entry["fact"]["kind"] == "change_set_terminal")
+            .any(|entry| entry["fact"]["kind"] == "execution_terminal")
     );
 
     assert_http_pagination(

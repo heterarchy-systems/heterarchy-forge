@@ -13,7 +13,7 @@ use forge_domain::{
     ActivityState, ClaimRecoveryLease, ReconcileExpiredActivities, RecoveryMaintenanceLease,
     RegisteredActivity, RegisteredExecution, ReleaseRecoveryLease,
 };
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 #[must_use]
@@ -263,8 +263,12 @@ fn execution_facts(
         let sequence=transaction.query_row("SELECT sequence FROM semantic_events WHERE workspace_id=?1 AND event_kind='execution_terminal'
             AND subject_execution_id=?2 AND revision=?3 AND observed_at_ms=?4 ORDER BY sequence LIMIT 1",
             params![after.workspace_id().into_uuid().as_bytes(),after.id().into_uuid().as_bytes(),after.revision().get(),after.timestamps().updated_at().get()],|row|row.get::<_,i64>(0))?;
-        let effect=transaction.query_row("SELECT outbox_sequence FROM effect_fact_outbox_execution_terminal WHERE execution_id=?1 AND execution_revision=?2 AND observed_at_ms=?3",
-            params![after.id().into_uuid().as_bytes(),after.revision().get(),after.timestamps().updated_at().get()],|row|row.get::<_,i64>(0)).optional()?;
+        let effect = crate::workspace_effect_fact_outbox::execution_terminal_sequence(
+            transaction,
+            after.id(),
+            after.revision(),
+            after.timestamps().updated_at(),
+        )?;
         Ok(RecoveryExecutionFact::from_before_after(u8::try_from(ordinal).map_err(|_|RecoveryRunStoreError::Overflow)?,before,activity,after,sequence,effect)?)
     }).collect()
 }

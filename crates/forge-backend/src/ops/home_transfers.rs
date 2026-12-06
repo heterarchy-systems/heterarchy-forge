@@ -11,10 +11,8 @@ use uuid::Uuid;
 use forge_control::{
     HomeTransferSourceCommand, HomeTransferSourceOperation, HomeTransferSourceResponse,
 };
-use forge_domain::{AuthenticatedPrincipal, HomeTransferReservationRetirementRequest};
-use forge_persistence::{
-    HomeTransferReservationRetirementRecord, HomeTransferSourceRecord, HomeTransferSourceState,
-};
+use forge_domain::AuthenticatedPrincipal;
+use forge_persistence::{HomeTransferSourceRecord, HomeTransferSourceState};
 
 use crate::error::{ErrorCode, ForgeError, ReadbackHint};
 
@@ -27,12 +25,6 @@ pub(crate) const fn operation_op(command: &HomeTransferSourceCommand) -> Command
             CommandOp::HomeTransferSourceAbortUnstarted
         }
         HomeTransferSourceOperation::Get { .. } => CommandOp::HomeTransferSourceGet,
-        HomeTransferSourceOperation::RetireUnusedReservation { .. } => {
-            CommandOp::HomeTransferReservationRetireUnused
-        }
-        HomeTransferSourceOperation::GetReservationRetirement { .. } => {
-            CommandOp::HomeTransferReservationRetirementGet
-        }
     }
 }
 
@@ -73,20 +65,7 @@ fn validate_configured_authority(
     let request = match &command.operation {
         HomeTransferSourceOperation::Prepare { request, .. }
         | HomeTransferSourceOperation::AbortUnstarted { request, .. } => Some(request),
-        HomeTransferSourceOperation::Get { .. }
-        | HomeTransferSourceOperation::GetReservationRetirement { .. } => None,
-        HomeTransferSourceOperation::RetireUnusedReservation { request, .. } => {
-            if !retirement_request_matches_configured_scope(
-                request,
-                command.scope.workspace_id(),
-                command.scope.workspace_revision(),
-                clients.backend_id,
-                clients.destination_id,
-            ) {
-                return Err(ForgeError::auth_failed());
-            }
-            None
-        }
+        HomeTransferSourceOperation::Get { .. } => None,
     };
     if request.is_some_and(|request| {
         !request_matches_configured_scope(
@@ -161,65 +140,8 @@ fn project_response(
             }
             Ok(json!({"record": record.as_ref().map(record_json)}))
         }
-        (
-            HomeTransferSourceOperation::RetireUnusedReservation { request, .. },
-            HomeTransferSourceResponse::ReservationRetirementOutcome(record),
-        ) => {
-            validate_retirement_record_service(
-                clients,
-                command.scope.workspace_id().into_uuid(),
-                &record,
-            )?;
-            if record.request() != request {
-                return Err(ForgeError::resync_required(
-                    "Home reservation retirement response did not preserve the exact request",
-                ));
-            }
-            Ok(json!({"record": wire::retirement_record_json(&record)}))
-        }
-        (
-            HomeTransferSourceOperation::GetReservationRetirement {
-                preparation_id,
-                reservation_request_id,
-                request_digest,
-            },
-            HomeTransferSourceResponse::ReservationRetirementRecord(record),
-        ) => {
-            if let Some(record) = &record {
-                validate_retirement_record_service(
-                    clients,
-                    command.scope.workspace_id().into_uuid(),
-                    record,
-                )?;
-                if record.request().preparation_id() != *preparation_id
-                    || record.request().reservation_request_id() != *reservation_request_id
-                    || record.request().request_digest() != *request_digest
-                {
-                    return Err(ForgeError::resync_required(
-                        "Home reservation retirement response did not match the requested readback identity",
-                    ));
-                }
-            }
-            Ok(json!({
-                "record": record.as_ref().map(wire::retirement_record_json),
-            }))
-        }
         _ => Err(ForgeError::internal()),
     }
-}
-
-fn retirement_request_matches_configured_scope(
-    request: &HomeTransferReservationRetirementRequest,
-    workspace_id: forge_domain::WorkspaceId,
-    workspace_revision: forge_domain::WorkspaceRevision,
-    backend_id: forge_domain::ForgeBackendId,
-    destination_id: Uuid,
-) -> bool {
-    let scope = request.scope();
-    scope.workspace_id() == workspace_id
-        && scope.workspace_revision() == workspace_revision
-        && scope.backend_id() == backend_id
-        && scope.destination_id() == destination_id
 }
 
 fn validate_record_service(
@@ -235,25 +157,6 @@ fn validate_record_service(
     {
         return Err(ForgeError::resync_required(
             "Home source history did not match the configured service scope",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_retirement_record_service(
-    clients: &BridgeClients,
-    workspace_id: Uuid,
-    record: &HomeTransferReservationRetirementRecord,
-) -> Result<(), ForgeError> {
-    let request = record.request();
-    let scope = request.scope();
-    if record.issuer() != clients.issuer
-        || scope.workspace_id().into_uuid() != workspace_id
-        || scope.backend_id() != clients.backend_id
-        || scope.destination_id() != clients.destination_id
-    {
-        return Err(ForgeError::resync_required(
-            "Home reservation retirement history did not match the configured service scope",
         ));
     }
     Ok(())
@@ -361,11 +264,7 @@ pub(super) fn readback_hint(command: &HomeTransferSourceCommand) -> Option<Readb
                 request_digest: super::encode_hex(request.request_digest().as_bytes()),
             })
         }
-        HomeTransferSourceOperation::RetireUnusedReservation { request, .. } => {
-            ReadbackHint::home_transfer_reservation_retirement(command, request)
-        }
-        HomeTransferSourceOperation::Get { .. }
-        | HomeTransferSourceOperation::GetReservationRetirement { .. } => None,
+        HomeTransferSourceOperation::Get { .. } => None,
     }
 }
 

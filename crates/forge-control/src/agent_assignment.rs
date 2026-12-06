@@ -556,11 +556,6 @@ fn map_assignment_store_error(error: WorkspaceStoreError) -> ControlError {
         {
             ControlErrorCode::HomeTransferFenced
         }
-        WorkspaceStoreError::AgentAssignment(AgentAssignmentStoreError::WorkCut(source))
-            if crate::error::is_home_transfer_cut_fence(source.as_ref()) =>
-        {
-            ControlErrorCode::HomeTransferFenced
-        }
         WorkspaceStoreError::AgentAssignment(
             AgentAssignmentStoreError::AssignmentNotFound(_)
             | AgentAssignmentStoreError::Agent(_)
@@ -665,15 +660,6 @@ mod tests {
             )),
         ));
         assert_eq!(direct.code(), ControlErrorCode::HomeTransferFenced);
-
-        let nested = map_assignment_store_error(WorkspaceStoreError::AgentAssignment(
-            AgentAssignmentStoreError::WorkCut(Box::new(
-                forge_persistence::WorkCutError::HomeTransfer(Box::new(
-                    forge_persistence::HomeTransferStoreError::Fenced { preparation_id },
-                )),
-            )),
-        ));
-        assert_eq!(nested.code(), ControlErrorCode::HomeTransferFenced);
 
         let corrupt = map_assignment_store_error(WorkspaceStoreError::AgentAssignment(
             AgentAssignmentStoreError::HomeTransfer(Box::new(

@@ -11,11 +11,7 @@ fn schema_v67_admission_identity_migrates_without_changing_workspace_or_activity
     drop(store);
     let connection = Connection::open(layout.database_path())?;
     downgrade_admission_identity(&connection)?;
-    connection.pragma_update(
-        None,
-        "user_version",
-        super::super::PREVIOUS_ADMISSION_IDENTITY_SCHEMA_VERSION,
-    )?;
+    connection.pragma_update(None, "user_version", 67)?;
     drop(connection);
     let existing =
         WorkspaceStateLayout::inspect_existing(layout.workspace_root())?.ok_or("layout missing")?;

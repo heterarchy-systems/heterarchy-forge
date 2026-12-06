@@ -67,7 +67,6 @@ fn repository() -> Result<(Connection, RegisteredGoal), Box<dyn std::error::Erro
     crate::workspace_semantic_events::create_schema(&connection)?;
     crate::workspace_goal_creation_watermarks::create_schema(&connection)?;
     crate::workspace_goal_deletion::create_schema(&connection)?;
-    crate::workspace_work_cuts::create_schema(&connection)?;
     let goal = RegisteredGoal::create(
         GoalId::from_uuid(Uuid::from_u128(2)),
         workspace_id,

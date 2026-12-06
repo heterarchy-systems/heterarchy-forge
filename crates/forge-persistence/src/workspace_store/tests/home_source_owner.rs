@@ -17,8 +17,6 @@ use uuid::Uuid;
 
 use super::*;
 
-mod artifact_migration;
-
 struct Fixture {
     root: PathBuf,
     layout: WorkspaceStateLayout,
@@ -912,4 +910,3 @@ fn concurrent_prepare_and_abort_on_two_sqlite_connections_have_one_durable_winne
     fs::remove_dir_all(fixture.root)?;
     Ok(())
 }
-mod retirement;

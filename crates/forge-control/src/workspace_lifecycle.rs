@@ -30,7 +30,8 @@ fn map_removal_error(error: WorkspaceRemovalError) -> ControlError {
         WorkspaceRemovalError::Location(error) => crate::service::map_location_error(error),
         WorkspaceRemovalError::Layout(error) => crate::service::map_state_layout_error(error),
         WorkspaceRemovalError::Gate(forge_workspace::WorkspaceStateGateError::Busy)
-        | WorkspaceRemovalError::Filesystem(forge_workspace::ConfinedFilesystemError::LockBusy) => {
+        | WorkspaceRemovalError::Filesystem(forge_workspace::ConfinedFilesystemError::LockBusy)
+        | WorkspaceRemovalError::RootStillPresent => {
             ControlError::new(ControlErrorCode::WorkspaceRemovalBlocked)
         }
         WorkspaceRemovalError::Gate(error) => {
@@ -56,6 +57,9 @@ fn map_removal_error(error: WorkspaceRemovalError) -> ControlError {
             ControlError::new(ControlErrorCode::LocationRevisionConflict)
         }
         WorkspaceRemovalError::CommittedUnconfirmed { .. } => ControlError::committed(),
+        WorkspaceRemovalError::InspectRoot { source } => {
+            ControlError::with_source(ControlErrorCode::WorkspaceRootConflict, source)
+        }
     }
 }
 
@@ -75,18 +79,20 @@ mod tests {
 
     #[test]
     fn registry_commit_phase_propagates_through_the_location_facade() {
-        let error = map_removal_error(WorkspaceRemovalError::Location(
-            forge_workspace::LocationServiceError::Repository(
-                forge_workspace::LocationRepositoryError::CommittedUnconfirmed {
-                    id: LocationId::from_uuid(uuid::Uuid::from_u128(1)),
-                    expected_revision: forge_domain::LocationRevision::INITIAL,
-                    desired_state: forge_domain::LocationState::Disabled,
-                    source: Box::new(std::io::Error::other("private-registry-cause")),
-                },
-            ),
-        ));
-        assert!(error.is_committed());
-        assert_eq!(error.code(), ControlErrorCode::CommittedButUnconfirmed);
-        assert!(!error.view().summary().contains("private-registry-cause"));
+        for desired_state in [Some(forge_domain::LocationState::Disabled), None] {
+            let error = map_removal_error(WorkspaceRemovalError::Location(
+                forge_workspace::LocationServiceError::Repository(
+                    forge_workspace::LocationRepositoryError::CommittedUnconfirmed {
+                        id: LocationId::from_uuid(uuid::Uuid::from_u128(1)),
+                        expected_revision: forge_domain::LocationRevision::INITIAL,
+                        desired_state,
+                        source: Box::new(std::io::Error::other("private-registry-cause")),
+                    },
+                ),
+            ));
+            assert!(error.is_committed());
+            assert_eq!(error.code(), ControlErrorCode::CommittedButUnconfirmed);
+            assert!(!error.view().summary().contains("private-registry-cause"));
+        }
     }
 }

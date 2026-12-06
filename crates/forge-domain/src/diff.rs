@@ -11,6 +11,8 @@ use crate::{
 };
 
 const MAX_DIFF_LIST_LIMIT: u32 = 1_000;
+/// Maximum bounded tree-mutation entries retained per historical `TreeChangeSet` capsule or Diff.
+pub const MAX_TREE_CHANGESET_MUTATIONS: usize = 256;
 
 /// Stable identity for one human-review Diff Evidence record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -520,7 +522,7 @@ impl BeginDiffEvidence {
         if payload.state() != DiffEvidenceState::Intent {
             return Err(DiffTransitionError::InvalidPayloadState);
         }
-        if entries.is_empty() || entries.len() > crate::MAX_TREE_CHANGESET_MUTATIONS {
+        if entries.is_empty() || entries.len() > MAX_TREE_CHANGESET_MUTATIONS {
             return Err(DiffTransitionError::InvalidEntryCount);
         }
         Ok(Self {

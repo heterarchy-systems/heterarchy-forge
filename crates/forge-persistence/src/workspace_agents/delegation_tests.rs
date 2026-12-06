@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use forge_domain::{
     ActivityCoordinatorActor, ActivityCoordinatorRevision, ActivityId, AgentDeclaredRole,
     AgentDisplayName, AgentFocus, AgentInstanceId, AgentSessionId, AgentTransportKind,
-    AuthenticatedPrincipal, BindExistingAgentSession, BootstrapActivity, ClaimActivityCoordinator,
-    EstablishWorkspace, RegisteredAgentInstance, RuntimeInstanceId, SetAgentFocus, TimestampMillis,
+    AuthenticatedPrincipal, BootstrapActivity, ClaimActivityCoordinator, EstablishWorkspace,
+    RegisteredAgentInstance, RuntimeInstanceId, SetAgentFocus, TimestampMillis,
     TransferActivityCoordinator, WorkspaceId, WorkspaceRevision, WorkspaceRoot,
 };
 use forge_workspace::WorkspaceStateLayout;
@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::{
     AgentBindingActivationRequest, AgentBindingReservationRequest, AgentOperationsExportCursor,
-    AgentOperationsFreezeRequest, AgentSessionReconciliationRequest, WorkspaceStore,
+    AgentOperationsFreezeRequest, WorkspaceStore,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -110,43 +110,6 @@ fn legacy_agent(fixture: &Fixture, seed: u128) -> TestResult<RegisteredAgentInst
 
 fn count(connection: &Connection, query: &str) -> TestResult<i64> {
     Ok(connection.query_row(query, [], |row| row.get(0))?)
-}
-
-fn assert_reconciliation_only_effect_binding(
-    fixture: &Fixture,
-    baseline_presence: i64,
-    baseline_events: i64,
-    baseline_inbox: i64,
-    baseline_outbox: i64,
-) -> TestResult {
-    let connection = connection(fixture)?;
-    assert_eq!(
-        count(
-            &connection,
-            "SELECT COUNT(*) FROM agent_session_reconciliations",
-        )?,
-        1,
-    );
-    assert_eq!(
-        count(&connection, "SELECT COUNT(*) FROM agent_presence")?,
-        baseline_presence
-    );
-    assert_eq!(
-        count(&connection, "SELECT COUNT(*) FROM agent_events")?,
-        baseline_events
-    );
-    assert_eq!(
-        count(&connection, "SELECT COUNT(*) FROM agent_inbox")?,
-        baseline_inbox
-    );
-    assert_eq!(
-        count(
-            &connection,
-            "SELECT COUNT(*) FROM agent_effect_outbox_entries"
-        )?,
-        baseline_outbox,
-    );
-    Ok(())
 }
 
 fn reservation_request(
@@ -259,18 +222,6 @@ fn delegated_activation_replays_exactly_and_writes_only_effect_state() -> TestRe
         reopened.reserve_agent_binding(&freeze, &late_request, timestamp(100)?)?;
     assert_eq!(late_reservation.request(), &late_request);
     assert!(reopened.get_agent(late_agent.id())?.is_none());
-    let facts = reopened.agent_effect_outbox(0, 64)?;
-    assert_eq!(facts.len(), 1);
-    match facts[0].fact() {
-        crate::workspace_agent_effect_outbox::AgentEffectFact::Focus(event) => {
-            assert_eq!(event.agent_id(), agent.id());
-            assert_eq!(event.activity_id(), fixture.activity_id);
-            assert_eq!(event.sequence().get(), 1);
-        }
-        crate::workspace_agent_effect_outbox::AgentEffectFact::Transition(_) => {
-            return Err("activation did not copy its initial Focus fact".into());
-        }
-    }
     drop(reopened);
 
     let connection = connection(&fixture)?;
@@ -295,123 +246,7 @@ fn delegated_activation_replays_exactly_and_writes_only_effect_state() -> TestRe
         )?,
         1
     );
-    assert_eq!(
-        count(
-            &connection,
-            "SELECT COUNT(*) FROM agent_effect_outbox_entries"
-        )?,
-        1
-    );
-    assert_eq!(
-        count(
-            &connection,
-            "SELECT COUNT(*) FROM agent_effect_outbox_focus"
-        )?,
-        1
-    );
-    assert_eq!(
-        count(
-            &connection,
-            "SELECT COUNT(*) FROM agent_effect_outbox_transitions"
-        )?,
-        0
-    );
     drop(connection);
-    fs::remove_dir_all(fixture.root)?;
-    Ok(())
-}
-
-#[test]
-fn delegated_legacy_session_reconciliation_writes_only_effect_binding() -> TestResult {
-    let fixture = fixture("legacy-session-reconciliation")?;
-    let legacy = legacy_agent(&fixture, 0xD745)?;
-    let direct = connection(&fixture)?;
-    crate::legacy_agent_seed::seed_agent(&direct, &legacy, None)?;
-    let inserted =
-        crate::workspace_agents::get(&direct, legacy.id())?.ok_or("legacy Agent missing")?;
-    assert_eq!(inserted.session_id(), None);
-    let baseline_presence = count(&direct, "SELECT COUNT(*) FROM agent_presence")?;
-    let baseline_events = count(&direct, "SELECT COUNT(*) FROM agent_events")?;
-    let baseline_inbox = count(&direct, "SELECT COUNT(*) FROM agent_inbox")?;
-    let baseline_outbox = count(&direct, "SELECT COUNT(*) FROM agent_effect_outbox_entries")?;
-    drop(direct);
-
-    let mut store = reopen(&fixture)?;
-    let freeze = store.freeze_agent_operations(&AgentOperationsFreezeRequest::new(
-        id(0xD746),
-        id(0xD747),
-        timestamp(10)?,
-    )?)?;
-    let delegation = store.delegate_agent_operations(&freeze, [0x61; 32], timestamp(20)?)?;
-    let session_id = AgentSessionId::from_uuid(id(0xD748));
-    let command = BindExistingAgentSession::new(
-        fixture.workspace_id,
-        fixture.activity_id,
-        legacy.id(),
-        session_id,
-        legacy.principal(),
-        legacy.revision(),
-        timestamp(21)?,
-    );
-    let request = AgentSessionReconciliationRequest::new(id(0xD749), command)?;
-    let receipt = store.reconcile_agent_session(&delegation, request)?;
-    assert_eq!(receipt.request_id(), id(0xD749));
-    assert_eq!(receipt.agent_id(), legacy.id());
-    assert_eq!(receipt.session_id(), session_id);
-    assert_eq!(receipt.expected_agent_revision(), legacy.revision());
-    assert_eq!(
-        receipt.result_agent_revision().get(),
-        legacy.revision().get() + 1
-    );
-    assert_eq!(receipt.reconciled_at(), timestamp(21)?);
-    assert_eq!(
-        store.agent_session_reconciliation(id(0xD749))?,
-        Some(receipt)
-    );
-    assert_eq!(
-        store.reconcile_agent_session(&delegation, request)?,
-        receipt
-    );
-
-    let rebound = store
-        .get_agent(legacy.id())?
-        .ok_or("reconciled legacy Agent missing")?;
-    assert_eq!(rebound.session_id(), Some(session_id));
-    assert_eq!(rebound.revision(), receipt.result_agent_revision());
-
-    let conflicting = AgentSessionReconciliationRequest::new(
-        id(0xD750),
-        BindExistingAgentSession::new(
-            fixture.workspace_id,
-            fixture.activity_id,
-            legacy.id(),
-            AgentSessionId::from_uuid(id(0xD751)),
-            legacy.principal(),
-            legacy.revision(),
-            timestamp(22)?,
-        ),
-    )?;
-    assert!(
-        store
-            .reconcile_agent_session(&delegation, conflicting)
-            .is_err()
-    );
-    drop(store);
-
-    let reopened = reopen(&fixture)?;
-    assert_eq!(
-        reopened.agent_session_reconciliation(id(0xD749))?,
-        Some(receipt)
-    );
-    drop(reopened);
-
-    assert_reconciliation_only_effect_binding(
-        &fixture,
-        baseline_presence,
-        baseline_events,
-        baseline_inbox,
-        baseline_outbox,
-    )?;
     fs::remove_dir_all(fixture.root)?;
     Ok(())
 }
@@ -499,39 +334,6 @@ fn delegated_work_focus_and_coordinator_transfer_use_facts_and_deny_legacy_write
         timestamp(40)?,
     )?;
     assert_eq!(focused_first.revision().get(), 2);
-
-    let facts = store.agent_effect_outbox(0, 64)?;
-    let focus_facts = facts
-        .iter()
-        .filter(|entry| {
-            matches!(
-                entry.fact(),
-                crate::workspace_agent_effect_outbox::AgentEffectFact::Focus(_)
-            )
-        })
-        .count();
-    let transition_facts = facts
-        .iter()
-        .filter_map(|entry| match entry.fact() {
-            crate::workspace_agent_effect_outbox::AgentEffectFact::Transition(event) => Some(event),
-            crate::workspace_agent_effect_outbox::AgentEffectFact::Focus(_) => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(focus_facts, 3);
-    assert_eq!(transition_facts.len(), 3);
-    assert_eq!(
-        transition_facts
-            .iter()
-            .map(|event| event.membership_revision().get())
-            .collect::<Vec<_>>(),
-        vec![1, 2, 3]
-    );
-    assert_ne!(
-        transition_facts[0].id(),
-        transition_facts[1].id(),
-        "A -> B -> A must produce distinct immutable facts"
-    );
-    assert_ne!(transition_facts[1].id(), transition_facts[2].id());
 
     // Plan 05F uses a separate immutable outbox for Forge-owned effect facts.
     // Exercise the source protocol under the real delegation seal and prove an
@@ -683,13 +485,6 @@ fn delegated_work_focus_and_coordinator_transfer_use_facts_and_deny_legacy_write
     );
     assert_eq!(count(&connection, "SELECT COUNT(*) FROM agent_events")?, 0);
     assert_eq!(count(&connection, "SELECT COUNT(*) FROM agent_inbox")?, 0);
-    assert_eq!(
-        count(
-            &connection,
-            "SELECT COUNT(*) FROM agent_effect_outbox_transitions"
-        )?,
-        3
-    );
     drop(connection);
     fs::remove_dir_all(fixture.root)?;
     Ok(())
@@ -738,27 +533,6 @@ fn delegated_activation_rolls_back_receipt_focus_and_fact_on_agent_insert_failur
         count(
             &connection,
             "SELECT COUNT(*) FROM agent_binding_activations"
-        )?,
-        0
-    );
-    assert_eq!(
-        count(
-            &connection,
-            "SELECT COUNT(*) FROM agent_effect_outbox_entries"
-        )?,
-        0
-    );
-    assert_eq!(
-        count(
-            &connection,
-            "SELECT COUNT(*) FROM agent_effect_outbox_focus"
-        )?,
-        0
-    );
-    assert_eq!(
-        count(
-            &connection,
-            "SELECT COUNT(*) FROM agent_effect_outbox_transitions"
         )?,
         0
     );

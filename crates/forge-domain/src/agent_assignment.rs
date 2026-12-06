@@ -11,13 +11,7 @@ use std::str::FromStr;
 use thiserror::Error;
 use uuid::Uuid;
 
-mod continuation;
-mod home_handoff;
 mod origin;
-pub use continuation::{AgentAssignmentContinuationError, AgentAssignmentContinuationPlan};
-pub use home_handoff::{
-    AgentAssignmentHomeHandoffAcceptance, AgentAssignmentHomeHandoffTransition,
-};
 pub use origin::{
     AgentAssignmentContinuationOrigin, AgentAssignmentHomeHandoffOrigin, AgentAssignmentOrigin,
 };
@@ -1466,7 +1460,6 @@ pub enum AgentAssignmentTransitionError {
 
 #[cfg(test)]
 mod tests {
-    mod continuation;
     mod origin;
 
     use super::*;

@@ -89,15 +89,6 @@ pub enum ReadbackHint {
         preparation_id: Uuid,
         request_digest: String,
     },
-    HomeTransferReservationRetirement {
-        scope: crate::ops::ScopeDto,
-        issuer: Uuid,
-        backend_id: Uuid,
-        destination_id: Uuid,
-        preparation_id: Uuid,
-        reservation_request_id: Uuid,
-        request_digest: String,
-    },
     EvaluationEvidence {
         workspace_id: Uuid,
         identity: EvaluationEvidenceReadbackIdentity,
@@ -109,11 +100,6 @@ pub enum ReadbackHint {
         operation: AgentOperationsFreezeReadbackOperation,
         expected_revision: Option<u64>,
         observed_at_ms: i64,
-    },
-    WorkCut {
-        workspace_id: Uuid,
-        cut_id: Uuid,
-        request_digest: String,
     },
     RecoveryMaintenance {
         workspace_id: Uuid,
@@ -181,12 +167,6 @@ pub enum ReadbackHint {
         request_digest: String,
         session_id: Uuid,
     },
-    AgentSessionReconciliation {
-        workspace_id: Uuid,
-        destination_id: Uuid,
-        request_id: Uuid,
-        session_id: Uuid,
-    },
     AgentDepartureReconciliation {
         workspace_id: Uuid,
         destination_id: Uuid,
@@ -203,23 +183,6 @@ pub enum ReadbackHint {
         locator: String,
         proposed_workspace_id: Uuid,
         expected_root_fingerprint: String,
-    },
-    WorkspaceRootRecovery {
-        locator: String,
-        request_id: Uuid,
-        location_revision: i64,
-        expected_workspace_id: Uuid,
-        expected_workspace_revision: i64,
-        expected_root_path_base64: String,
-        expected_root_fingerprint: String,
-        expected_created_at_ms: i64,
-        expected_updated_at_ms: i64,
-        observed_root_path_base64: String,
-        observed_root_fingerprint: String,
-        observed_witness: String,
-        observed_at_ms: i64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        authority_mode: Option<serde_json::Value>,
     },
     GoalDeletion {
         workspace_id: Uuid,
@@ -252,55 +215,8 @@ pub enum ReadbackHint {
         approval_id: Uuid,
         grant_id: Option<Uuid>,
     },
-    WorkspaceStop {
-        workspace_id: Uuid,
-        stop_id: Uuid,
-        durable_request_id: Uuid,
-        request_digest: String,
-        runtime_instance_id: Uuid,
-    },
     WriterLease {
         writer_lease_id: Uuid,
-    },
-    ExpiredActivityRecovery {
-        workspace_id: Uuid,
-        request_id: Uuid,
-        request_digest: String,
-        workspace_root_fingerprint: String,
-        binding_digest: String,
-        delegation_migration_id: Uuid,
-        delegation_destination_id: Uuid,
-        delegation_freeze_revision: u64,
-        delegation_digest: String,
-        service_backend_id: Uuid,
-        service_issuer_id: Uuid,
-        service_runtime_instance_id: Uuid,
-        predecessor_activity_id: Uuid,
-        successor_activity_id: Uuid,
-    },
-    UnstartedActivityContinuation {
-        workspace_id: Uuid,
-        request_id: Uuid,
-        request_digest: String,
-        activity_id: Uuid,
-    },
-    StartedActivityLeaseResume {
-        scope: crate::ops::ScopeDto,
-        request_id: Uuid,
-        request_digest: String,
-        activity_id: Uuid,
-        agent_id: Uuid,
-        initiating_session_id: Uuid,
-        principal: PrincipalReadback,
-    },
-    QuiescentActivityLeaseResume {
-        scope: crate::ops::ScopeDto,
-        request_id: Uuid,
-        request_digest: String,
-        activity_id: Uuid,
-        agent_id: Uuid,
-        initiating_session_id: Uuid,
-        principal: PrincipalReadback,
     },
     SwarmWorkspace {
         workspace_id: Uuid,
@@ -348,24 +264,6 @@ pub enum EvaluationEvidenceReadbackIdentity {
     },
 }
 
-/// Closed principal identity in immutable recovery readback guidance.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PrincipalReadbackKind {
-    TrustedStdio,
-    DirectToken,
-    #[serde(rename = "oauth_grant")]
-    OAuthGrant,
-}
-
-/// Both nullable identities remain explicit in the Source output contract.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-pub struct PrincipalReadback {
-    pub kind: PrincipalReadbackKind,
-    pub token_id: Option<Uuid>,
-    pub grant_id: Option<Uuid>,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentOperationsFreezeReadbackOperation {
@@ -378,6 +276,7 @@ pub enum AgentOperationsFreezeReadbackOperation {
 pub enum LocationRemovalReadbackMode {
     ListOnly,
     DeleteState,
+    PurgeMissing,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -414,32 +313,6 @@ pub struct ActivityLeaseReadbackKey {
 }
 
 impl ReadbackHint {
-    pub fn home_transfer_reservation_retirement(
-        command: &forge_control::HomeTransferSourceCommand,
-        request: &forge_domain::HomeTransferReservationRetirementRequest,
-    ) -> Option<Self> {
-        let scope = &command.scope;
-        let locator = scope.locator();
-        let relative_root = locator.relative_root().to_str()?.to_owned();
-        Some(Self::HomeTransferReservationRetirement {
-            scope: crate::ops::ScopeDto {
-                workspace_id: scope.workspace_id().into_uuid(),
-                workspace_revision: scope.workspace_revision().get(),
-                locator: crate::ops::LocatorDto {
-                    location_id: locator.location_id().into_uuid(),
-                    expected_revision: locator.expected_revision().get(),
-                    relative_root,
-                },
-            },
-            issuer: command.service.issuer.into_uuid(),
-            backend_id: command.service.backend_id.into_uuid(),
-            destination_id: command.service.destination_id,
-            preparation_id: request.preparation_id(),
-            reservation_request_id: request.reservation_request_id(),
-            request_digest: hex_digest(request.request_digest().as_bytes()),
-        })
-    }
-
     pub fn evaluation_evidence(
         workspace_id: Uuid,
         identity: &forge_persistence::EvaluationEvidenceMutationIdentity,
@@ -967,69 +840,6 @@ mod tests {
         );
         assert_eq!(wire["readback"]["identity"]["deadline_ms"], 900);
         assert!(wire["readback"]["no_effect"].is_null());
-        Ok(())
-    }
-
-    #[test]
-    fn retirement_unknown_outcome_carries_exact_get_scope_service_and_identity()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let workspace_id = Uuid::from_u128(0x201);
-        let location_id = Uuid::from_u128(0x202);
-        let preparation_id = Uuid::from_u128(0x203);
-        let reservation_request_id = Uuid::from_u128(0x204);
-        let backend_id = Uuid::from_u128(0x205);
-        let destination_id = Uuid::from_u128(0x206);
-        let issuer = Uuid::from_u128(0x207);
-        let hint = ReadbackHint::HomeTransferReservationRetirement {
-            scope: crate::ops::ScopeDto {
-                workspace_id,
-                workspace_revision: 9,
-                locator: crate::ops::LocatorDto {
-                    location_id,
-                    expected_revision: 3,
-                    relative_root: ".".to_owned(),
-                },
-            },
-            issuer,
-            backend_id,
-            destination_id,
-            preparation_id,
-            reservation_request_id,
-            request_digest: "a5".repeat(32),
-        };
-        let wire = serde_json::to_value(ForgeError::unknown_outcome(Some(hint)))?;
-        assert_eq!(wire["code"], "UNKNOWN_OUTCOME");
-        assert_eq!(
-            wire["readback"]["kind"],
-            "home_transfer_reservation_retirement"
-        );
-        assert_eq!(
-            wire["readback"]["scope"]["workspace_id"],
-            workspace_id.to_string()
-        );
-        assert_eq!(wire["readback"]["scope"]["workspace_revision"], 9);
-        assert_eq!(
-            wire["readback"]["scope"]["locator"]["location_id"],
-            location_id.to_string()
-        );
-        assert_eq!(wire["readback"]["scope"]["locator"]["expected_revision"], 3);
-        assert_eq!(wire["readback"]["scope"]["locator"]["relative_root"], ".");
-        assert_eq!(wire["readback"]["issuer"], issuer.to_string());
-        assert_eq!(wire["readback"]["backend_id"], backend_id.to_string());
-        assert_eq!(
-            wire["readback"]["destination_id"],
-            destination_id.to_string()
-        );
-        assert_eq!(
-            wire["readback"]["preparation_id"],
-            preparation_id.to_string()
-        );
-        assert_eq!(
-            wire["readback"]["reservation_request_id"],
-            reservation_request_id.to_string()
-        );
-        assert_eq!(wire["readback"]["request_digest"], "a5".repeat(32));
-        assert!(wire["readback"].get("bearer").is_none());
         Ok(())
     }
 }

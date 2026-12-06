@@ -1,19 +1,14 @@
 use base64::Engine as _;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use forge_control::HomeTransferSourceService;
 use forge_domain::{
     ActivityId, AgentInstanceId, AgentSessionId, AuthenticatedPrincipal, ForgeBackendId,
-    HomeTransferReservationRetirementGrant, HomeTransferReservationRetirementRequest,
     HomeTransferSourceAction, HomeTransferSourceBinding, HomeTransferSourceRequest,
     HomeTransferSourceScope, HomeTransferSourceSubject, HomeTransferSourceWitness,
     MAX_HOME_TRANSFER_SOURCE_BINDINGS, MAX_HOME_TRANSFER_SOURCE_SESSIONS, OrchestrationIssuerId,
-    TimestampMillis, WorkspaceId, WorkspaceRevision,
-};
-use forge_persistence::{
-    HomeTransferReservationRetirementRecord, HomeTransferReservationRetirementRecordParts,
+    WorkspaceId, WorkspaceRevision,
 };
 
 use super::{
@@ -154,111 +149,6 @@ fn prepare_payload(request: &HomeTransferSourceRequest, action: &str) -> Value {
     })
 }
 
-fn retirement_request(
-    source_request: &HomeTransferSourceRequest,
-) -> TestResult<HomeTransferReservationRetirementRequest> {
-    Ok(HomeTransferReservationRetirementRequest::new(
-        HomeTransferSourceScope::new(
-            WorkspaceId::from_uuid(id(1)),
-            WorkspaceRevision::new(8)?,
-            ForgeBackendId::from_uuid(id(2)),
-            id(3),
-        )?,
-        source_request.witness().preparation_id(),
-        source_request.request_digest(),
-        [0xC3; 32],
-        id(13),
-    )?)
-}
-
-fn retirement_grant(
-    request: &HomeTransferReservationRetirementRequest,
-) -> TestResult<HomeTransferReservationRetirementGrant> {
-    Ok(HomeTransferReservationRetirementGrant::new(
-        OrchestrationIssuerId::from_uuid(id(30)),
-        request.request_digest(),
-        TimestampMillis::new(10)?,
-        TimestampMillis::new(20)?,
-    )?)
-}
-
-fn retirement_payload(
-    request: &HomeTransferReservationRetirementRequest,
-    grant: HomeTransferReservationRetirementGrant,
-) -> Value {
-    json!({
-        "scope": runtime_scope(),
-        "service": service_json(),
-        "request": wire::retirement_request_json(request),
-        "grant": wire::retirement_grant_json(grant),
-    })
-}
-
-fn retirement_record(
-    request: &HomeTransferReservationRetirementRequest,
-) -> TestResult<HomeTransferReservationRetirementRecord> {
-    let issuer = OrchestrationIssuerId::from_uuid(id(30));
-    let observed_at = TimestampMillis::new(15)?;
-    let grant_issued_at = TimestampMillis::new(10)?;
-    let grant_expires_at = TimestampMillis::new(20)?;
-    let source_inventory_digest = [0xC4; 32];
-    let reservation_digest = [0xC5; 32];
-    let receipt_digest = retirement_receipt_digest(
-        request,
-        issuer,
-        observed_at,
-        grant_issued_at,
-        grant_expires_at,
-        &source_inventory_digest,
-        &reservation_digest,
-    );
-    Ok(HomeTransferReservationRetirementRecord::from_parts(
-        &HomeTransferReservationRetirementRecordParts {
-            request: *request,
-            issuer,
-            observed_at,
-            grant_issued_at,
-            grant_expires_at,
-            source_inventory_digest,
-            reservation_digest,
-            receipt_digest,
-        },
-    )?)
-}
-
-fn retirement_receipt_digest(
-    request: &HomeTransferReservationRetirementRequest,
-    issuer: OrchestrationIssuerId,
-    observed_at: TimestampMillis,
-    grant_issued_at: TimestampMillis,
-    grant_expires_at: TimestampMillis,
-    source_inventory_digest: &[u8; 32],
-    reservation_digest: &[u8; 32],
-) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update(b"forge.home-transfer.reservation-retirement.receipt.v1\0");
-    hash.update([1]);
-    let request_digest = request.request_digest();
-    let issuer_uuid = issuer.into_uuid();
-    let observed_at_bytes = observed_at.get().to_be_bytes();
-    let grant_issued_at_bytes = grant_issued_at.get().to_be_bytes();
-    let grant_expires_at_bytes = grant_expires_at.get().to_be_bytes();
-    let fields: [(u8, u8, &[u8]); 7] = [
-        (1, 32, request_digest.as_bytes()),
-        (2, 16, issuer_uuid.as_bytes()),
-        (3, 8, &observed_at_bytes),
-        (4, 8, &grant_issued_at_bytes),
-        (5, 8, &grant_expires_at_bytes),
-        (6, 32, source_inventory_digest),
-        (7, 32, reservation_digest),
-    ];
-    for (tag, length, value) in fields {
-        hash.update([tag, length]);
-        hash.update(value);
-    }
-    hash.finalize().into()
-}
-
 #[test]
 fn command_names_are_registered_exactly() {
     assert_eq!(
@@ -273,19 +163,9 @@ fn command_names_are_registered_exactly() {
         CommandOp::parse("home_transfer.source_get"),
         Some(CommandOp::HomeTransferSourceGet)
     );
-    assert_eq!(
-        CommandOp::parse("home_transfer.reservation_retire_unused"),
-        Some(CommandOp::HomeTransferReservationRetireUnused)
-    );
-    assert_eq!(
-        CommandOp::parse("home_transfer.reservation_retirement_get"),
-        Some(CommandOp::HomeTransferReservationRetirementGet)
-    );
     assert!(!CommandOp::HomeTransferSourcePrepare.requires_session_authority());
     assert!(!CommandOp::HomeTransferSourceAbortUnstarted.requires_session_authority());
     assert!(!CommandOp::HomeTransferSourceGet.requires_session_authority());
-    assert!(!CommandOp::HomeTransferReservationRetireUnused.requires_session_authority());
-    assert!(!CommandOp::HomeTransferReservationRetirementGet.requires_session_authority());
 }
 
 #[test]
@@ -342,158 +222,6 @@ fn get_parser_requires_exact_non_nil_readback_identity() -> TestResult<()> {
     let mut nil_id = good.clone();
     nil_id["preparation_id"] = json!(Uuid::nil());
     assert!(wire::parse(CommandOp::HomeTransferSourceGet, &nil_id).is_err());
-    Ok(())
-}
-
-#[test]
-fn retirement_parser_uses_exact_domain_request_and_separate_grant() -> TestResult<()> {
-    let parent = source_request()?;
-    let request = retirement_request(&parent)?;
-    let grant = retirement_grant(&request)?;
-    let payload = retirement_payload(&request, grant);
-    let parsed = wire::parse(CommandOp::HomeTransferReservationRetireUnused, &payload)?;
-    assert_eq!(
-        operation_op(&parsed),
-        CommandOp::HomeTransferReservationRetireUnused
-    );
-    match &parsed.operation {
-        forge_control::HomeTransferSourceOperation::RetireUnusedReservation {
-            request: decoded,
-            grant: decoded_grant,
-        } => {
-            assert_eq!(decoded, &request);
-            assert_eq!(decoded_grant, &grant);
-            assert_eq!(decoded.scope().workspace_revision().get(), 8);
-            assert_eq!(decoded.preparation_id(), id(9));
-            assert_eq!(decoded.reservation_request_id(), id(13));
-        }
-        _ => return Err("retirement parser returned the wrong operation".into()),
-    }
-
-    match readback_hint(&parsed) {
-        Some(crate::error::ReadbackHint::HomeTransferReservationRetirement {
-            scope,
-            issuer,
-            backend_id,
-            destination_id,
-            preparation_id,
-            reservation_request_id,
-            request_digest,
-        }) => {
-            assert_eq!(scope.workspace_revision, 8);
-            assert_eq!(scope.locator.location_id, id(20));
-            assert_eq!(scope.locator.expected_revision, 3);
-            assert_eq!(scope.locator.relative_root, ".");
-            assert_eq!(issuer, id(30));
-            assert_eq!(backend_id, id(2));
-            assert_eq!(destination_id, id(3));
-            assert_eq!(preparation_id, id(9));
-            assert_eq!(reservation_request_id, id(13));
-            assert_eq!(
-                request_digest,
-                encode_hex(request.request_digest().as_bytes())
-            );
-        }
-        _ => return Err("retirement mutation omitted its exact readback hint".into()),
-    }
-    Ok(())
-}
-
-#[test]
-fn retirement_readback_parser_requires_the_full_business_key_and_digest() -> TestResult<()> {
-    let source = source_request()?;
-    let request = retirement_request(&source)?;
-    let good = json!({
-        "scope": runtime_scope(),
-        "service": service_json(),
-        "preparation_id": request.preparation_id(),
-        "reservation_request_id": request.reservation_request_id(),
-        "request_digest": encode_hex(request.request_digest().as_bytes()),
-    });
-    let parsed = wire::parse(CommandOp::HomeTransferReservationRetirementGet, &good)?;
-    assert_eq!(
-        operation_op(&parsed),
-        CommandOp::HomeTransferReservationRetirementGet
-    );
-    match &parsed.operation {
-        forge_control::HomeTransferSourceOperation::GetReservationRetirement {
-            preparation_id,
-            reservation_request_id,
-            request_digest,
-        } => {
-            assert_eq!(*preparation_id, request.preparation_id());
-            assert_eq!(*reservation_request_id, request.reservation_request_id());
-            assert_eq!(*request_digest, request.request_digest());
-        }
-        _ => return Err("retirement Get parser returned the wrong operation".into()),
-    }
-
-    let mut nil_reservation = good.clone();
-    nil_reservation["reservation_request_id"] = json!(Uuid::nil());
-    assert!(
-        wire::parse(
-            CommandOp::HomeTransferReservationRetirementGet,
-            &nil_reservation
-        )
-        .is_err()
-    );
-    let mut extra = good.clone();
-    extra["unexpected"] = json!(true);
-    assert!(wire::parse(CommandOp::HomeTransferReservationRetirementGet, &extra).is_err());
-    let mut uppercase = good;
-    uppercase["request_digest"] =
-        json!(encode_hex(request.request_digest().as_bytes()).to_uppercase());
-    assert!(wire::parse(CommandOp::HomeTransferReservationRetirementGet, &uppercase).is_err());
-    Ok(())
-}
-
-#[test]
-fn retirement_request_grant_and_record_json_are_canonical_and_checked() -> TestResult<()> {
-    let parent = source_request()?;
-    let request = retirement_request(&parent)?;
-    let grant = retirement_grant(&request)?;
-    let payload = retirement_payload(&request, grant);
-    let decoded = wire::parse(CommandOp::HomeTransferReservationRetireUnused, &payload)?;
-    assert_eq!(
-        decoded.operation,
-        forge_control::HomeTransferSourceOperation::RetireUnusedReservation { request, grant }
-    );
-
-    let mut unknown_request = payload.clone();
-    unknown_request["request"]["extra"] = json!("not allowed");
-    assert!(
-        wire::parse(
-            CommandOp::HomeTransferReservationRetireUnused,
-            &unknown_request
-        )
-        .is_err()
-    );
-    let mut uppercase_grant = payload.clone();
-    uppercase_grant["grant"]["request_digest"] =
-        json!(encode_hex(grant.request_digest().as_bytes()).to_uppercase());
-    assert!(
-        wire::parse(
-            CommandOp::HomeTransferReservationRetireUnused,
-            &uppercase_grant
-        )
-        .is_err()
-    );
-    let mut bad_digest = payload;
-    bad_digest["request"]["request_digest"] = json!("dd".repeat(32));
-    assert!(wire::parse(CommandOp::HomeTransferReservationRetireUnused, &bad_digest).is_err());
-
-    let record = retirement_record(&request)?;
-    let record_json = wire::retirement_record_json(&record);
-    assert_eq!(wire::decode_retirement_record_json(&record_json)?, record);
-    let mut extra_record = record_json.clone();
-    extra_record["unexpected"] = json!(true);
-    assert!(wire::decode_retirement_record_json(&extra_record).is_err());
-    let mut noncanonical_record = record_json.clone();
-    noncanonical_record["source_inventory_digest"] = json!("C4".repeat(32));
-    assert!(wire::decode_retirement_record_json(&noncanonical_record).is_err());
-    let mut damaged_receipt = record_json;
-    damaged_receipt["receipt_digest"] = json!("e4".repeat(32));
-    assert!(wire::decode_retirement_record_json(&damaged_receipt).is_err());
     Ok(())
 }
 

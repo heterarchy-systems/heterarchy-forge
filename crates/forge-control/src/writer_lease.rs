@@ -319,11 +319,6 @@ pub(crate) fn map_writer_lease_store_error(error: WorkspaceStoreError) -> Contro
         {
             ControlErrorCode::HomeTransferFenced
         }
-        WorkspaceStoreError::WriterLease(WriterLeaseStoreError::WorkCut(source))
-            if crate::error::is_home_transfer_cut_fence(source.as_ref()) =>
-        {
-            ControlErrorCode::HomeTransferFenced
-        }
         WorkspaceStoreError::WriterLease(WriterLeaseStoreError::LeaseMissing) => {
             ControlErrorCode::WriterLeaseNotFound
         }
@@ -414,15 +409,6 @@ mod tests {
             )),
         ));
         assert_eq!(direct.code(), ControlErrorCode::HomeTransferFenced);
-
-        let nested = map_writer_lease_store_error(WorkspaceStoreError::WriterLease(
-            WriterLeaseStoreError::WorkCut(Box::new(
-                forge_persistence::WorkCutError::HomeTransfer(Box::new(
-                    forge_persistence::HomeTransferStoreError::Fenced { preparation_id },
-                )),
-            )),
-        ));
-        assert_eq!(nested.code(), ControlErrorCode::HomeTransferFenced);
 
         let corrupt = map_writer_lease_store_error(WorkspaceStoreError::WriterLease(
             WriterLeaseStoreError::HomeTransfer(Box::new(

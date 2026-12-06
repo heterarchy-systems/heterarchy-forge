@@ -25,10 +25,6 @@ use forge_workspace::WorkspaceLocator;
 use heterarchy_orchestration_policy::{QueueCapacity, ServiceClass};
 
 use crate::activity_observation::{ActivityReadRequest, ActivityReadSnapshot};
-use crate::activity_recovery::{
-    DurableExpiredActivityRecoveryRequest, ExpiredActivityRecoveryGetRequest,
-    ExpiredActivityRecoveryProbeRequest, ExpiredActivityRecoveryReport,
-};
 use crate::activity_successor::ActivitySuccessorCreateRequest;
 use crate::agent::{
     AgentContextRequest, AgentExecutionAuthorityRequest, AgentFocusRequest, AgentListRequest,
@@ -57,17 +53,12 @@ use crate::approval_expiry::ApprovalExpiryPlan;
 use crate::binding_reference::{
     AgentBindingActivateReferenceRequest, AgentBindingReserveReferenceRequest,
     AgentDepartureReconcileDestinationRequest, AgentOperationsDelegateReferenceRequest,
-    AgentSessionReconcileDestinationRequest,
 };
 use crate::command::{
     PreparedProjectCommandVerification, ProjectCommandListRequest, ProjectCommandListResult,
 };
 use crate::coordinator::{
     CoordinatorClaimRequest, CoordinatorGetRequest, CoordinatorTransferRequest,
-};
-use crate::coordinator_recovery::{
-    CoordinatorRecoveryConfirmRequest, CoordinatorRecoveryHistoryRequest,
-    CoordinatorRecoveryPrepareRequest, CoordinatorRecoveryReadRequest,
 };
 use crate::dag::{
     DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest, DagNodeCompletionReceiptSnapshot,
@@ -82,15 +73,10 @@ use crate::diff::{
 };
 use crate::doctor::{WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceIdentityDoctorReport};
 use crate::error::{ControlError, ControlErrorCode, ControlErrorView};
-use crate::execution_stop::ExecutionStopContext;
 use crate::goal::{GoalCompletionRequest, GoalContractRevisionRequest, GoalLifecycleRequest};
 use crate::queue::{
     QueueAttribution, QueueConfigError, QueueDequeue, QueueEnqueueError, QueueMailbox,
     QueueRuntimeError, QueueStatus,
-};
-use crate::quiescent_activity_lease_resume::{
-    QuiescentActivityLeaseResumeGetRequest, QuiescentActivityLeaseResumeProbeRequest,
-    QuiescentActivityLeaseResumeRunRequest,
 };
 use crate::recovery::{
     RecoveryLeaseClaimOperation, RecoveryMaintenanceReport, RecoveryMaintenanceRequest,
@@ -103,28 +89,15 @@ use crate::retention::{
 use crate::service::{
     ActivityBootstrap, ActivityLeaseOperation, ForgeControl, MAX_ACTIVITY_LEASE_OBSERVATION_IDS,
     OwnedActivityLease, RegisterLocationRequest, ResolvedWorkspaceScope,
-    SupervisedActivityLeaseRenewRequest, WorkspaceActivityProjection,
-    WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry, WorkspaceDiscoveryEntry,
-};
-use crate::started_activity_lease_resume::{
-    StartedActivityLeaseResumeGetRequest, StartedActivityLeaseResumeProbeRequest,
-    StartedActivityLeaseResumeRunRequest,
+    WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
+    WorkspaceDiscoveryEntry,
 };
 use crate::swarm::{
     SwarmConvergeRequest, SwarmMaterializeHybridRequest, SwarmMemberCaptureRequest,
     SwarmPurgeRequest, SwarmSettleOutcome, SwarmSettleRequest, SwarmSettlementGetRequest,
     SwarmSettlementView, SwarmWorkspaceGetRequest, SwarmWorkspaceProvisionRequest,
 };
-use crate::unstarted_activity_continuation::{
-    DurableUnstartedActivityContinuationRequest, UnstartedActivityContinuationGetRequest,
-    UnstartedActivityContinuationProbeRequest, UnstartedActivityContinuationReport,
-};
 use crate::workspace_queue::WorkspaceQueueSettingsRequest;
-use crate::workspace_root_recovery::{
-    WorkspaceRootRecoveryCommitOutcome, WorkspaceRootRecoveryCommitRequest,
-    WorkspaceRootRecoveryPrepareRequest, WorkspaceRootRecoveryProbe,
-    WorkspaceRootRecoveryProbeRequest, WorkspaceRootRecoveryReadbackRequest,
-};
 use crate::writer_lease::{
     WriterLeaseAcquireRequest, WriterLeaseGetRequest, WriterLeaseListPage, WriterLeaseListRequest,
     WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
@@ -132,14 +105,11 @@ use crate::writer_lease::{
 use crate::{
     AgentBindingActivateRequest, AgentBindingActivationReadRequest, AgentBindingRejectRequest,
     AgentBindingRejectionReadRequest, AgentBindingReservationReadRequest,
-    AgentBindingReserveRequest, AgentEffectOutboxReadRequest, AgentOperationsDelegationReadRequest,
+    AgentBindingReserveRequest, AgentOperationsDelegationReadRequest,
     AgentOperationsDelegationRequest,
 };
 
-use crate::{
-    AgentDepartureReconcileReadRequest, AgentDepartureReconcileRequest,
-    AgentSessionReconcileReadRequest, AgentSessionReconcileRequest,
-};
+use crate::{AgentDepartureReconcileReadRequest, AgentDepartureReconcileRequest};
 
 use crate::EffectFactOutboxReadRequest;
 
@@ -175,10 +145,6 @@ fn send_response<T>(response: &Response<T>, result: Result<T, ControlError>) {
 /// channel is crate-private so internal response types never become API.
 #[derive(Debug)]
 pub(crate) enum ForgeControlRequest {
-    LeadershipWorkCut {
-        command: Box<crate::WorkCutCommand>,
-        response: Response<crate::WorkCutResponse>,
-    },
     HomeTransferSource {
         command: crate::HomeTransferSourceCommand,
         response: Response<crate::HomeTransferSourceResponse>,
@@ -236,54 +202,6 @@ pub(crate) enum ForgeControlRequest {
                 forge_domain::RegisteredActivity,
             )>,
         >,
-    },
-    ExpiredActivityRecoveryProbe {
-        request: ExpiredActivityRecoveryProbeRequest,
-        response: Response<forge_domain::ExpiredActivityRecoveryProbe>,
-    },
-    ExpiredActivityRecoveryRun {
-        request: DurableExpiredActivityRecoveryRequest,
-        response: Response<ExpiredActivityRecoveryReport>,
-    },
-    ExpiredActivityRecoveryGet {
-        request: ExpiredActivityRecoveryGetRequest,
-        response: Response<Option<forge_persistence::ExpiredActivityRecoveryReadback>>,
-    },
-    UnstartedActivityContinuationProbe {
-        request: UnstartedActivityContinuationProbeRequest,
-        response: Response<forge_domain::UnstartedActivityContinuationProbe>,
-    },
-    UnstartedActivityContinuationRun {
-        request: DurableUnstartedActivityContinuationRequest,
-        response: Response<UnstartedActivityContinuationReport>,
-    },
-    UnstartedActivityContinuationGet {
-        request: UnstartedActivityContinuationGetRequest,
-        response: Response<Option<forge_persistence::UnstartedActivityContinuationReadback>>,
-    },
-    StartedActivityLeaseResumeProbe {
-        request: StartedActivityLeaseResumeProbeRequest,
-        response: Response<forge_domain::StartedActivityLeaseResumeProbe>,
-    },
-    StartedActivityLeaseResumeRun {
-        request: StartedActivityLeaseResumeRunRequest,
-        response: Response<forge_domain::StartedActivityLeaseResumeOperation>,
-    },
-    StartedActivityLeaseResumeGet {
-        request: StartedActivityLeaseResumeGetRequest,
-        response: Response<Option<forge_persistence::StartedActivityLeaseResumeReadback>>,
-    },
-    QuiescentActivityLeaseResumeProbe {
-        request: QuiescentActivityLeaseResumeProbeRequest,
-        response: Response<forge_domain::QuiescentActivityLeaseResumeProbe>,
-    },
-    QuiescentActivityLeaseResumeRun {
-        request: QuiescentActivityLeaseResumeRunRequest,
-        response: Response<forge_domain::QuiescentActivityLeaseResumeOperation>,
-    },
-    QuiescentActivityLeaseResumeGet {
-        request: QuiescentActivityLeaseResumeGetRequest,
-        response: Response<Option<forge_persistence::QuiescentActivityLeaseResumeReadback>>,
     },
     AgentCoordinationView {
         request: AgentCoordinationQuery,
@@ -357,18 +275,6 @@ pub(crate) enum ForgeControlRequest {
         request: AgentBindingRejectionReadRequest,
         response: Response<Option<forge_persistence::AgentBindingRejectionReceipt>>,
     },
-    AgentSessionReconcile {
-        request: AgentSessionReconcileRequest,
-        response: Response<forge_persistence::AgentSessionReconciliation>,
-    },
-    AgentSessionReconcileDestination {
-        request: AgentSessionReconcileDestinationRequest,
-        response: Response<forge_persistence::AgentSessionReconciliation>,
-    },
-    AgentSessionReconciliationRead {
-        request: AgentSessionReconcileReadRequest,
-        response: Response<Option<forge_persistence::AgentSessionReconciliation>>,
-    },
     AgentDepartureReconcile {
         request: AgentDepartureReconcileRequest,
         response: Response<forge_persistence::AgentDepartureReconciliation>,
@@ -380,10 +286,6 @@ pub(crate) enum ForgeControlRequest {
     AgentDepartureReconciliationRead {
         request: AgentDepartureReconcileReadRequest,
         response: Response<Option<forge_persistence::AgentDepartureReconciliation>>,
-    },
-    AgentEffectOutboxRead {
-        request: AgentEffectOutboxReadRequest,
-        response: Response<Vec<forge_persistence::AgentEffectOutboxEntry>>,
     },
     EffectFactOutboxRead {
         request: EffectFactOutboxReadRequest,
@@ -427,22 +329,6 @@ pub(crate) enum ForgeControlRequest {
     ProbeWorkspaceRegistration {
         locator: WorkspaceLocator,
         response: Response<crate::WorkspaceRegistrationProbe>,
-    },
-    WorkspaceRootRecoveryProbe {
-        request: WorkspaceRootRecoveryProbeRequest,
-        response: Response<WorkspaceRootRecoveryProbe>,
-    },
-    WorkspaceRootRecoveryPrepare {
-        request: WorkspaceRootRecoveryPrepareRequest,
-        response: Response<WorkspaceRootRecoveryProbe>,
-    },
-    WorkspaceRootRecoveryCommit {
-        request: WorkspaceRootRecoveryCommitRequest,
-        response: Response<WorkspaceRootRecoveryCommitOutcome>,
-    },
-    WorkspaceRootRecoveryReadback {
-        request: WorkspaceRootRecoveryReadbackRequest,
-        response: Response<Option<forge_persistence::RootRecoveryReceipt>>,
     },
     WorkspaceInventory {
         location_id: LocationId,
@@ -498,10 +384,6 @@ pub(crate) enum ForgeControlRequest {
         commands: Vec<RenewActivityLease>,
         response: Response<ActivityLeaseOperation>,
     },
-    SupervisedActivityLeaseRenew {
-        request: SupervisedActivityLeaseRenewRequest,
-        response: Response<ActivityLeaseOperation>,
-    },
     CloseActivity {
         scope: ResolvedWorkspaceScope,
         activity_id: ActivityId,
@@ -530,12 +412,6 @@ pub(crate) enum ForgeControlRequest {
         scope: ResolvedWorkspaceScope,
         activity_ids: Vec<ActivityId>,
         response: Response<Vec<RegisteredActivity>>,
-    },
-    ReconcileExpiredActivityLeases {
-        scope: ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-        limit: ActivityListLimit,
-        response: Response<ActivityLeaseOperation>,
     },
     ListActivityProjections {
         scope: ResolvedWorkspaceScope,
@@ -611,22 +487,6 @@ pub(crate) enum ForgeControlRequest {
     CoordinatorTransfer {
         request: CoordinatorTransferRequest,
         response: Response<forge_domain::ActivityCoordinatorBinding>,
-    },
-    CoordinatorRecoveryPrepare {
-        request: CoordinatorRecoveryPrepareRequest,
-        response: Response<forge_domain::CoordinatorRecoveryFence>,
-    },
-    CoordinatorRecoveryConfirm {
-        request: CoordinatorRecoveryConfirmRequest,
-        response: Response<forge_domain::CoordinatorRecoveryReceipt>,
-    },
-    CoordinatorRecoveryReceipt {
-        request: CoordinatorRecoveryReadRequest,
-        response: Response<Option<forge_domain::CoordinatorRecoveryReceipt>>,
-    },
-    CoordinatorRecoveryHistory {
-        request: CoordinatorRecoveryHistoryRequest,
-        response: Response<Vec<forge_domain::CoordinatorRecoveryReceipt>>,
     },
     AgentDagPlanCommit {
         request: AgentDagPlanCommitRequest,
@@ -1090,56 +950,6 @@ pub(crate) enum ForgeControlRequest {
         limit: ExecutionListLimit,
         response: Response<ApprovalExpiryPlan>,
     },
-    ExecutionStopPrepare {
-        scope: ResolvedWorkspaceScope,
-        request: forge_persistence::ExecutionStopRequest,
-        response: Response<ExecutionStopContext>,
-    },
-    ExecutionStopApply {
-        context: ExecutionStopContext,
-        response: Response<forge_persistence::ExecutionStopCapture>,
-    },
-    ExecutionStopObserve {
-        context: ExecutionStopContext,
-        response: Response<Option<forge_persistence::ExecutionStopRecord>>,
-    },
-    OwnedExecutionStopHistory {
-        permit: ApprovalCleanupPermit,
-        owner: ApprovalCleanupOwner,
-        request: forge_persistence::ExecutionStopRequest,
-        response: Response<
-            Option<(
-                forge_persistence::ExecutionStopRecord,
-                forge_persistence::AuthorityStopReceipt,
-            )>,
-        >,
-    },
-    OwnedExecutionStopSettle {
-        settlement: Box<crate::execution_stop::owned::OwnedExecutionStopSettlement>,
-        response: Response<(
-            forge_persistence::ExecutionStopRecord,
-            forge_persistence::AuthorityStopReceipt,
-        )>,
-    },
-    OwnedExecutionStopPrepare {
-        permit: ApprovalCleanupPermit,
-        owner: ApprovalCleanupOwner,
-        request: forge_persistence::ExecutionStopRequest,
-        response: Response<crate::execution_stop::owned::OwnedExecutionStopContext>,
-    },
-    OwnedExecutionStopApply {
-        context: crate::execution_stop::owned::OwnedExecutionStopContext,
-        response: Response<forge_persistence::OwnedWorkspaceStopCapture>,
-    },
-    OwnedExecutionStopObserve {
-        context: crate::execution_stop::owned::OwnedExecutionStopContext,
-        response: Response<
-            Option<(
-                forge_persistence::ExecutionStopRecord,
-                forge_persistence::AuthorityStopReceipt,
-            )>,
-        >,
-    },
     ApprovalExpiryApply {
         plan: ApprovalExpiryPlan,
         attempt: ApprovalCleanupAttemptId,
@@ -1358,16 +1168,6 @@ pub struct ForgeControlClient {
 }
 
 impl ForgeControlClient {
-    pub fn leadership_work_cut(
-        &self,
-        command: crate::WorkCutCommand,
-    ) -> Result<crate::WorkCutResponse, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::LeadershipWorkCut {
-            command: Box::new(command),
-            response,
-        })
-    }
-
     /// Run one service-scoped Home source Prepare, `AbortUnstarted`, or Get.
     pub fn home_transfer_source(
         &self,
@@ -1668,31 +1468,6 @@ impl ForgeControlClient {
         self.submit(|response| ForgeControlRequest::AgentBindingRejectionRead { request, response })
     }
 
-    pub fn reconcile_agent_session(
-        &self,
-        request: AgentSessionReconcileRequest,
-    ) -> Result<forge_persistence::AgentSessionReconciliation, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::AgentSessionReconcile { request, response })
-    }
-
-    pub fn reconcile_agent_session_destination(
-        &self,
-        request: AgentSessionReconcileDestinationRequest,
-    ) -> Result<forge_persistence::AgentSessionReconciliation, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::AgentSessionReconcileDestination { request, response },
-        )
-    }
-
-    pub fn agent_session_reconciliation(
-        &self,
-        request: AgentSessionReconcileReadRequest,
-    ) -> Result<Option<forge_persistence::AgentSessionReconciliation>, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::AgentSessionReconciliationRead { request, response },
-        )
-    }
-
     pub fn reconcile_agent_departure(
         &self,
         request: AgentDepartureReconcileRequest,
@@ -1719,13 +1494,6 @@ impl ForgeControlClient {
         self.submit(
             |response| ForgeControlRequest::AgentDepartureReconciliationRead { request, response },
         )
-    }
-
-    pub fn agent_effect_outbox(
-        &self,
-        request: AgentEffectOutboxReadRequest,
-    ) -> Result<Vec<forge_persistence::AgentEffectOutboxEntry>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::AgentEffectOutboxRead { request, response })
     }
 
     pub fn effect_fact_outbox(
@@ -1896,43 +1664,6 @@ impl ForgeControlClient {
         })
     }
 
-    pub fn probe_workspace_root_recovery(
-        &self,
-        request: WorkspaceRootRecoveryProbeRequest,
-    ) -> Result<WorkspaceRootRecoveryProbe, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::WorkspaceRootRecoveryProbe {
-            request,
-            response,
-        })
-    }
-
-    pub fn prepare_workspace_root_recovery(
-        &self,
-        request: WorkspaceRootRecoveryPrepareRequest,
-    ) -> Result<WorkspaceRootRecoveryProbe, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::WorkspaceRootRecoveryPrepare { request, response },
-        )
-    }
-
-    pub fn commit_workspace_root_recovery(
-        &self,
-        request: WorkspaceRootRecoveryCommitRequest,
-    ) -> Result<WorkspaceRootRecoveryCommitOutcome, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::WorkspaceRootRecoveryCommit { request, response },
-        )
-    }
-
-    pub fn readback_workspace_root_recovery(
-        &self,
-        request: WorkspaceRootRecoveryReadbackRequest,
-    ) -> Result<Option<forge_persistence::RootRecoveryReceipt>, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::WorkspaceRootRecoveryReadback { request, response },
-        )
-    }
-
     pub fn workspace_list(
         &self,
         location_id: LocationId,
@@ -2039,123 +1770,6 @@ impl ForgeControlClient {
         })
     }
 
-    pub fn expired_activity_recovery_probe(
-        &self,
-        request: ExpiredActivityRecoveryProbeRequest,
-    ) -> Result<forge_domain::ExpiredActivityRecoveryProbe, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::ExpiredActivityRecoveryProbe { request, response },
-        )
-    }
-
-    pub fn expired_activity_recovery_run(
-        &self,
-        request: DurableExpiredActivityRecoveryRequest,
-    ) -> Result<ExpiredActivityRecoveryReport, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExpiredActivityRecoveryRun {
-            request,
-            response,
-        })
-    }
-
-    pub fn expired_activity_recovery_get(
-        &self,
-        request: ExpiredActivityRecoveryGetRequest,
-    ) -> Result<Option<forge_persistence::ExpiredActivityRecoveryReadback>, ControlClientError>
-    {
-        self.submit(|response| ForgeControlRequest::ExpiredActivityRecoveryGet {
-            request,
-            response,
-        })
-    }
-
-    pub fn unstarted_activity_continuation_probe(
-        &self,
-        request: UnstartedActivityContinuationProbeRequest,
-    ) -> Result<forge_domain::UnstartedActivityContinuationProbe, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::UnstartedActivityContinuationProbe {
-                request,
-                response,
-            },
-        )
-    }
-
-    pub fn unstarted_activity_continuation_run(
-        &self,
-        request: DurableUnstartedActivityContinuationRequest,
-    ) -> Result<UnstartedActivityContinuationReport, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::UnstartedActivityContinuationRun { request, response },
-        )
-    }
-
-    pub fn unstarted_activity_continuation_get(
-        &self,
-        request: UnstartedActivityContinuationGetRequest,
-    ) -> Result<Option<forge_persistence::UnstartedActivityContinuationReadback>, ControlClientError>
-    {
-        self.submit(
-            |response| ForgeControlRequest::UnstartedActivityContinuationGet { request, response },
-        )
-    }
-
-    pub fn started_activity_lease_resume_probe(
-        &self,
-        request: StartedActivityLeaseResumeProbeRequest,
-    ) -> Result<forge_domain::StartedActivityLeaseResumeProbe, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::StartedActivityLeaseResumeProbe { request, response },
-        )
-    }
-
-    pub fn run_started_activity_lease_resume(
-        &self,
-        request: StartedActivityLeaseResumeRunRequest,
-    ) -> Result<forge_domain::StartedActivityLeaseResumeOperation, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::StartedActivityLeaseResumeRun { request, response },
-        )
-    }
-
-    pub fn started_activity_lease_resume_get(
-        &self,
-        request: StartedActivityLeaseResumeGetRequest,
-    ) -> Result<Option<forge_persistence::StartedActivityLeaseResumeReadback>, ControlClientError>
-    {
-        self.submit(
-            |response| ForgeControlRequest::StartedActivityLeaseResumeGet { request, response },
-        )
-    }
-
-    pub fn quiescent_activity_lease_resume_probe(
-        &self,
-        request: QuiescentActivityLeaseResumeProbeRequest,
-    ) -> Result<forge_domain::QuiescentActivityLeaseResumeProbe, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::QuiescentActivityLeaseResumeProbe { request, response },
-        )
-    }
-
-    pub fn run_quiescent_activity_lease_resume(
-        &self,
-        request: QuiescentActivityLeaseResumeRunRequest,
-    ) -> Result<forge_domain::QuiescentActivityLeaseResumeOperation, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::QuiescentActivityLeaseResumeRun { request, response },
-        )
-    }
-
-    pub fn quiescent_activity_lease_resume_get(
-        &self,
-        request: QuiescentActivityLeaseResumeGetRequest,
-    ) -> Result<Option<forge_persistence::QuiescentActivityLeaseResumeReadback>, ControlClientError>
-    {
-        self.submit(
-            |response| ForgeControlRequest::QuiescentActivityLeaseResumeGet { request, response },
-        )
-    }
-
     pub fn renew_activity_lease(
         &self,
         scope: ResolvedWorkspaceScope,
@@ -2200,16 +1814,6 @@ impl ForgeControlClient {
             commands,
             response,
         })
-    }
-
-    pub fn renew_supervised_activity_lease(
-        &self,
-        request: SupervisedActivityLeaseRenewRequest,
-    ) -> Result<ActivityLeaseOperation, ControlClientError> {
-        self.submit_pending(
-            |response| ForgeControlRequest::SupervisedActivityLeaseRenew { request, response },
-        )?
-        .recv()
     }
 
     pub fn close_activity(
@@ -2303,34 +1907,6 @@ impl ForgeControlClient {
             activity_ids,
             response,
         })
-    }
-
-    pub fn reconcile_expired_activity_leases(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-    ) -> Result<ActivityLeaseOperation, ControlClientError> {
-        self.reconcile_expired_activity_leases_limited(
-            scope,
-            observed_at,
-            ActivityListLimit::DEFAULT,
-        )
-    }
-
-    pub fn reconcile_expired_activity_leases_limited(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-        limit: ActivityListLimit,
-    ) -> Result<ActivityLeaseOperation, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::ReconcileExpiredActivityLeases {
-                scope,
-                observed_at,
-                limit,
-                response,
-            },
-        )
     }
 
     pub fn list_activity_projections(
@@ -2672,46 +2248,6 @@ impl ForgeControlClient {
         request: CoordinatorTransferRequest,
     ) -> Result<PendingControl<forge_domain::ActivityCoordinatorBinding>, ControlClientError> {
         self.submit_pending(|response| ForgeControlRequest::CoordinatorTransfer {
-            request,
-            response,
-        })
-    }
-
-    pub fn prepare_coordinator_recovery(
-        &self,
-        request: CoordinatorRecoveryPrepareRequest,
-    ) -> Result<forge_domain::CoordinatorRecoveryFence, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::CoordinatorRecoveryPrepare {
-            request,
-            response,
-        })
-    }
-
-    pub fn confirm_coordinator_recovery(
-        &self,
-        request: CoordinatorRecoveryConfirmRequest,
-    ) -> Result<forge_domain::CoordinatorRecoveryReceipt, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::CoordinatorRecoveryConfirm {
-            request,
-            response,
-        })
-    }
-
-    pub fn coordinator_recovery_receipt(
-        &self,
-        request: CoordinatorRecoveryReadRequest,
-    ) -> Result<Option<forge_domain::CoordinatorRecoveryReceipt>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::CoordinatorRecoveryReceipt {
-            request,
-            response,
-        })
-    }
-
-    pub fn coordinator_recovery_history(
-        &self,
-        request: CoordinatorRecoveryHistoryRequest,
-    ) -> Result<Vec<forge_domain::CoordinatorRecoveryReceipt>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::CoordinatorRecoveryHistory {
             request,
             response,
         })
@@ -3744,102 +3280,6 @@ impl ForgeControlClient {
         })
     }
 
-    pub(crate) fn prepare_execution_stop_context(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        request: forge_persistence::ExecutionStopRequest,
-    ) -> Result<ExecutionStopContext, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionStopPrepare {
-            scope,
-            request,
-            response,
-        })
-    }
-
-    pub(crate) fn apply_execution_stop_context(
-        &self,
-        context: ExecutionStopContext,
-    ) -> Result<forge_persistence::ExecutionStopCapture, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionStopApply { context, response })
-    }
-
-    pub(crate) fn observe_execution_stop_context(
-        &self,
-        context: ExecutionStopContext,
-    ) -> Result<Option<forge_persistence::ExecutionStopRecord>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionStopObserve { context, response })
-    }
-
-    pub(crate) fn observe_owned_stop_history(
-        &self,
-        permit: ApprovalCleanupPermit,
-        owner: ApprovalCleanupOwner,
-        request: forge_persistence::ExecutionStopRequest,
-    ) -> Result<
-        Option<(
-            forge_persistence::ExecutionStopRecord,
-            forge_persistence::AuthorityStopReceipt,
-        )>,
-        ControlClientError,
-    > {
-        self.submit(|response| ForgeControlRequest::OwnedExecutionStopHistory {
-            permit,
-            owner,
-            request,
-            response,
-        })
-    }
-
-    pub(crate) fn settle_owned_execution_stop_context(
-        &self,
-        settlement: crate::execution_stop::owned::OwnedExecutionStopSettlement,
-    ) -> Result<
-        (
-            forge_persistence::ExecutionStopRecord,
-            forge_persistence::AuthorityStopReceipt,
-        ),
-        ControlClientError,
-    > {
-        self.submit(|response| ForgeControlRequest::OwnedExecutionStopSettle {
-            settlement: Box::new(settlement),
-            response,
-        })
-    }
-
-    pub(crate) fn prepare_owned_execution_stop_context(
-        &self,
-        permit: ApprovalCleanupPermit,
-        owner: ApprovalCleanupOwner,
-        request: forge_persistence::ExecutionStopRequest,
-    ) -> Result<crate::execution_stop::owned::OwnedExecutionStopContext, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::OwnedExecutionStopPrepare {
-            permit,
-            owner,
-            request,
-            response,
-        })
-    }
-
-    pub(crate) fn apply_owned_execution_stop_context(
-        &self,
-        context: crate::execution_stop::owned::OwnedExecutionStopContext,
-    ) -> Result<forge_persistence::OwnedWorkspaceStopCapture, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::OwnedExecutionStopApply { context, response })
-    }
-
-    pub(crate) fn observe_owned_execution_stop_context(
-        &self,
-        context: crate::execution_stop::owned::OwnedExecutionStopContext,
-    ) -> Result<
-        Option<(
-            forge_persistence::ExecutionStopRecord,
-            forge_persistence::AuthorityStopReceipt,
-        )>,
-        ControlClientError,
-    > {
-        self.submit(|response| ForgeControlRequest::OwnedExecutionStopObserve { context, response })
-    }
-
     pub(crate) fn prepare_approval_expiry_plan(
         &self,
         scope: ResolvedWorkspaceScope,
@@ -4115,34 +3555,6 @@ impl ForgeControlClient {
         })
     }
 
-    pub fn submit_reconcile_expired_activity_leases(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-    ) -> Result<PendingControl<ActivityLeaseOperation>, ControlClientError> {
-        self.submit_reconcile_expired_activity_leases_limited(
-            scope,
-            observed_at,
-            ActivityListLimit::DEFAULT,
-        )
-    }
-
-    pub fn submit_reconcile_expired_activity_leases_limited(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-        limit: ActivityListLimit,
-    ) -> Result<PendingControl<ActivityLeaseOperation>, ControlClientError> {
-        self.submit_pending(
-            |response| ForgeControlRequest::ReconcileExpiredActivityLeases {
-                scope,
-                observed_at,
-                limit,
-                response,
-            },
-        )
-    }
-
     pub fn submit_list_activity_projections(
         &self,
         scope: ResolvedWorkspaceScope,
@@ -4308,15 +3720,6 @@ fn queue_attribution_for_request(request: &ForgeControlRequest) -> QueueAttribut
         ForgeControlRequest::AgentBindingActivationRead { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
-        ForgeControlRequest::AgentSessionReconcile { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::AgentSessionReconcileDestination { request, .. } => {
-            QueueAttribution::Workspace(request.request.scope.workspace_id())
-        }
-        ForgeControlRequest::AgentSessionReconciliationRead { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
         ForgeControlRequest::AgentDepartureReconcile { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
@@ -4324,9 +3727,6 @@ fn queue_attribution_for_request(request: &ForgeControlRequest) -> QueueAttribut
             QueueAttribution::Workspace(request.request.scope.workspace_id())
         }
         ForgeControlRequest::AgentDepartureReconciliationRead { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::AgentEffectOutboxRead { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
         ForgeControlRequest::EffectFactOutboxRead { request, .. } => {
@@ -4381,18 +3781,6 @@ fn queue_attribution_for_request(request: &ForgeControlRequest) -> QueueAttribut
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
         ForgeControlRequest::CoordinatorTransfer { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::CoordinatorRecoveryPrepare { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::CoordinatorRecoveryConfirm { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::CoordinatorRecoveryReceipt { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::CoordinatorRecoveryHistory { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
         ForgeControlRequest::AgentDagPlanCommit { request, .. } => {
@@ -4480,9 +3868,6 @@ fn queue_attribution_for_request(request: &ForgeControlRequest) -> QueueAttribut
         ForgeControlRequest::RecoveryMaintenanceRun { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
-        ForgeControlRequest::LeadershipWorkCut { command, .. } => {
-            QueueAttribution::Workspace(command.scope.workspace_id())
-        }
         ForgeControlRequest::HomeTransferSource { command, .. } => {
             QueueAttribution::Workspace(command.scope.workspace_id())
         }
@@ -4523,24 +3908,6 @@ fn queue_attribution_for_request(request: &ForgeControlRequest) -> QueueAttribut
         | ForgeControlRequest::ApprovalCleanupObserve { plan, .. } => {
             QueueAttribution::Workspace(plan.permit().scope().workspace_id())
         }
-        ForgeControlRequest::ExecutionStopPrepare { scope, .. } => {
-            QueueAttribution::Workspace(scope.workspace_id())
-        }
-        ForgeControlRequest::OwnedExecutionStopSettle { settlement, .. } => {
-            QueueAttribution::Workspace(settlement.context().scope().workspace_id())
-        }
-        ForgeControlRequest::OwnedExecutionStopHistory { permit, .. }
-        | ForgeControlRequest::OwnedExecutionStopPrepare { permit, .. } => {
-            QueueAttribution::Workspace(permit.scope().workspace_id())
-        }
-        ForgeControlRequest::OwnedExecutionStopApply { context, .. }
-        | ForgeControlRequest::OwnedExecutionStopObserve { context, .. } => {
-            QueueAttribution::Workspace(context.scope().workspace_id())
-        }
-        ForgeControlRequest::ExecutionStopApply { context, .. }
-        | ForgeControlRequest::ExecutionStopObserve { context, .. } => {
-            QueueAttribution::Workspace(context.scope().workspace_id())
-        }
         ForgeControlRequest::ApprovalExpiryPrepare { scope, .. } => {
             QueueAttribution::Workspace(scope.workspace_id())
         }
@@ -4570,101 +3937,14 @@ fn queue_attribution_for_request(request: &ForgeControlRequest) -> QueueAttribut
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
         ForgeControlRequest::ActivitySuccessorGet { scope, .. }
-        | ForgeControlRequest::ExpiredActivityRecoveryProbe {
-            request: crate::activity_recovery::ExpiredActivityRecoveryProbeRequest { scope, .. },
-            ..
-        }
-        | ForgeControlRequest::ExpiredActivityRecoveryRun {
-            request: crate::activity_recovery::DurableExpiredActivityRecoveryRequest { scope, .. },
-            ..
-        }
-        | ForgeControlRequest::ExpiredActivityRecoveryGet {
-            request: crate::activity_recovery::ExpiredActivityRecoveryGetRequest { scope, .. },
-            ..
-        }
-        | ForgeControlRequest::UnstartedActivityContinuationProbe {
-            request:
-                crate::unstarted_activity_continuation::UnstartedActivityContinuationProbeRequest {
-                    scope,
-                    ..
-                },
-            ..
-        }
-        | ForgeControlRequest::UnstartedActivityContinuationRun {
-            request:
-                crate::unstarted_activity_continuation::DurableUnstartedActivityContinuationRequest {
-                    scope,
-                    ..
-                },
-            ..
-        }
-        | ForgeControlRequest::UnstartedActivityContinuationGet {
-            request:
-                crate::unstarted_activity_continuation::UnstartedActivityContinuationGetRequest {
-                    scope,
-                    ..
-                },
-            ..
-        }
-        | ForgeControlRequest::StartedActivityLeaseResumeProbe {
-            request:
-                crate::started_activity_lease_resume::StartedActivityLeaseResumeProbeRequest {
-                    scope,
-                    ..
-                },
-            ..
-        }
-        | ForgeControlRequest::StartedActivityLeaseResumeRun {
-            request:
-                crate::started_activity_lease_resume::StartedActivityLeaseResumeRunRequest {
-                    scope, ..
-                },
-            ..
-        }
-        | ForgeControlRequest::StartedActivityLeaseResumeGet {
-            request:
-                crate::started_activity_lease_resume::StartedActivityLeaseResumeGetRequest {
-                    scope, ..
-                },
-            ..
-        }
-        | ForgeControlRequest::QuiescentActivityLeaseResumeProbe {
-            request:
-                crate::quiescent_activity_lease_resume::QuiescentActivityLeaseResumeProbeRequest {
-                    scope,
-                    ..
-                },
-            ..
-        }
-        | ForgeControlRequest::QuiescentActivityLeaseResumeRun {
-            request:
-                crate::quiescent_activity_lease_resume::QuiescentActivityLeaseResumeRunRequest {
-                    scope,
-                    ..
-                },
-            ..
-        }
-        | ForgeControlRequest::QuiescentActivityLeaseResumeGet {
-            request:
-                crate::quiescent_activity_lease_resume::QuiescentActivityLeaseResumeGetRequest {
-                    scope,
-                    ..
-                },
-            ..
-        }
         | ForgeControlRequest::BootstrapActivity { scope, .. }
         | ForgeControlRequest::RenewActivityLease { scope, .. }
         | ForgeControlRequest::RenewActivityLeaseBatch { scope, .. }
-        | ForgeControlRequest::SupervisedActivityLeaseRenew {
-            request: SupervisedActivityLeaseRenewRequest { scope, .. },
-            ..
-        }
         | ForgeControlRequest::CloseActivity { scope, .. }
         | ForgeControlRequest::CloseOwnedActivityBatch { scope, .. }
         | ForgeControlRequest::ReleaseActivityLease { scope, .. }
         | ForgeControlRequest::ReleaseActivityLeaseBatch { scope, .. }
         | ForgeControlRequest::ObserveActivityLeases { scope, .. }
-        | ForgeControlRequest::ReconcileExpiredActivityLeases { scope, .. }
         | ForgeControlRequest::ListActivityProjections { scope, .. }
         | ForgeControlRequest::WorkspaceVerificationPrepare { scope, .. }
         | ForgeControlRequest::GeneratedArtifactInventory { scope, .. }
@@ -4729,18 +4009,6 @@ fn queue_attribution_for_request(request: &ForgeControlRequest) -> QueueAttribut
         ForgeControlRequest::ProbeWorkspaceRegistration { locator, .. } => {
             QueueAttribution::Location(locator.location_id())
         }
-        ForgeControlRequest::WorkspaceRootRecoveryProbe { request, .. } => {
-            QueueAttribution::Location(request.locator().location_id())
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryPrepare { request, .. } => {
-            QueueAttribution::Location(request.locator().location_id())
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryCommit { request, .. } => {
-            QueueAttribution::Location(request.locator().location_id())
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryReadback { request, .. } => {
-            QueueAttribution::Location(request.locator().location_id())
-        }
         ForgeControlRequest::WorkspaceInventory { location_id, .. }
         | ForgeControlRequest::WorkspaceList { location_id, .. }
         | ForgeControlRequest::WorkspaceDiscover { location_id, .. }
@@ -4770,13 +4038,11 @@ fn service_class_for_request(request: &ForgeControlRequest) -> ServiceClass {
         ForgeControlRequest::BootstrapActivity { .. }
         | ForgeControlRequest::RenewActivityLease { .. }
         | ForgeControlRequest::RenewActivityLeaseBatch { .. }
-        | ForgeControlRequest::SupervisedActivityLeaseRenew { .. }
         | ForgeControlRequest::CloseActivity { .. }
         | ForgeControlRequest::CloseOwnedActivityBatch { .. }
         | ForgeControlRequest::ReleaseActivityLease { .. }
         | ForgeControlRequest::ReleaseActivityLeaseBatch { .. }
         | ForgeControlRequest::ObserveActivityLeases { .. }
-        | ForgeControlRequest::ReconcileExpiredActivityLeases { .. }
         | ForgeControlRequest::ListActivityProjections { .. }
         | ForgeControlRequest::ListWorkspaceActivityProjections { .. }
         | ForgeControlRequest::ActivityRead { .. } => Liveness,
@@ -4799,13 +4065,9 @@ fn service_class_for_request(request: &ForgeControlRequest) -> ServiceClass {
         | ForgeControlRequest::AgentBindingActivationRead { .. }
         | ForgeControlRequest::AgentBindingReject { .. }
         | ForgeControlRequest::AgentBindingRejectionRead { .. }
-        | ForgeControlRequest::AgentSessionReconcile { .. }
-        | ForgeControlRequest::AgentSessionReconcileDestination { .. }
-        | ForgeControlRequest::AgentSessionReconciliationRead { .. }
         | ForgeControlRequest::AgentDepartureReconcile { .. }
         | ForgeControlRequest::AgentDepartureReconcileDestination { .. }
         | ForgeControlRequest::AgentDepartureReconciliationRead { .. }
-        | ForgeControlRequest::AgentEffectOutboxRead { .. }
         | ForgeControlRequest::EffectFactOutboxRead { .. }
         | ForgeControlRequest::SemanticEventsPage { .. }
         | ForgeControlRequest::WorkspaceSemanticSnapshot { .. }
@@ -4827,7 +4089,6 @@ fn service_class_for_request(request: &ForgeControlRequest) -> ServiceClass {
         | ForgeControlRequest::CoordinatorGet { .. }
         | ForgeControlRequest::CoordinatorClaim { .. }
         | ForgeControlRequest::CoordinatorTransfer { .. }
-        | ForgeControlRequest::CoordinatorRecoveryConfirm { .. }
         | ForgeControlRequest::AgentDagPlanCommit { .. }
         | ForgeControlRequest::ActivitySuccessorCreate { .. }
         | ForgeControlRequest::AgentVerifyExecutionAuthority { .. }
@@ -4854,25 +4115,13 @@ fn service_class_for_request(request: &ForgeControlRequest) -> ServiceClass {
         | ForgeControlRequest::ApprovalCleanupObserve { .. }
         | ForgeControlRequest::ApprovalExpiryPrepare { .. }
         | ForgeControlRequest::ApprovalExpiryApply { .. }
-        | ForgeControlRequest::ApprovalExpiryObserve { .. }
-        | ForgeControlRequest::ExecutionStopPrepare { .. }
-        | ForgeControlRequest::ExecutionStopApply { .. }
-        | ForgeControlRequest::ExecutionStopObserve { .. }
-        | ForgeControlRequest::OwnedExecutionStopPrepare { .. }
-        | ForgeControlRequest::OwnedExecutionStopApply { .. }
-        | ForgeControlRequest::OwnedExecutionStopObserve { .. }
-        | ForgeControlRequest::OwnedExecutionStopSettle { .. }
-        | ForgeControlRequest::OwnedExecutionStopHistory { .. }
-        | ForgeControlRequest::WorkspaceRootRecoveryPrepare { .. }
-        | ForgeControlRequest::WorkspaceRootRecoveryCommit { .. } => AuthorityControl,
+        | ForgeControlRequest::ApprovalExpiryObserve { .. } => AuthorityControl,
         ForgeControlRequest::LocationRemovalProbe { .. }
         | ForgeControlRequest::LocationList { .. }
         | ForgeControlRequest::RegisterLocation { .. }
         | ForgeControlRequest::SetLocationState { .. }
         | ForgeControlRequest::RegisterWorkspace { .. }
         | ForgeControlRequest::ProbeWorkspaceRegistration { .. }
-        | ForgeControlRequest::WorkspaceRootRecoveryProbe { .. }
-        | ForgeControlRequest::WorkspaceRootRecoveryReadback { .. }
         | ForgeControlRequest::WorkspaceInventory { .. }
         | ForgeControlRequest::WorkspaceList { .. }
         | ForgeControlRequest::WorkspaceDiscover { .. }
@@ -4906,21 +4155,6 @@ fn service_class_for_request(request: &ForgeControlRequest) -> ServiceClass {
         | ForgeControlRequest::SwarmWorkspaceGet { .. }
         | ForgeControlRequest::SwarmSettlementGet { .. }
         | ForgeControlRequest::ActivitySuccessorGet { .. }
-        | ForgeControlRequest::ExpiredActivityRecoveryProbe { .. }
-        | ForgeControlRequest::ExpiredActivityRecoveryRun { .. }
-        | ForgeControlRequest::ExpiredActivityRecoveryGet { .. }
-        | ForgeControlRequest::UnstartedActivityContinuationProbe { .. }
-        | ForgeControlRequest::UnstartedActivityContinuationRun { .. }
-        | ForgeControlRequest::UnstartedActivityContinuationGet { .. }
-        | ForgeControlRequest::StartedActivityLeaseResumeProbe { .. }
-        | ForgeControlRequest::StartedActivityLeaseResumeRun { .. }
-        | ForgeControlRequest::StartedActivityLeaseResumeGet { .. }
-        | ForgeControlRequest::QuiescentActivityLeaseResumeProbe { .. }
-        | ForgeControlRequest::QuiescentActivityLeaseResumeRun { .. }
-        | ForgeControlRequest::QuiescentActivityLeaseResumeGet { .. }
-        | ForgeControlRequest::CoordinatorRecoveryPrepare { .. }
-        | ForgeControlRequest::CoordinatorRecoveryReceipt { .. }
-        | ForgeControlRequest::CoordinatorRecoveryHistory { .. }
         | ForgeControlRequest::DiffList { .. }
         | ForgeControlRequest::DiffRead { .. } => Interactive,
         ForgeControlRequest::LocationRemove { .. }
@@ -4965,7 +4199,6 @@ fn service_class_for_request(request: &ForgeControlRequest) -> ServiceClass {
         | ForgeControlRequest::RecoveryLeaseRenew { .. }
         | ForgeControlRequest::RecoveryLeaseRelease { .. }
         | ForgeControlRequest::RecoveryMaintenanceRun { .. }
-        | ForgeControlRequest::LeadershipWorkCut { .. }
         | ForgeControlRequest::HomeTransferSource { .. }
         | ForgeControlRequest::RecoveryMaintenanceDurable { .. }
         | ForgeControlRequest::RecoveryMaintenanceGet { .. }
@@ -5025,13 +4258,6 @@ impl ActivityLeaseClient {
         commands: Vec<RenewActivityLease>,
     ) -> Result<ActivityLeaseOperation, ControlClientError> {
         self.client.renew_activity_lease_batch(scope, commands)
-    }
-
-    pub fn renew_supervised_activity_lease(
-        &self,
-        request: SupervisedActivityLeaseRenewRequest,
-    ) -> Result<ActivityLeaseOperation, ControlClientError> {
-        self.client.renew_supervised_activity_lease(request)
     }
 
     /// Release one bounded batch of caller-owned Activity leases.
@@ -5334,21 +4560,6 @@ fn dispatch_general_request(
         ForgeControlRequest::RegisterWorkspace { request, response } => {
             send_response(&response, control.register_workspace(&request));
         }
-        ForgeControlRequest::WorkspaceRootRecoveryProbe { request, response } => {
-            send_response(&response, control.probe_workspace_root_recovery(&request));
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryPrepare { request, response } => {
-            send_response(&response, control.prepare_workspace_root_recovery(&request));
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryCommit { request, response } => {
-            send_response(&response, control.commit_workspace_root_recovery(&request));
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryReadback { request, response } => {
-            send_response(
-                &response,
-                control.readback_workspace_root_recovery(&request),
-            );
-        }
         ForgeControlRequest::ResolveWorkspace {
             location_id,
             expected_revision,
@@ -5436,27 +4647,6 @@ fn dispatch_request(control: &ForgeControl, request: ForgeControlRequest) {
         ForgeControlRequest::ProbeWorkspaceRegistration { locator, response } => {
             send_response(&response, control.probe_workspace_registration(&locator));
         }
-        ForgeControlRequest::WorkspaceRootRecoveryProbe { request, response } => {
-            send_response(&response, control.probe_workspace_root_recovery(&request));
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryPrepare { response, .. } => {
-            send_response(
-                &response,
-                Err(ControlError::new(ControlErrorCode::InvalidInput)),
-            );
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryCommit { response, .. } => {
-            send_response(
-                &response,
-                Err(ControlError::new(ControlErrorCode::InvalidInput)),
-            );
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryReadback { response, .. } => {
-            send_response(
-                &response,
-                Err(ControlError::new(ControlErrorCode::InvalidInput)),
-            );
-        }
         ForgeControlRequest::GoalDeletePending {
             scope,
             limit,
@@ -5527,84 +4717,6 @@ fn dispatch_request(control: &ForgeControl, request: ForgeControlRequest) {
             &response,
             control.activity_successor_get(&scope, predecessor_activity_id),
         ),
-        ForgeControlRequest::ExpiredActivityRecoveryProbe { request, response } => {
-            send_response(&response, control.expired_activity_recovery_probe(&request));
-        }
-        ForgeControlRequest::ExpiredActivityRecoveryRun { request, response } => {
-            send_response(
-                &response,
-                control.run_durable_expired_activity_recovery_with_clock(
-                    &request,
-                    runtime_timestamp_millis,
-                ),
-            );
-        }
-        ForgeControlRequest::ExpiredActivityRecoveryGet { request, response } => {
-            send_response(&response, control.expired_activity_recovery_get(&request));
-        }
-        ForgeControlRequest::UnstartedActivityContinuationProbe { request, response } => {
-            send_response(
-                &response,
-                control.unstarted_activity_continuation_probe(&request),
-            );
-        }
-        ForgeControlRequest::UnstartedActivityContinuationRun { request, response } => {
-            send_response(
-                &response,
-                control.run_durable_unstarted_activity_continuation_with_clock(
-                    &request,
-                    runtime_timestamp_millis,
-                ),
-            );
-        }
-        ForgeControlRequest::UnstartedActivityContinuationGet { request, response } => {
-            send_response(
-                &response,
-                control.unstarted_activity_continuation_get(&request),
-            );
-        }
-        ForgeControlRequest::StartedActivityLeaseResumeProbe { request, response } => {
-            send_response(
-                &response,
-                control.started_activity_lease_resume_probe(&request),
-            );
-        }
-        ForgeControlRequest::StartedActivityLeaseResumeRun { request, response } => {
-            send_response(
-                &response,
-                control.started_activity_lease_resume_run_with_clock(
-                    &request,
-                    runtime_timestamp_millis,
-                ),
-            );
-        }
-        ForgeControlRequest::StartedActivityLeaseResumeGet { request, response } => {
-            send_response(
-                &response,
-                control.started_activity_lease_resume_get(&request),
-            );
-        }
-        ForgeControlRequest::QuiescentActivityLeaseResumeProbe { request, response } => {
-            send_response(
-                &response,
-                control.quiescent_activity_lease_resume_probe(&request),
-            );
-        }
-        ForgeControlRequest::QuiescentActivityLeaseResumeRun { request, response } => {
-            send_response(
-                &response,
-                control.run_quiescent_activity_lease_resume_with_clock(
-                    &request,
-                    runtime_timestamp_millis,
-                ),
-            );
-        }
-        ForgeControlRequest::QuiescentActivityLeaseResumeGet { request, response } => {
-            send_response(
-                &response,
-                control.quiescent_activity_lease_resume_get(&request),
-            );
-        }
         ForgeControlRequest::BootstrapActivity {
             scope,
             caller_activity_id,
@@ -5650,13 +4762,9 @@ fn dispatch_agent_or_activity_request(control: &ForgeControl, request: ForgeCont
         | ForgeControlRequest::AgentBindingActivate { .. }
         | ForgeControlRequest::AgentBindingActivateReference { .. }
         | ForgeControlRequest::AgentBindingActivationRead { .. }
-        | ForgeControlRequest::AgentSessionReconcile { .. }
-        | ForgeControlRequest::AgentSessionReconcileDestination { .. }
-        | ForgeControlRequest::AgentSessionReconciliationRead { .. }
         | ForgeControlRequest::AgentDepartureReconcile { .. }
         | ForgeControlRequest::AgentDepartureReconcileDestination { .. }
         | ForgeControlRequest::AgentDepartureReconciliationRead { .. }
-        | ForgeControlRequest::AgentEffectOutboxRead { .. }
         | ForgeControlRequest::EffectFactOutboxRead { .. }
         | ForgeControlRequest::AgentSessionProve { .. }
         | ForgeControlRequest::AgentSetFocus { .. }
@@ -5681,11 +4789,7 @@ fn dispatch_agent_or_activity_request(control: &ForgeControl, request: ForgeCont
         | ForgeControlRequest::CoordinatorActor { .. }
         | ForgeControlRequest::CoordinatorGet { .. }
         | ForgeControlRequest::CoordinatorClaim { .. }
-        | ForgeControlRequest::CoordinatorTransfer { .. }
-        | ForgeControlRequest::CoordinatorRecoveryPrepare { .. }
-        | ForgeControlRequest::CoordinatorRecoveryConfirm { .. }
-        | ForgeControlRequest::CoordinatorRecoveryReceipt { .. }
-        | ForgeControlRequest::CoordinatorRecoveryHistory { .. }) => {
+        | ForgeControlRequest::CoordinatorTransfer { .. }) => {
             dispatch_agent_request(control, request);
         }
         other => dispatch_activity_request(control, other),
@@ -5787,25 +4891,6 @@ fn dispatch_activity_request(control: &ForgeControl, request: ForgeControlReques
         ForgeControlRequest::ProbeWorkspaceRegistration { locator, response } => {
             send_response(&response, control.probe_workspace_registration(&locator));
         }
-        ForgeControlRequest::WorkspaceRootRecoveryProbe { response, .. }
-        | ForgeControlRequest::WorkspaceRootRecoveryPrepare { response, .. } => {
-            send_response(
-                &response,
-                Err(ControlError::new(ControlErrorCode::InvalidInput)),
-            );
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryCommit { response, .. } => {
-            send_response(
-                &response,
-                Err(ControlError::new(ControlErrorCode::InvalidInput)),
-            );
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryReadback { response, .. } => {
-            send_response(
-                &response,
-                Err(ControlError::new(ControlErrorCode::InvalidInput)),
-            );
-        }
         ForgeControlRequest::ActivitySuccessorCreate { request, response } => {
             let _ignored = response.send(control.activity_successor_create(&request));
         }
@@ -5816,57 +4901,6 @@ fn dispatch_activity_request(control: &ForgeControl, request: ForgeControlReques
         } => {
             let _ignored =
                 response.send(control.activity_successor_get(&scope, predecessor_activity_id));
-        }
-        ForgeControlRequest::ExpiredActivityRecoveryProbe { request, response } => {
-            let _ignored = response.send(control.expired_activity_recovery_probe(&request));
-        }
-        ForgeControlRequest::ExpiredActivityRecoveryRun { request, response } => {
-            let _ignored = response.send(control.run_durable_expired_activity_recovery_with_clock(
-                &request,
-                runtime_timestamp_millis,
-            ));
-        }
-        ForgeControlRequest::ExpiredActivityRecoveryGet { request, response } => {
-            let _ignored = response.send(control.expired_activity_recovery_get(&request));
-        }
-        ForgeControlRequest::UnstartedActivityContinuationProbe { request, response } => {
-            let _ignored = response.send(control.unstarted_activity_continuation_probe(&request));
-        }
-        ForgeControlRequest::UnstartedActivityContinuationRun { request, response } => {
-            let _ignored = response.send(
-                control.run_durable_unstarted_activity_continuation_with_clock(
-                    &request,
-                    runtime_timestamp_millis,
-                ),
-            );
-        }
-        ForgeControlRequest::UnstartedActivityContinuationGet { request, response } => {
-            let _ignored = response.send(control.unstarted_activity_continuation_get(&request));
-        }
-        ForgeControlRequest::StartedActivityLeaseResumeProbe { request, response } => {
-            let _ignored = response.send(control.started_activity_lease_resume_probe(&request));
-        }
-        ForgeControlRequest::StartedActivityLeaseResumeRun { request, response } => {
-            let _ignored =
-                response.send(control.started_activity_lease_resume_run_with_clock(
-                    &request,
-                    runtime_timestamp_millis,
-                ));
-        }
-        ForgeControlRequest::StartedActivityLeaseResumeGet { request, response } => {
-            let _ignored = response.send(control.started_activity_lease_resume_get(&request));
-        }
-        ForgeControlRequest::QuiescentActivityLeaseResumeProbe { request, response } => {
-            let _ignored = response.send(control.quiescent_activity_lease_resume_probe(&request));
-        }
-        ForgeControlRequest::QuiescentActivityLeaseResumeRun { request, response } => {
-            let _ignored = response.send(control.run_quiescent_activity_lease_resume_with_clock(
-                &request,
-                runtime_timestamp_millis,
-            ));
-        }
-        ForgeControlRequest::QuiescentActivityLeaseResumeGet { request, response } => {
-            let _ignored = response.send(control.quiescent_activity_lease_resume_get(&request));
         }
         ForgeControlRequest::SemanticEventsPage { request, response } => {
             let _ignored = response.send(control.semantic_events_page(&request));
@@ -5879,16 +4913,6 @@ fn dispatch_activity_request(control: &ForgeControl, request: ForgeControlReques
         | ForgeControlRequest::ApprovalCleanupApply { .. }
         | ForgeControlRequest::ApprovalCleanupObserve { .. }) => {
             dispatch_approval_cleanup_request(control, request);
-        }
-        request @ (ForgeControlRequest::ExecutionStopPrepare { .. }
-        | ForgeControlRequest::ExecutionStopApply { .. }
-        | ForgeControlRequest::ExecutionStopObserve { .. }
-        | ForgeControlRequest::OwnedExecutionStopPrepare { .. }
-        | ForgeControlRequest::OwnedExecutionStopApply { .. }
-        | ForgeControlRequest::OwnedExecutionStopObserve { .. }
-        | ForgeControlRequest::OwnedExecutionStopSettle { .. }
-        | ForgeControlRequest::OwnedExecutionStopHistory { .. }) => {
-            dispatch_execution_stop_request(control, request);
         }
         request @ (ForgeControlRequest::ApprovalExpiryPrepare { .. }
         | ForgeControlRequest::ApprovalExpiryApply { .. }
@@ -5934,13 +4958,9 @@ fn dispatch_activity_request(control: &ForgeControl, request: ForgeControlReques
         | ForgeControlRequest::AgentBindingActivate { .. }
         | ForgeControlRequest::AgentBindingActivateReference { .. }
         | ForgeControlRequest::AgentBindingActivationRead { .. }
-        | ForgeControlRequest::AgentSessionReconcile { .. }
-        | ForgeControlRequest::AgentSessionReconcileDestination { .. }
-        | ForgeControlRequest::AgentSessionReconciliationRead { .. }
         | ForgeControlRequest::AgentDepartureReconcile { .. }
         | ForgeControlRequest::AgentDepartureReconcileDestination { .. }
         | ForgeControlRequest::AgentDepartureReconciliationRead { .. }
-        | ForgeControlRequest::AgentEffectOutboxRead { .. }
         | ForgeControlRequest::EffectFactOutboxRead { .. }
         | ForgeControlRequest::AgentSessionProve { .. }
         | ForgeControlRequest::AgentSetFocus { .. }
@@ -5965,11 +4985,7 @@ fn dispatch_activity_request(control: &ForgeControl, request: ForgeControlReques
         | ForgeControlRequest::CoordinatorActor { .. }
         | ForgeControlRequest::CoordinatorGet { .. }
         | ForgeControlRequest::CoordinatorClaim { .. }
-        | ForgeControlRequest::CoordinatorTransfer { .. }
-        | ForgeControlRequest::CoordinatorRecoveryPrepare { .. }
-        | ForgeControlRequest::CoordinatorRecoveryConfirm { .. }
-        | ForgeControlRequest::CoordinatorRecoveryReceipt { .. }
-        | ForgeControlRequest::CoordinatorRecoveryHistory { .. }) => {
+        | ForgeControlRequest::CoordinatorTransfer { .. }) => {
             dispatch_request(control, request);
         }
         ForgeControlRequest::RenewActivityLease {
@@ -5995,22 +5011,11 @@ fn dispatch_activity_request(control: &ForgeControl, request: ForgeControlReques
             );
             let _ignored = response.send(result);
         }
-        ForgeControlRequest::SupervisedActivityLeaseRenew {
-            mut request,
-            response,
-        } => {
-            let result = rebase_renew_activity_lease(&request.command).and_then(|command| {
-                request.command = command;
-                control.renew_supervised_activity_lease(&request)
-            });
-            let _ignored = response.send(result);
-        }
         ForgeControlRequest::RenewActivityLeaseBatch { .. }
         | ForgeControlRequest::CloseOwnedActivityBatch { .. }
         | ForgeControlRequest::ReleaseActivityLease { .. }
         | ForgeControlRequest::ReleaseActivityLeaseBatch { .. }
         | ForgeControlRequest::ObserveActivityLeases { .. }
-        | ForgeControlRequest::ReconcileExpiredActivityLeases { .. }
         | ForgeControlRequest::ListActivityProjections { .. }
         | ForgeControlRequest::ListWorkspaceActivityProjections { .. }
         | ForgeControlRequest::ActivityRead { .. }
@@ -6079,7 +5084,6 @@ fn dispatch_activity_request(control: &ForgeControl, request: ForgeControlReques
         | ForgeControlRequest::RecoveryLeaseRenew { .. }
         | ForgeControlRequest::RecoveryLeaseRelease { .. }
         | ForgeControlRequest::RecoveryMaintenanceRun { .. }
-        | ForgeControlRequest::LeadershipWorkCut { .. }
         | ForgeControlRequest::HomeTransferSource { .. }
         | ForgeControlRequest::RecoveryMaintenanceDurable { .. }
         | ForgeControlRequest::RecoveryMaintenanceGet { .. }
@@ -6140,7 +5144,6 @@ fn dispatch_supervisor_request(control: &ForgeControl, request: ForgeControlRequ
         | ForgeControlRequest::ResolveWorkspace { .. }
         | ForgeControlRequest::BootstrapActivity { .. }
         | ForgeControlRequest::RenewActivityLease { .. }
-        | ForgeControlRequest::SupervisedActivityLeaseRenew { .. }
         | ForgeControlRequest::CloseActivity { .. }) => {
             dispatch_activity_request(control, request);
         }
@@ -6209,19 +5212,7 @@ fn dispatch_supervisor_request(control: &ForgeControl, request: ForgeControlRequ
         }
         ForgeControlRequest::Shutdown { .. } => {}
         request @ (ForgeControlRequest::ActivitySuccessorCreate { .. }
-        | ForgeControlRequest::ActivitySuccessorGet { .. }
-        | ForgeControlRequest::ExpiredActivityRecoveryProbe { .. }
-        | ForgeControlRequest::ExpiredActivityRecoveryRun { .. }
-        | ForgeControlRequest::ExpiredActivityRecoveryGet { .. }
-        | ForgeControlRequest::UnstartedActivityContinuationProbe { .. }
-        | ForgeControlRequest::UnstartedActivityContinuationRun { .. }
-        | ForgeControlRequest::UnstartedActivityContinuationGet { .. }
-        | ForgeControlRequest::StartedActivityLeaseResumeProbe { .. }
-        | ForgeControlRequest::StartedActivityLeaseResumeRun { .. }
-        | ForgeControlRequest::StartedActivityLeaseResumeGet { .. }
-        | ForgeControlRequest::QuiescentActivityLeaseResumeProbe { .. }
-        | ForgeControlRequest::QuiescentActivityLeaseResumeRun { .. }
-        | ForgeControlRequest::QuiescentActivityLeaseResumeGet { .. }) => {
+        | ForgeControlRequest::ActivitySuccessorGet { .. }) => {
             dispatch_request(control, request);
         }
         request => dispatch_effect_request(control, request),
@@ -6268,9 +5259,6 @@ fn dispatch_effect_request(control: &ForgeControl, request: ForgeControlRequest)
         | ForgeControlRequest::ApprovalGrantConsume { .. }
         | ForgeControlRequest::AutoApprovalConsume { .. }) => {
             dispatch_approval_request(control, request);
-        }
-        request @ ForgeControlRequest::LeadershipWorkCut { .. } => {
-            dispatch_recovery_request(control, request);
         }
         request @ ForgeControlRequest::HomeTransferSource { .. } => {
             dispatch_home_transfer_source_request(control, request);
@@ -6349,16 +5337,6 @@ fn dispatch_effect_request_inner(control: &ForgeControl, request: ForgeControlRe
         | ForgeControlRequest::ApprovalCleanupObserve { .. }) => {
             dispatch_approval_cleanup_request(control, request);
         }
-        request @ (ForgeControlRequest::ExecutionStopPrepare { .. }
-        | ForgeControlRequest::ExecutionStopApply { .. }
-        | ForgeControlRequest::ExecutionStopObserve { .. }
-        | ForgeControlRequest::OwnedExecutionStopPrepare { .. }
-        | ForgeControlRequest::OwnedExecutionStopApply { .. }
-        | ForgeControlRequest::OwnedExecutionStopObserve { .. }
-        | ForgeControlRequest::OwnedExecutionStopSettle { .. }
-        | ForgeControlRequest::OwnedExecutionStopHistory { .. }) => {
-            dispatch_execution_stop_request(control, request);
-        }
         request @ (ForgeControlRequest::ApprovalExpiryPrepare { .. }
         | ForgeControlRequest::ApprovalExpiryApply { .. }
         | ForgeControlRequest::ApprovalExpiryObserve { .. }) => {
@@ -6396,13 +5374,9 @@ fn dispatch_agent_or_supervisor_request(control: &ForgeControl, request: ForgeCo
         | ForgeControlRequest::AgentBindingActivate { .. }
         | ForgeControlRequest::AgentBindingActivateReference { .. }
         | ForgeControlRequest::AgentBindingActivationRead { .. }
-        | ForgeControlRequest::AgentSessionReconcile { .. }
-        | ForgeControlRequest::AgentSessionReconcileDestination { .. }
-        | ForgeControlRequest::AgentSessionReconciliationRead { .. }
         | ForgeControlRequest::AgentDepartureReconcile { .. }
         | ForgeControlRequest::AgentDepartureReconcileDestination { .. }
         | ForgeControlRequest::AgentDepartureReconciliationRead { .. }
-        | ForgeControlRequest::AgentEffectOutboxRead { .. }
         | ForgeControlRequest::AgentSessionProve { .. }
         | ForgeControlRequest::AgentSetFocus { .. }
         | ForgeControlRequest::AgentVerifyExecutionAuthority { .. }
@@ -6426,11 +5400,7 @@ fn dispatch_agent_or_supervisor_request(control: &ForgeControl, request: ForgeCo
         | ForgeControlRequest::CoordinatorActor { .. }
         | ForgeControlRequest::CoordinatorGet { .. }
         | ForgeControlRequest::CoordinatorClaim { .. }
-        | ForgeControlRequest::CoordinatorTransfer { .. }
-        | ForgeControlRequest::CoordinatorRecoveryPrepare { .. }
-        | ForgeControlRequest::CoordinatorRecoveryConfirm { .. }
-        | ForgeControlRequest::CoordinatorRecoveryReceipt { .. }
-        | ForgeControlRequest::CoordinatorRecoveryHistory { .. }) => {
+        | ForgeControlRequest::CoordinatorTransfer { .. }) => {
             dispatch_agent_request(control, request);
         }
         other => dispatch_supervisor_request(control, other),
@@ -6442,18 +5412,6 @@ fn dispatch_workspace_effect_request(
     request: ForgeControlRequest,
 ) -> Option<ForgeControlRequest> {
     match request {
-        ForgeControlRequest::ReconcileExpiredActivityLeases {
-            scope,
-            observed_at,
-            limit,
-            response,
-        } => {
-            let _ignored = response.send(control.reconcile_expired_activity_leases_limited(
-                &scope,
-                observed_at,
-                limit,
-            ));
-        }
         ForgeControlRequest::ListActivityProjections {
             scope,
             now,
@@ -6736,15 +5694,6 @@ fn dispatch_delegated_operations_request(control: &ForgeControl, request: ForgeC
         ForgeControlRequest::AgentBindingRejectionRead { request, response } => {
             let _ignored = response.send(control.agent_binding_rejection(&request));
         }
-        ForgeControlRequest::AgentSessionReconcile { request, response } => {
-            let _ignored = response.send(control.reconcile_agent_session(&request));
-        }
-        ForgeControlRequest::AgentSessionReconcileDestination { request, response } => {
-            let _ignored = response.send(control.reconcile_agent_session_destination(&request));
-        }
-        ForgeControlRequest::AgentSessionReconciliationRead { request, response } => {
-            let _ignored = response.send(control.agent_session_reconciliation(&request));
-        }
         ForgeControlRequest::AgentDepartureReconcile { request, response } => {
             let result = runtime_timestamp_millis()
                 .and_then(|admitted_at| control.reconcile_agent_departure(&request, admitted_at));
@@ -6758,9 +5707,6 @@ fn dispatch_delegated_operations_request(control: &ForgeControl, request: ForgeC
         }
         ForgeControlRequest::AgentDepartureReconciliationRead { request, response } => {
             let _ignored = response.send(control.agent_departure_reconciliation(&request));
-        }
-        ForgeControlRequest::AgentEffectOutboxRead { request, response } => {
-            let _ignored = response.send(control.agent_effect_outbox(&request));
         }
         ForgeControlRequest::EffectFactOutboxRead { request, response } => {
             let _ignored = response.send(control.effect_fact_outbox(&request));
@@ -6803,15 +5749,6 @@ fn dispatch_agent_read_request(control: &ForgeControl, request: ForgeControlRequ
         }
         ForgeControlRequest::AgentGetContext { request, response } => {
             let _ignored = response.send(control.agent_get_context(&request));
-        }
-        ForgeControlRequest::CoordinatorRecoveryPrepare { request, response } => {
-            let _ignored = response.send(control.prepare_coordinator_recovery(&request));
-        }
-        ForgeControlRequest::CoordinatorRecoveryReceipt { request, response } => {
-            let _ignored = response.send(control.coordinator_recovery_receipt(&request));
-        }
-        ForgeControlRequest::CoordinatorRecoveryHistory { request, response } => {
-            let _ignored = response.send(control.coordinator_recovery_history(&request));
         }
         _ => unreachable!("non-read request reached Agent read dispatcher"),
     }
@@ -6858,10 +5795,7 @@ fn dispatch_agent_request(control: &ForgeControl, request: ForgeControlRequest) 
         | ForgeControlRequest::AgentAssignmentList { .. }
         | ForgeControlRequest::AgentCoordinationView { .. }
         | ForgeControlRequest::AgentList { .. }
-        | ForgeControlRequest::AgentGetContext { .. }
-        | ForgeControlRequest::CoordinatorRecoveryPrepare { .. }
-        | ForgeControlRequest::CoordinatorRecoveryReceipt { .. }
-        | ForgeControlRequest::CoordinatorRecoveryHistory { .. }) => {
+        | ForgeControlRequest::AgentGetContext { .. }) => {
             dispatch_agent_read_request(control, request);
         }
         ForgeControlRequest::AgentSessionOpen { request, response } => {
@@ -6882,13 +5816,9 @@ fn dispatch_agent_request(control: &ForgeControl, request: ForgeControlRequest) 
         | ForgeControlRequest::AgentBindingActivationRead { .. }
         | ForgeControlRequest::AgentBindingReject { .. }
         | ForgeControlRequest::AgentBindingRejectionRead { .. }
-        | ForgeControlRequest::AgentSessionReconcile { .. }
-        | ForgeControlRequest::AgentSessionReconcileDestination { .. }
-        | ForgeControlRequest::AgentSessionReconciliationRead { .. }
         | ForgeControlRequest::AgentDepartureReconcile { .. }
         | ForgeControlRequest::AgentDepartureReconcileDestination { .. }
         | ForgeControlRequest::AgentDepartureReconciliationRead { .. }
-        | ForgeControlRequest::AgentEffectOutboxRead { .. }
         | ForgeControlRequest::EffectFactOutboxRead { .. }) => {
             dispatch_delegated_operations_request(control, request);
         }
@@ -6951,9 +5881,6 @@ fn dispatch_agent_request(control: &ForgeControl, request: ForgeControlRequest) 
                 control.activity_coordinator_transfer(&request, admitted_at)
             });
             let _ignored = response.send(result);
-        }
-        ForgeControlRequest::CoordinatorRecoveryConfirm { request, response } => {
-            let _ignored = response.send(control.confirm_coordinator_recovery(&request));
         }
         ForgeControlRequest::AgentDagPlanCommit { request, response } => {
             let result = runtime_timestamp_millis()
@@ -7442,11 +6369,6 @@ fn dispatch_recovery_request(control: &ForgeControl, request: ForgeControlReques
         ForgeControlRequest::RecoveryMaintenanceRun { request, response } => {
             let _ignored = response.send(control.run_recovery_maintenance(&request));
         }
-        ForgeControlRequest::LeadershipWorkCut { command, response } => {
-            let result = runtime_timestamp_millis()
-                .and_then(|now| control.leadership_work_cut(&command, now));
-            let _ignored = response.send(result);
-        }
         ForgeControlRequest::RecoveryMaintenanceDurable { request, response } => {
             let result = runtime_timestamp_millis()
                 .and_then(|now| control.run_durable_recovery_maintenance(&request, now));
@@ -7617,81 +6539,6 @@ fn dispatch_approval_cleanup_request(control: &ForgeControl, request: ForgeContr
         } => {
             let result = ForgeControl::observe_approval_cleanup_plan(owner, &plan);
             let _ignored = response.send(result);
-        }
-        other => dispatch_approval_request(control, other),
-    }
-}
-
-fn dispatch_execution_stop_request(control: &ForgeControl, request: ForgeControlRequest) {
-    match request {
-        ForgeControlRequest::ExecutionStopPrepare {
-            scope,
-            request,
-            response,
-        } => {
-            let result = runtime_timestamp_millis().and_then(|observed_at| {
-                let request = forge_persistence::ExecutionStopRequest::new(
-                    request.stop_id(),
-                    request.workspace_id(),
-                    request.request_id(),
-                    request.owner_runtime_instance_id(),
-                    *request.request_digest(),
-                    observed_at,
-                );
-                control.prepare_execution_stop_context(&scope, request)
-            });
-            let _ignored = response.send(result);
-        }
-        ForgeControlRequest::ExecutionStopApply { context, response } => {
-            let _ignored = response.send(control.apply_execution_stop_context(&context));
-        }
-        ForgeControlRequest::ExecutionStopObserve { context, response } => {
-            let _ignored = response.send(ForgeControl::observe_execution_stop_context(&context));
-        }
-        ForgeControlRequest::OwnedExecutionStopHistory {
-            permit,
-            owner,
-            request,
-            response,
-        } => {
-            let _ignored = response.send(ForgeControl::observe_owned_stop_history(
-                &permit, owner, request,
-            ));
-        }
-        ForgeControlRequest::OwnedExecutionStopSettle {
-            settlement,
-            response,
-        } => {
-            let _ignored = response.send(ForgeControl::settle_owned_execution_stop_context(
-                &settlement,
-            ));
-        }
-        ForgeControlRequest::OwnedExecutionStopPrepare {
-            permit,
-            owner,
-            request,
-            response,
-        } => {
-            let result = runtime_timestamp_millis().and_then(|observed_at| {
-                let request = forge_persistence::ExecutionStopRequest::new(
-                    request.stop_id(),
-                    request.workspace_id(),
-                    request.request_id(),
-                    request.owner_runtime_instance_id(),
-                    *request.request_digest(),
-                    observed_at,
-                );
-                ForgeControl::prepare_owned_execution_stop_context(&permit, owner, request)
-            });
-            let _ignored = response.send(result);
-        }
-        ForgeControlRequest::OwnedExecutionStopApply { context, response } => {
-            let _ignored =
-                response.send(ForgeControl::apply_owned_execution_stop_context(&context));
-        }
-        ForgeControlRequest::OwnedExecutionStopObserve { context, response } => {
-            let _ignored =
-                response.send(ForgeControl::observe_owned_execution_stop_context(&context));
         }
         other => dispatch_approval_request(control, other),
     }
@@ -8078,10 +6925,6 @@ where
             | ForgeControlRequest::SetLocationState { .. }
             | ForgeControlRequest::RegisterWorkspace { .. }
             | ForgeControlRequest::ProbeWorkspaceRegistration { .. }
-            | ForgeControlRequest::WorkspaceRootRecoveryProbe { .. }
-            | ForgeControlRequest::WorkspaceRootRecoveryPrepare { .. }
-            | ForgeControlRequest::WorkspaceRootRecoveryCommit { .. }
-            | ForgeControlRequest::WorkspaceRootRecoveryReadback { .. }
             | ForgeControlRequest::WorkspaceInventory { .. }
             | ForgeControlRequest::WorkspaceList { .. }
             | ForgeControlRequest::WorkspaceDiscover { .. }
@@ -8108,13 +6951,9 @@ where
             | ForgeControlRequest::AgentBindingActivationRead { .. }
             | ForgeControlRequest::AgentBindingReject { .. }
             | ForgeControlRequest::AgentBindingRejectionRead { .. }
-            | ForgeControlRequest::AgentSessionReconcile { .. }
-            | ForgeControlRequest::AgentSessionReconcileDestination { .. }
-            | ForgeControlRequest::AgentSessionReconciliationRead { .. }
             | ForgeControlRequest::AgentDepartureReconcile { .. }
             | ForgeControlRequest::AgentDepartureReconcileDestination { .. }
             | ForgeControlRequest::AgentDepartureReconciliationRead { .. }
-            | ForgeControlRequest::AgentEffectOutboxRead { .. }
             | ForgeControlRequest::EffectFactOutboxRead { .. }
             | ForgeControlRequest::AgentSessionProve { .. }
             | ForgeControlRequest::AgentSetFocus { .. }
@@ -8139,21 +6978,15 @@ where
             | ForgeControlRequest::CoordinatorActor { .. }
             | ForgeControlRequest::CoordinatorGet { .. }
             | ForgeControlRequest::CoordinatorClaim { .. }
-            | ForgeControlRequest::CoordinatorTransfer { .. }
-            | ForgeControlRequest::CoordinatorRecoveryPrepare { .. }
-            | ForgeControlRequest::CoordinatorRecoveryConfirm { .. }
-            | ForgeControlRequest::CoordinatorRecoveryReceipt { .. }
-            | ForgeControlRequest::CoordinatorRecoveryHistory { .. }) => {
+            | ForgeControlRequest::CoordinatorTransfer { .. }) => {
                 reject_queued_agent(request);
             }
             ForgeControlRequest::RenewActivityLease { response, .. }
             | ForgeControlRequest::RenewActivityLeaseBatch { response, .. }
-            | ForgeControlRequest::SupervisedActivityLeaseRenew { response, .. }
             | ForgeControlRequest::CloseActivity { response, .. }
             | ForgeControlRequest::CloseOwnedActivityBatch { response, .. }
             | ForgeControlRequest::ReleaseActivityLease { response, .. }
-            | ForgeControlRequest::ReleaseActivityLeaseBatch { response, .. }
-            | ForgeControlRequest::ReconcileExpiredActivityLeases { response, .. } => {
+            | ForgeControlRequest::ReleaseActivityLeaseBatch { response, .. } => {
                 let _ignored =
                     response.send(Err(ControlError::new(ControlErrorCode::WorkerShuttingDown)));
             }
@@ -8270,7 +7103,6 @@ where
             | ForgeControlRequest::RecoveryLeaseRenew { .. }
             | ForgeControlRequest::RecoveryLeaseRelease { .. }
             | ForgeControlRequest::RecoveryMaintenanceRun { .. }
-            | ForgeControlRequest::LeadershipWorkCut { .. }
             | ForgeControlRequest::HomeTransferSource { .. }
             | ForgeControlRequest::RecoveryMaintenanceDurable { .. }
             | ForgeControlRequest::RecoveryMaintenanceGet { .. }) => {
@@ -8300,15 +7132,7 @@ where
             | ForgeControlRequest::ApprovalCleanupObserve { .. }
             | ForgeControlRequest::ApprovalExpiryPrepare { .. }
             | ForgeControlRequest::ApprovalExpiryApply { .. }
-            | ForgeControlRequest::ApprovalExpiryObserve { .. }
-            | ForgeControlRequest::ExecutionStopPrepare { .. }
-            | ForgeControlRequest::ExecutionStopApply { .. }
-            | ForgeControlRequest::ExecutionStopObserve { .. }
-            | ForgeControlRequest::OwnedExecutionStopPrepare { .. }
-            | ForgeControlRequest::OwnedExecutionStopApply { .. }
-            | ForgeControlRequest::OwnedExecutionStopObserve { .. }
-            | ForgeControlRequest::OwnedExecutionStopSettle { .. }
-            | ForgeControlRequest::OwnedExecutionStopHistory { .. }) => {
+            | ForgeControlRequest::ApprovalExpiryObserve { .. }) => {
                 reject_queued_approval(request);
             }
             request @ (ForgeControlRequest::DiffList { .. }
@@ -8328,42 +7152,6 @@ where
                 let _ignored = response.send(worker_shutting_down());
             }
             ForgeControlRequest::ActivitySuccessorGet { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::ExpiredActivityRecoveryProbe { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::ExpiredActivityRecoveryRun { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::ExpiredActivityRecoveryGet { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::UnstartedActivityContinuationProbe { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::UnstartedActivityContinuationRun { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::UnstartedActivityContinuationGet { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::StartedActivityLeaseResumeProbe { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::StartedActivityLeaseResumeRun { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::StartedActivityLeaseResumeGet { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::QuiescentActivityLeaseResumeProbe { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::QuiescentActivityLeaseResumeRun { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::QuiescentActivityLeaseResumeGet { response, .. } => {
                 let _ignored = response.send(worker_shutting_down());
             }
             ForgeControlRequest::Shutdown { response, .. } => {
@@ -8415,16 +7203,6 @@ fn reject_queued_agent(request: ForgeControlRequest) {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::AgentBindingActivationRead { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::AgentSessionReconcile { response, .. }
-        | ForgeControlRequest::AgentSessionReconcileDestination { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::AgentSessionReconciliationRead { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::AgentEffectOutboxRead { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::EffectFactOutboxRead { response, .. } => {
@@ -8506,25 +7284,7 @@ fn reject_queued_agent_state(request: ForgeControlRequest) {
         | ForgeControlRequest::CoordinatorTransfer { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        other => reject_queued_coordinator_recovery(other),
-    }
-}
-
-fn reject_queued_coordinator_recovery(request: ForgeControlRequest) {
-    match request {
-        ForgeControlRequest::CoordinatorRecoveryPrepare { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::CoordinatorRecoveryReceipt { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::CoordinatorRecoveryHistory { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::CoordinatorRecoveryConfirm { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        other => reject_queued_workspace(other),
+        _ => {}
     }
 }
 
@@ -8543,16 +7303,6 @@ fn reject_queued_workspace(request: ForgeControlRequest) {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::ProbeWorkspaceRegistration { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryProbe { response, .. }
-        | ForgeControlRequest::WorkspaceRootRecoveryPrepare { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryCommit { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::WorkspaceRootRecoveryReadback { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::LocationList { response } => {
@@ -8648,28 +7398,6 @@ fn reject_queued_approval(request: ForgeControlRequest) {
         }
         ForgeControlRequest::ApprovalCleanupObserve { response, .. }
         | ForgeControlRequest::ApprovalExpiryObserve { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ExecutionStopPrepare { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ExecutionStopApply { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ExecutionStopObserve { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::OwnedExecutionStopHistory { response, .. }
-        | ForgeControlRequest::OwnedExecutionStopObserve { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::OwnedExecutionStopSettle { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::OwnedExecutionStopPrepare { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::OwnedExecutionStopApply { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::ApprovalExpiryPrepare { response, .. } => {
@@ -8824,9 +7552,6 @@ fn reject_queued_swarm(request: ForgeControlRequest) {
 
 fn reject_queued_recovery(request: ForgeControlRequest) {
     match request {
-        ForgeControlRequest::LeadershipWorkCut { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
         ForgeControlRequest::HomeTransferSource { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }

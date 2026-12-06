@@ -1054,11 +1054,16 @@ fn validate_fact_links(
             return Err(RecoveryRunStoreError::Corrupt("terminal semantic link"));
         }
         if let Some(sequence) = fact.effect_outbox_sequence() {
-            let effect:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM effect_fact_outbox_execution_terminal
-                WHERE outbox_sequence=?1 AND execution_id=?2 AND activity_id=?3 AND execution_revision=?4
-                AND execution_state=6 AND observed_at_ms=?5)",
-                params![sequence,fact.execution_id().into_uuid().as_bytes(),fact.activity_id().into_uuid().as_bytes(),
-                    fact.after_revision().get(),fact.after_updated_at().get()],|row|row.get(0))?;
+            let effect = crate::workspace_effect_fact_outbox::has_execution_terminal_fact(
+                connection,
+                sequence,
+                fact.execution_id(),
+                fact.activity_id(),
+                fact.after_revision(),
+                forge_domain::ExecutionState::Interrupted,
+                fact.after_updated_at(),
+            )
+            .map_err(|_| RecoveryRunStoreError::Corrupt("terminal effect link"))?;
             if !effect {
                 return Err(RecoveryRunStoreError::Corrupt("terminal effect link"));
             }

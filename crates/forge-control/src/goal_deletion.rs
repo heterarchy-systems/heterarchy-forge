@@ -105,9 +105,6 @@ pub(crate) fn map_goal_deletion_store_error(error: GoalDeletionStoreError) -> Co
                 GoalDeletionStoreError::ActiveWriterLease { .. } => {
                     ControlErrorCode::WriterLeaseConflict
                 }
-                GoalDeletionStoreError::ActiveCheckpointRestore { .. } => {
-                    ControlErrorCode::CheckpointStateConflict
-                }
             };
             ControlError::with_source(code, other)
         }
