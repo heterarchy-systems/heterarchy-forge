@@ -46,16 +46,6 @@ impl fmt::Debug for SandboxProfile {
 }
 
 impl SandboxProfile {
-    /// Platform dispatch probe; constructed profiles are created through the
-    /// for_* constructors, so the macOS arm never calls this.
-    #[allow(dead_code)]
-    pub(crate) fn status() -> SandboxBackendStatus {
-        match Self::platform() {
-            Platform::MacOs => MacOsSandboxProfile::status(),
-            Platform::Linux => LinuxSandboxProfile::status(),
-        }
-    }
-
     pub(crate) fn for_launch(
         layout: &ExistingWorkspaceStateLayout,
         permissions: ExecutionPermissions,
@@ -164,7 +154,6 @@ enum Platform {
 /// Generated bubblewrap invocation for one execution. Debug never exposes
 /// paths or arguments. Compiled on every target so the dispatch enum is
 /// total; only the Linux arm constructs it.
-#[allow(dead_code)]
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct LinuxSandboxProfile {
     args: Vec<OsString>,
@@ -189,7 +178,7 @@ impl LinuxSandboxProfile {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn new(
         layout: &ExistingWorkspaceStateLayout,
         permissions: ExecutionPermissions,

@@ -7,6 +7,7 @@ mod rust_ci;
 mod sandbox;
 mod sandbox_linux;
 mod supervisor;
+mod verification_timeout;
 
 pub use digest::execution_request_digest;
 pub use forge_domain::{
@@ -41,4 +42,12 @@ pub use supervisor::{
     ExecutionSupervisorEvent, ExecutionSupervisorShutdown, NativeExecutionClosure,
     NativePreSpawnRejection, NativeWorkspaceQuiescence, ProcessDisposition, RuntimeDisposition,
     SupervisorStartIdentity, SupervisorStartOutcome, SupervisorStartReceipt, TerminalEventKey,
+};
+pub use verification_timeout::{
+    COLD_START_VERIFICATION_TIMEOUT_MS, DEFAULT_MAX_TRACKED_VERIFICATION_WINDOWS,
+    DEFAULT_VERIFICATION_LATENCY_WINDOW_CAPACITY, MAX_VERIFICATION_TIMEOUT_MS,
+    MIN_VERIFICATION_LATENCY_SAMPLES, MIN_VERIFICATION_TIMEOUT_MS,
+    VERIFICATION_TIMEOUT_P95_MULTIPLIER, VerificationLatencyWindow, VerificationTimeoutDecision,
+    VerificationTimeoutError, VerificationTimeoutKey, VerificationTimeoutPolicy,
+    VerificationTimeoutSource,
 };

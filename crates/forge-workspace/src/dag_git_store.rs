@@ -1,11 +1,13 @@
 //! Shared bare Git object store (`dag-store.git`), tree BLAKE3 manifest,
-//! 3-way merge, and atomic directory application primitives for DAG and Swarm
-//! isolated workspaces.
+//! 3-way merge, and atomic directory application primitives for DAG node and
+//! DAG run isolated workspaces.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -22,6 +24,9 @@ pub(crate) const COMMITS_SUBDIR: &str = "commits";
 pub(crate) const WORKTREE_DIR_NAME: &str = "worktree";
 pub(crate) const SETTLEMENT_JOURNAL_NAME: &str = "settlement.journal";
 pub(crate) const MANIFEST_VERSION: u32 = 2;
+/// Maximum single regular-file size hashed into `dag-store.git` manifests (64 MiB).
+/// Distinct from `confinement::MAX_HASHED_FILE_BYTES` (4 MiB single-file CAS/recovery cap).
+pub(crate) const MAX_HASHED_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 static NEXT_STAGING_NONCE: AtomicU64 = AtomicU64::new(1);
 
@@ -43,7 +48,7 @@ pub(crate) enum GitTreeStoreError {
     #[error("workspace relative path {path:?} is invalid")]
     InvalidRelativePath { path: String },
     #[error(
-        "unsupported filesystem entry {path:?} in workspace tree (symlinks and special files are forbidden)"
+        "unsupported filesystem entry {path:?} in workspace tree (symlinks, hardlinks, cross-device, oversized, reserved, and special entries are forbidden)"
     )]
     UnsupportedWorkspaceEntry { path: String },
     #[error(transparent)]
@@ -68,7 +73,7 @@ pub(crate) struct PinnedBaseline {
     pub(crate) manifest: TreeManifest,
 }
 
-/// Durable journal phase for Swarm and DAG workspace settlement.
+/// Durable journal phase for DAG run and DAG revision workspace settlement.
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettlementJournalState {
@@ -803,17 +808,63 @@ pub(crate) fn find_drifted_paths(
         .collect()
 }
 
+pub(crate) fn reject_external_worktree_scratch_target(
+    worktree_path: &Path,
+    workspace_root: &Path,
+) -> Result<(), GitTreeStoreError> {
+    if worktree_path.join("target").symlink_metadata().is_ok() {
+        let disjoint_lexical = worktree_path != workspace_root
+            && !worktree_path.starts_with(workspace_root)
+            && !workspace_root.starts_with(worktree_path);
+        let disjoint_canonical = match (
+            fs::canonicalize(worktree_path),
+            fs::canonicalize(workspace_root),
+        ) {
+            (Ok(wt), Ok(ws)) => wt != ws && !wt.starts_with(&ws) && !ws.starts_with(&wt),
+            _ => false,
+        };
+        if disjoint_lexical && disjoint_canonical {
+            let _ = fs::remove_dir_all(worktree_path);
+        }
+        return Err(GitTreeStoreError::UnsupportedWorkspaceEntry {
+            path: "target".to_owned(),
+        });
+    }
+    Ok(())
+}
+
 fn should_skip_root_entry(name: &str) -> bool {
-    name == ".git"
-        || name == ".heterarchy-forge"
-        || name == ".heterarchy-forge.initialize.lock"
-        || name.starts_with(".heterarchy-forge.init.")
-        || name == "target"
+    forge_domain::is_reserved_workspace_root_name(name)
 }
 
 pub(crate) fn scan_tree_entries(root: &Path) -> Result<TreeManifest, GitTreeStoreError> {
+    #[cfg(unix)]
+    let root_dev = fs::symlink_metadata(root)
+        .map_err(|source| GitTreeStoreError::Io {
+            context: "statting workspace root for manifest scan",
+            source,
+        })?
+        .dev();
+    scan_tree_entries_with_dev(
+        root,
+        #[cfg(unix)]
+        root_dev,
+    )
+}
+
+fn scan_tree_entries_with_dev(
+    root: &Path,
+    #[cfg(unix)] root_dev: u64,
+) -> Result<TreeManifest, GitTreeStoreError> {
     let mut entries = BTreeMap::new();
-    scan_directory_recursive(root, root, true, &mut entries)?;
+    scan_directory_recursive(
+        root,
+        root,
+        true,
+        #[cfg(unix)]
+        root_dev,
+        &mut entries,
+    )?;
     let tree_blake3 = compute_tree_blake3(&entries);
     Ok(TreeManifest {
         entries,
@@ -825,6 +876,7 @@ fn scan_directory_recursive(
     root: &Path,
     current: &Path,
     is_root: bool,
+    #[cfg(unix)] root_dev: u64,
     entries: &mut BTreeMap<String, FileEntryMeta>,
 ) -> Result<(), GitTreeStoreError> {
     let read_dir = fs::read_dir(current).map_err(|source| GitTreeStoreError::Io {
@@ -870,10 +922,28 @@ fn scan_directory_recursive(
         if file_type.is_symlink() {
             return Err(GitTreeStoreError::UnsupportedWorkspaceEntry { path: rel_str });
         }
+        #[cfg(unix)]
+        if metadata.dev() != root_dev {
+            return Err(GitTreeStoreError::UnsupportedWorkspaceEntry { path: rel_str });
+        }
         if file_type.is_dir() {
-            scan_directory_recursive(root, &path, false, entries)?;
+            scan_directory_recursive(
+                root,
+                &path,
+                false,
+                #[cfg(unix)]
+                root_dev,
+                entries,
+            )?;
         } else if file_type.is_file() {
-            let blake3_hex = hash_file_blake3(&path)?;
+            #[cfg(unix)]
+            if metadata.nlink() > 1 {
+                return Err(GitTreeStoreError::UnsupportedWorkspaceEntry { path: rel_str });
+            }
+            if metadata.len() > MAX_HASHED_FILE_BYTES {
+                return Err(GitTreeStoreError::UnsupportedWorkspaceEntry { path: rel_str });
+            }
+            let blake3_hex = hash_file_blake3(&path, &rel_str, MAX_HASHED_FILE_BYTES)?;
             let raw_mode = metadata.permissions().mode() & 0o777;
             let normalized_mode = if raw_mode & 0o111 != 0 { 0o755 } else { 0o644 };
             entries.insert(
@@ -937,13 +1007,18 @@ pub(crate) fn validate_relative_path(rel_path: &str) -> Result<(), GitTreeStoreE
     Ok(())
 }
 
-fn hash_file_blake3(path: &Path) -> Result<String, GitTreeStoreError> {
+fn hash_file_blake3(
+    path: &Path,
+    rel_str: &str,
+    max_bytes: u64,
+) -> Result<String, GitTreeStoreError> {
     let mut file = File::open(path).map_err(|source| GitTreeStoreError::Io {
         context: "opening file for blake3 digest",
         source,
     })?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = [0_u8; 8 * 1024];
+    let mut total_read: u64 = 0;
     loop {
         let count = file
             .read(&mut buffer)
@@ -953,6 +1028,12 @@ fn hash_file_blake3(path: &Path) -> Result<String, GitTreeStoreError> {
             })?;
         if count == 0 {
             break;
+        }
+        total_read = total_read.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        if total_read > max_bytes {
+            return Err(GitTreeStoreError::UnsupportedWorkspaceEntry {
+                path: rel_str.to_owned(),
+            });
         }
         hasher.update(&buffer[..count]);
     }
@@ -1241,4 +1322,70 @@ pub(crate) fn write_atomic_file(path: &Path, contents: &[u8]) -> Result<(), GitT
         context: "renaming temporary manifest file",
         source,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_tree_entries_rejects_hardlink_cross_device_and_oversized_blobs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = next_staging_nonce();
+        let base = std::env::temp_dir().join(format!(
+            "heterarchy-forge-scan-guards-{}-{nonce}",
+            std::process::id()
+        ));
+        let _guard = TempDirCleanGuard(&base);
+        let scan_root = base.join("tree");
+        fs::create_dir_all(scan_root.join("src"))?;
+        fs::write(scan_root.join("src/clean.txt"), "hello\n")?;
+
+        // Regression: root `target/` is skipped during workspace tree scans.
+        fs::create_dir_all(scan_root.join("target/debug"))?;
+        fs::write(scan_root.join("target/debug/scratch.o"), "build artifact\n")?;
+        let clean = scan_tree_entries(&scan_root)?;
+        assert_eq!(clean.entries.len(), 1);
+        assert!(clean.entries.contains_key("src/clean.txt"));
+
+        // Hardlink escape: same-volume hardlink into scanned tree fails closed.
+        let outside_secret = base.join("outside_secret.key");
+        fs::write(&outside_secret, "TOP_SECRET_KEY\n")?;
+        let hardlink_dst = scan_root.join("src/in_scope.txt");
+        fs::hard_link(&outside_secret, &hardlink_dst)?;
+        let hardlink_err = scan_tree_entries(&scan_root);
+        assert!(matches!(
+            hardlink_err,
+            Err(GitTreeStoreError::UnsupportedWorkspaceEntry { path })
+                if path == "src/in_scope.txt"
+        ));
+        fs::remove_file(&hardlink_dst)?;
+
+        // Oversized blob (> 64 MiB): sparse file fails closed before hashing.
+        let huge_path = scan_root.join("oversized.bin");
+        let huge_file = File::create(&huge_path)?;
+        huge_file.set_len(MAX_HASHED_FILE_BYTES + 1)?;
+        drop(huge_file);
+        let huge_err = scan_tree_entries(&scan_root);
+        assert!(matches!(
+            huge_err,
+            Err(GitTreeStoreError::UnsupportedWorkspaceEntry { path })
+                if path == "oversized.bin"
+        ));
+        fs::remove_file(&huge_path)?;
+
+        // Cross-device guard: entries whose st_dev differs from root_dev fail closed.
+        #[cfg(unix)]
+        {
+            let actual_root_dev = fs::symlink_metadata(&scan_root)?.dev();
+            let cross_dev_err =
+                scan_tree_entries_with_dev(&scan_root, actual_root_dev.wrapping_add(1));
+            assert!(matches!(
+                cross_dev_err,
+                Err(GitTreeStoreError::UnsupportedWorkspaceEntry { path }) if path == "src"
+            ));
+        }
+
+        Ok(())
+    }
 }

@@ -40,9 +40,9 @@ use crate::dag_git_store::{
     compute_manifest_delta, create_git_commit, dag_git_store_dir, diff_manifest_paths,
     encode_manifest_entries, encode_tree_manifest_file, ensure_dag_git_store, find_drifted_paths,
     next_staging_nonce, parse_i64_header, parse_manifest_entries, parse_tree_manifest_file,
-    parse_u64_header, required_header, run_git_merge_base_all, run_git_merge_tree,
-    scan_tree_entries, split_headers_and_entries, three_way_merge_manifests, update_git_ref,
-    validate_relative_path, write_atomic_file,
+    parse_u64_header, reject_external_worktree_scratch_target, required_header,
+    run_git_merge_base_all, run_git_merge_tree, scan_tree_entries, split_headers_and_entries,
+    three_way_merge_manifests, update_git_ref, validate_relative_path, write_atomic_file,
 };
 use crate::{ExistingWorkspaceStateLayout, StateLayoutError};
 
@@ -447,7 +447,7 @@ pub enum NodeWorkspaceError {
     #[error("node workspace relative path {path:?} is invalid")]
     InvalidRelativePath { path: String },
     #[error(
-        "unsupported filesystem entry {path:?} in workspace tree (symlinks and special files are forbidden)"
+        "unsupported filesystem entry {path:?} in workspace tree (symlinks, hardlinks, cross-device, oversized, reserved, and special entries are forbidden)"
     )]
     UnsupportedWorkspaceEntry { path: String },
     #[error("node workspace for goal {goal_id} rev {} node {node_id} was not provisioned before completion", dag_revision.get())]
@@ -710,6 +710,10 @@ pub fn complete_and_handoff_node_workspace_in(
         });
     }
 
+    reject_external_worktree_scratch_target(
+        active_receipt.worktree_path(),
+        layout.workspace_root(),
+    )?;
     ensure_dag_git_store(layout)?;
     let final_manifest = scan_tree_entries(active_receipt.worktree_path())?;
     let node_ref = format!(
@@ -812,6 +816,10 @@ pub fn seal_node_workspace_candidate_in(
         });
     }
 
+    reject_external_worktree_scratch_target(
+        active_receipt.worktree_path(),
+        layout.workspace_root(),
+    )?;
     ensure_dag_git_store(layout)?;
     let candidate_manifest = scan_tree_entries(active_receipt.worktree_path())?;
     let candidate_ref = format!(
@@ -2569,6 +2577,82 @@ mod tests {
         assert_eq!(
             fs::read_to_string(harness.workspace_root.join("tracked.txt"))?,
             "settled\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn node_capture_rejects_hardlink_and_purges_scratch_target()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let harness =
+            NodeWorkspaceTestHarness::new("scratch-target", &[("src/tracked.txt", "baseline\n")])?;
+        // Regression: user's local `<workspace_root>/target/` does not break baseline capture.
+        fs::create_dir_all(harness.workspace_root.join("target/debug"))?;
+        fs::write(
+            harness.workspace_root.join("target/debug/local.o"),
+            "keep\n",
+        )?;
+
+        let (node_seal, node_complete) = (node(201), node(202));
+        let receipt_seal = harness.provision(node_seal, &[], 1_000)?;
+
+        // Hardlink inside external node worktree fails closed on candidate seal.
+        let outside_secret = harness.root.join("outside_secret.txt");
+        fs::write(&outside_secret, "SECRET\n")?;
+        let hardlink_path = receipt_seal.worktree_path().join("src/in_scope.txt");
+        fs::hard_link(&outside_secret, &hardlink_path)?;
+        let hardlink_err = seal_node_workspace_candidate_in(
+            &harness.layout,
+            harness.goal_id,
+            harness.dag_revision,
+            node_seal,
+            &[],
+            TimestampMillis::new(1_100)?,
+        );
+        assert!(matches!(
+            hardlink_err,
+            Err(NodeWorkspaceError::UnsupportedWorkspaceEntry { path })
+                if path == "src/in_scope.txt"
+        ));
+        fs::remove_file(&hardlink_path)?;
+
+        // Scratch root `target/` directory inside external node worktree is rejected and purged on seal.
+        fs::create_dir_all(receipt_seal.worktree_path().join("target/release"))?;
+        fs::write(
+            receipt_seal.worktree_path().join("target/release/bin"),
+            "scratch\n",
+        )?;
+        let seal_target_err = seal_node_workspace_candidate_in(
+            &harness.layout,
+            harness.goal_id,
+            harness.dag_revision,
+            node_seal,
+            &[],
+            TimestampMillis::new(1_200)?,
+        );
+        assert!(matches!(
+            seal_target_err,
+            Err(NodeWorkspaceError::UnsupportedWorkspaceEntry { path }) if path == "target"
+        ));
+        assert!(!receipt_seal.worktree_path().exists());
+
+        // Scratch root `target` symlink inside external node worktree is rejected and purged on complete.
+        let receipt_complete = harness.provision(node_complete, &[], 1_300)?;
+        symlink(
+            "/nonexistent/node-target",
+            receipt_complete.worktree_path().join("target"),
+        )?;
+        let complete_target_err = harness.complete(node_complete, &[], &[], 1_400);
+        assert!(matches!(
+            complete_target_err,
+            Err(NodeWorkspaceError::UnsupportedWorkspaceEntry { path }) if path == "target"
+        ));
+        assert!(!receipt_complete.worktree_path().exists());
+
+        // Local `<workspace_root>/target` must remain intact.
+        assert_eq!(
+            fs::read_to_string(harness.workspace_root.join("target/debug/local.o"))?,
+            "keep\n"
         );
         Ok(())
     }
