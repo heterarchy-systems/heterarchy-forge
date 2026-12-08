@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
-    HomeTransferSourceRecord, HomeTransferSourceState, HomeTransferStoreError,
+    HomeTransferSourceCodecError, HomeTransferSourceRecord, HomeTransferSourceState,
     inventory::{HomeTransferSourceInventory, MAX_HOME_SOURCE_INVENTORY_BYTES},
     inventory_codec,
 };
@@ -56,21 +56,21 @@ impl HomeTransferSourceRecord {
     /// or prove that the captured source still has current custody.
     pub fn from_parts(
         parts: HomeTransferSourceRecordParts,
-    ) -> Result<Self, HomeTransferStoreError> {
+    ) -> Result<Self, HomeTransferSourceCodecError> {
         from_parts_with_inventory(parts).map(|(record, _)| record)
     }
 }
 
 /// Shared owner validation used by both the public constructor and SQLite
 /// readback so the capsule is decoded and verified exactly once per read.
-pub(super) fn from_parts_with_inventory(
+pub fn from_parts_with_inventory(
     parts: HomeTransferSourceRecordParts,
 ) -> Result<
     (
         HomeTransferSourceRecord,
         Option<HomeTransferSourceInventory>,
     ),
-    HomeTransferStoreError,
+    HomeTransferSourceCodecError,
 > {
     if parts.issuer.into_uuid().is_nil()
         || parts.migration_id.is_nil()
@@ -81,7 +81,7 @@ pub(super) fn from_parts_with_inventory(
         || parts.observed_at < parts.grant_issued_at
         || parts.observed_at >= parts.grant_expires_at
     {
-        return Err(HomeTransferStoreError::Corrupt(
+        return Err(HomeTransferSourceCodecError::Corrupt(
             "record identity or time window",
         ));
     }
@@ -93,37 +93,47 @@ pub(super) fn from_parts_with_inventory(
     ) {
         (HomeTransferSourceState::Prepared, Some(payload), Some(expected_digest)) => {
             if payload.is_empty() || payload.len() > MAX_HOME_SOURCE_INVENTORY_BYTES {
-                return Err(HomeTransferStoreError::Corrupt("inventory capsule bound"));
+                return Err(HomeTransferSourceCodecError::Corrupt(
+                    "inventory capsule bound",
+                ));
             }
             if digest_inventory(payload) != expected_digest {
-                return Err(HomeTransferStoreError::Corrupt("inventory checksum"));
+                return Err(HomeTransferSourceCodecError::Corrupt("inventory checksum"));
             }
             let inventory = inventory_codec::decode(payload, &parts.request)
-                .map_err(|error| HomeTransferStoreError::Inventory(Box::new(error)))?;
+                .map_err(|error| HomeTransferSourceCodecError::Inventory(Box::new(error)))?;
             if inventory.source_high_water_ms > parts.observed_at.get() {
-                return Err(HomeTransferStoreError::Corrupt("inventory source clock"));
+                return Err(HomeTransferSourceCodecError::Corrupt(
+                    "inventory source clock",
+                ));
             }
             Some(inventory)
         }
         (HomeTransferSourceState::AbortedUnstarted, None, None) => None,
-        _ => return Err(HomeTransferStoreError::Corrupt("outcome inventory shape")),
+        _ => {
+            return Err(HomeTransferSourceCodecError::Corrupt(
+                "outcome inventory shape",
+            ));
+        }
     };
 
     if parts.outcome_digest != digest_outcome(&parts) {
-        return Err(HomeTransferStoreError::Corrupt("original outcome digest"));
+        return Err(HomeTransferSourceCodecError::Corrupt(
+            "original outcome digest",
+        ));
     }
     let record = unchecked_record(parts);
     Ok((record, inventory))
 }
 
-pub(super) fn digest_inventory(payload: &[u8]) -> [u8; 32] {
+pub fn digest_inventory(payload: &[u8]) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(b"forge.home-transfer.source.inventory.v1\0");
     hash.update(payload);
     hash.finalize().into()
 }
 
-pub(super) fn digest_outcome(parts: &HomeTransferSourceRecordParts) -> [u8; 32] {
+pub fn digest_outcome(parts: &HomeTransferSourceRecordParts) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(b"forge.home-transfer.source.outcome.v1\0");
     hash.update(parts.request.request_digest().as_bytes());
@@ -144,7 +154,7 @@ pub(super) fn digest_outcome(parts: &HomeTransferSourceRecordParts) -> [u8; 32] 
     hash.finalize().into()
 }
 
-pub(super) const fn state_tag(state: HomeTransferSourceState) -> i64 {
+pub const fn state_tag(state: HomeTransferSourceState) -> i64 {
     match state {
         HomeTransferSourceState::Prepared => 0,
         HomeTransferSourceState::AbortedUnstarted => 1,

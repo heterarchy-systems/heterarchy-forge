@@ -84,15 +84,7 @@ pub struct AgentDepartureReconcileReadRequest {
     pub principal: AuthenticatedPrincipal,
 }
 
-/// Read a bounded page of immutable Forge-owned effect facts after delegation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EffectFactOutboxReadRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub migration_id: Uuid,
-    pub destination_id: Uuid,
-    pub after: u64,
-    pub limit: u32,
-}
+pub use forge_wire::EffectFactOutboxReadRequest;
 
 impl ForgeControl {
     /// Seal a verified destination manifest against the exact current source

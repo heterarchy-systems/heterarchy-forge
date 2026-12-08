@@ -9,36 +9,7 @@ use crate::workspace_goals;
 /// Maximum number of node-evidence entries returned by one page.
 pub const MAX_DAG_NODE_EVIDENCE_PAGE_SIZE: usize = 128;
 
-/// The immutable Goal/DAG revision/Node identity used by a node-evidence read.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DagNodeEvidenceScope {
-    goal_id: GoalId,
-    dag_revision: DagRevisionNumber,
-    node_id: DagNodeId,
-}
-
-impl DagNodeEvidenceScope {
-    pub const fn new(goal_id: GoalId, dag_revision: DagRevisionNumber, node_id: DagNodeId) -> Self {
-        Self {
-            goal_id,
-            dag_revision,
-            node_id,
-        }
-    }
-
-    pub const fn goal_id(self) -> GoalId {
-        self.goal_id
-    }
-
-    pub const fn dag_revision(self) -> DagRevisionNumber {
-        self.dag_revision
-    }
-
-    pub const fn node_id(self) -> DagNodeId {
-        self.node_id
-    }
-}
+pub use forge_wire::DagNodeEvidenceScope;
 
 /// One canonical Goal evidence reference and the timestamp at which it was
 /// associated with the selected DAG node.
@@ -199,15 +170,15 @@ fn validate_scope(
               WHERE goal_id = ?1 AND dag_revision = ?2
          )",
         params![
-            scope.goal_id.into_uuid().as_bytes(),
-            scope.dag_revision.get()
+            scope.goal_id().into_uuid().as_bytes(),
+            scope.dag_revision().get()
         ],
         |row| row.get(0),
     )?;
     if !revision_exists {
         return Err(DagNodeEvidenceError::DagRevisionMissing {
-            goal_id: scope.goal_id,
-            dag_revision: scope.dag_revision,
+            goal_id: scope.goal_id(),
+            dag_revision: scope.dag_revision(),
         });
     }
 
@@ -217,17 +188,17 @@ fn validate_scope(
               WHERE goal_id = ?1 AND dag_revision = ?2 AND node_id = ?3
          )",
         params![
-            scope.goal_id.into_uuid().as_bytes(),
-            scope.dag_revision.get(),
-            scope.node_id.into_uuid().as_bytes(),
+            scope.goal_id().into_uuid().as_bytes(),
+            scope.dag_revision().get(),
+            scope.node_id().into_uuid().as_bytes(),
         ],
         |row| row.get(0),
     )?;
     if !node_exists {
         return Err(DagNodeEvidenceError::NodeMissing {
-            goal_id: scope.goal_id,
-            dag_revision: scope.dag_revision,
-            node_id: scope.node_id,
+            goal_id: scope.goal_id(),
+            dag_revision: scope.dag_revision(),
+            node_id: scope.node_id(),
         });
     }
     Ok(())
@@ -267,9 +238,9 @@ fn read_entries(
     let cursor_id = cursor_key.as_ref().map(|key| key.2.as_slice());
     let rows = statement.query_map(
         params![
-            scope.goal_id.into_uuid().as_bytes(),
-            scope.dag_revision.get(),
-            scope.node_id.into_uuid().as_bytes(),
+            scope.goal_id().into_uuid().as_bytes(),
+            scope.dag_revision().get(),
+            scope.node_id().into_uuid().as_bytes(),
             cursor_timestamp,
             cursor_kind,
             cursor_id,

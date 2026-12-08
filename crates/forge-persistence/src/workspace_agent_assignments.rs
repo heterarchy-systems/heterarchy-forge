@@ -5,8 +5,8 @@
 //! launch providers, or infer native effect completion.
 
 use forge_domain::{
-    AcknowledgeAgentAssignmentCancellation, ActivityCoordinatorActor, ActivityCoordinatorRevision,
-    ActivityId, AgentAssignmentCoordinator, AgentAssignmentId, AgentAssignmentResult,
+    AcknowledgeAgentAssignmentCancellation, ActivityCoordinatorActor, ActivityId,
+    AgentAssignmentCoordinator, AgentAssignmentId, AgentAssignmentResult,
     AgentAssignmentResultError, AgentAssignmentRevision, AgentAssignmentSourceRef,
     AgentAssignmentSourceUrl, AgentAssignmentState, AgentAssignmentSummary, AgentAssignmentTarget,
     AgentAssignmentTransitionError, AgentAssignmentWorktreeReceipt, AgentInstanceId,
@@ -29,173 +29,9 @@ use crate::workspace_goals::{self, GoalStoreError};
 mod table_sql;
 pub(crate) use table_sql::{AGENT_ASSIGNMENTS_COPY_COLUMNS_SQL, AGENT_ASSIGNMENTS_TABLE_SQL};
 
-/// Exact Goal/DAG/node read context plus the current head and active assignment
-/// observed in one Workspace `SQLite` read snapshot.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DagNodeAssignmentSnapshot {
-    workspace_id: WorkspaceId,
-    activity_id: forge_domain::ActivityId,
-    goal_revision: GoalRevision,
-    goal_created_at: TimestampMillis,
-    dag_base_goal_revision: GoalRevision,
-    scope: crate::DagNodeEvidenceScope,
-    head: crate::DagHead,
-    node_revision: DagNodeRevision,
-    assignment: Option<AgentAssignmentSummary>,
-}
-
-impl DagNodeAssignmentSnapshot {
-    pub(crate) fn new(
-        goal: &forge_domain::RegisteredGoal,
-        dag: &crate::StoredDagRevision,
-        node: &forge_domain::RegisteredDagNode,
-        assignment: Option<AgentAssignmentSummary>,
-    ) -> Self {
-        Self {
-            workspace_id: goal.workspace_id(),
-            activity_id: goal.activity_id(),
-            goal_revision: goal.revision(),
-            goal_created_at: goal.timestamps().created_at(),
-            dag_base_goal_revision: dag.revision().base_goal_revision(),
-            scope: crate::DagNodeEvidenceScope::new(goal.id(), dag.revision().number(), node.id()),
-            head: dag.head(),
-            node_revision: node.revision(),
-            assignment,
-        }
-    }
-
-    pub const fn workspace_id(self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn activity_id(self) -> forge_domain::ActivityId {
-        self.activity_id
-    }
-
-    pub const fn goal_revision(self) -> GoalRevision {
-        self.goal_revision
-    }
-
-    pub const fn goal_created_at(self) -> TimestampMillis {
-        self.goal_created_at
-    }
-
-    pub const fn dag_base_goal_revision(self) -> GoalRevision {
-        self.dag_base_goal_revision
-    }
-
-    pub const fn scope(self) -> crate::DagNodeEvidenceScope {
-        self.scope
-    }
-
-    /// Current Goal DAG head observed alongside the requested historical node.
-    pub const fn head(self) -> crate::DagHead {
-        self.head
-    }
-
-    pub const fn node_revision(self) -> DagNodeRevision {
-        self.node_revision
-    }
-
-    pub const fn assignment(self) -> Option<AgentAssignmentSummary> {
-        self.assignment
-    }
-}
-
-/// Provenance of the first successful seal insert.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentAssignmentOfferSealAuthority {
-    /// The seal was installed through the trusted native `LocalOperator` path.
-    LocalOperator,
-    /// The seal was installed by the exact current Activity Coordinator.
-    Coordinator {
-        agent_id: AgentInstanceId,
-        session_id: AgentSessionId,
-        expected_coordinator_revision: ActivityCoordinatorRevision,
-    },
-}
-
-impl AgentAssignmentOfferSealAuthority {
-    fn from_actor(actor: Option<ActivityCoordinatorActor>) -> Self {
-        actor.map_or(Self::LocalOperator, |actor| Self::Coordinator {
-            agent_id: actor.agent_id(),
-            session_id: actor.session_id(),
-            expected_coordinator_revision: actor.expected_revision(),
-        })
-    }
-}
-
-/// Bounded observation returned after sealing one exact Activity's future
-/// Assignment admission. `current_assignment` is global to the Workspace and
-/// can belong to a different Activity; `None` means absent now while sealed,
-/// not that the Assignment was never offered.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentAssignmentOfferSealSnapshot {
-    workspace_id: WorkspaceId,
-    requested_activity_id: ActivityId,
-    assignment_id: AgentAssignmentId,
-    sealed_at: TimestampMillis,
-    authority: AgentAssignmentOfferSealAuthority,
-    current_assignment: Option<RegisteredAgentAssignment>,
-}
-
-impl AgentAssignmentOfferSealSnapshot {
-    fn new(
-        workspace_id: WorkspaceId,
-        requested_activity_id: ActivityId,
-        assignment_id: AgentAssignmentId,
-        sealed_at: TimestampMillis,
-        authority: AgentAssignmentOfferSealAuthority,
-        current_assignment: Option<RegisteredAgentAssignment>,
-    ) -> Self {
-        Self {
-            workspace_id,
-            requested_activity_id,
-            assignment_id,
-            sealed_at,
-            authority,
-            current_assignment,
-        }
-    }
-
-    /// Workspace that owns the permanent seal.
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    /// Activity whose future fresh offers are sealed.
-    pub const fn requested_activity_id(&self) -> ActivityId {
-        self.requested_activity_id
-    }
-
-    /// Globally unique Assignment ID checked by the seal.
-    pub const fn assignment_id(&self) -> AgentAssignmentId {
-        self.assignment_id
-    }
-
-    /// Timestamp of the first successful seal insert.
-    pub const fn sealed_at(&self) -> TimestampMillis {
-        self.sealed_at
-    }
-
-    /// Original validated authority metadata; retries never replace it.
-    pub const fn seal_authority(&self) -> AgentAssignmentOfferSealAuthority {
-        self.authority
-    }
-
-    pub fn current_assignment(&self) -> Option<&RegisteredAgentAssignment> {
-        self.current_assignment.as_ref()
-    }
-
-    /// `None` means no current global row exists while this Activity is sealed.
-    /// It is not historical evidence that no offer or completion ever occurred.
-    pub const fn absent_now_sealed(&self) -> bool {
-        self.current_assignment.is_none()
-    }
-}
+pub use forge_wire::{
+    AgentAssignmentOfferSealAuthority, AgentAssignmentOfferSealSnapshot, DagNodeAssignmentSnapshot,
+};
 
 pub(crate) const AGENT_ASSIGNMENT_SOURCES_TABLE_SQL: &str = "CREATE TABLE agent_assignment_sources (assignment_id BLOB NOT NULL REFERENCES agent_assignments(assignment_id), ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 31), source_kind INTEGER NOT NULL CHECK(source_kind IN (0, 1)), source_url TEXT CHECK(source_url IS NULL OR length(CAST(source_url AS BLOB)) BETWEEN 1 AND 2048), provenance_kind INTEGER CHECK(provenance_kind IS NULL OR provenance_kind IN (0, 1, 2, 3)), provenance_id BLOB CHECK(provenance_id IS NULL OR length(provenance_id) = 16), PRIMARY KEY(assignment_id, ordinal), CHECK((source_kind = 0 AND source_url IS NOT NULL AND provenance_kind IS NULL AND provenance_id IS NULL) OR (source_kind = 1 AND source_url IS NULL AND provenance_kind IS NOT NULL AND provenance_id IS NOT NULL)))";
 pub(crate) const AGENT_ASSIGNMENTS_WORKSPACE_STATE_INDEX_SQL: &str = "CREATE INDEX agent_assignments_workspace_state_idx ON agent_assignments(workspace_id, state, updated_at_ms DESC, assignment_id DESC)";
@@ -1310,14 +1146,16 @@ fn offer_seal_snapshot_in_transaction(
     {
         return Err(AgentAssignmentStoreError::WorkspaceMismatch);
     }
-    Ok(Some(AgentAssignmentOfferSealSnapshot::new(
-        workspace_id,
-        activity_id,
-        assignment_id,
-        sealed_at,
-        authority,
-        current_assignment,
-    )))
+    Ok(Some(
+        AgentAssignmentOfferSealSnapshot::from_persisted_parts(
+            workspace_id,
+            activity_id,
+            assignment_id,
+            sealed_at,
+            authority,
+            current_assignment,
+        ),
+    ))
 }
 
 fn decode_offer_seal_authority(

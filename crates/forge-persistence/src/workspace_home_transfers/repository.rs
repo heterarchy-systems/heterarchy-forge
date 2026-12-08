@@ -41,7 +41,7 @@ where
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let preparation_id = request.witness().preparation_id();
     if let Some(record) = read_record(&tx, preparation_id)? {
-        if record.request != *request || record.issuer != issuer {
+        if record.request() != request || record.issuer() != issuer {
             return Err(Error::Conflict("preparation identity or issuer"));
         }
         // Prepared never becomes Aborted, and an Aborted tombstone never
@@ -54,7 +54,7 @@ where
         HomeTransferSourceAction::Prepare => {
             ensure_subject_available(&tx, request)?;
             Some(
-                HomeTransferSourceInventory::capture(&tx, request)
+                super::inventory::capture(&tx, request)
                     .map_err(|e| Error::Inventory(Box::new(e)))?,
             )
         }
@@ -64,7 +64,7 @@ where
         .as_ref()
         .map(inventory_codec::encode)
         .transpose()
-        .map_err(|e| Error::Inventory(Box::new(e)))?;
+        .map_err(|e| Error::Inventory(Box::new(e.into())))?;
     // The clock callback runs after the write lock and capture, immediately
     // before the journal/fence mutation; queue time cannot extend a grant.
     let now = sample_clock()?;
@@ -191,11 +191,11 @@ fn ensure_subject_available(
 }
 
 fn persist(connection: &Connection, record: &HomeTransferSourceRecord) -> Result<(), Error> {
-    let request = &record.request;
+    let request = record.request();
     let payload = request_codec::encode(request)?;
     connection.execute(
         "INSERT INTO home_transfer_source_operations (preparation_id,workspace_id,target_profile_id,target_participation_id,issuer_id,request_digest,request_payload,outcome,observed_at_ms,grant_issued_at_ms,grant_expires_at_ms,migration_id,freeze_revision,delegation_digest,inventory_payload,inventory_digest,outcome_digest) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
-        params![request.witness().preparation_id().as_bytes(),request.scope().workspace_id().into_uuid().as_bytes(),request.subject().target_profile_id().as_bytes(),request.subject().target_participation_id().as_bytes(),record.issuer.into_uuid().as_bytes(),request.request_digest().as_bytes(),payload,state_tag(record.state),record.observed_at.get(),record.grant_issued_at.get(),record.grant_expires_at.get(),record.migration_id.as_bytes(),i64::try_from(record.freeze_revision).map_err(|_|Error::Bounds("freeze revision"))?,record.delegation_digest,record.inventory_payload,record.inventory_digest,record.outcome_digest])?;
+        params![request.witness().preparation_id().as_bytes(),request.scope().workspace_id().into_uuid().as_bytes(),request.subject().target_profile_id().as_bytes(),request.subject().target_participation_id().as_bytes(),record.issuer().into_uuid().as_bytes(),request.request_digest().as_bytes(),payload,state_tag(record.state()),record.observed_at().get(),record.grant_issued_at().get(),record.grant_expires_at().get(),record.migration_id().as_bytes(),i64::try_from(record.freeze_revision()).map_err(|_|Error::Bounds("freeze revision"))?,record.delegation_digest(),record.inventory_payload(),record.inventory_digest(),record.outcome_digest()])?;
     Ok(())
 }
 
@@ -298,8 +298,8 @@ fn validate_fences(
     record: &HomeTransferSourceRecord,
     inventory: Option<&HomeTransferSourceInventory>,
 ) -> Result<(), Error> {
-    let preparation = record.request.witness().preparation_id();
-    let workspace = record.request.scope().workspace_id().into_uuid();
+    let preparation = record.request().witness().preparation_id();
+    let workspace = record.request().scope().workspace_id().into_uuid();
     let mut stmt=connection.prepare("SELECT substr(workspace_id,1,17),substr(target_profile_id,1,17),substr(target_participation_id,1,17) FROM home_transfer_source_subjects WHERE preparation_id=?1 LIMIT 2")?;
     let rows = stmt
         .query_map(params![preparation.as_bytes()], |r| {
@@ -314,13 +314,13 @@ fn validate_fences(
         vec![(
             workspace.as_bytes().to_vec(),
             record
-                .request
+                .request()
                 .subject()
                 .target_profile_id()
                 .as_bytes()
                 .to_vec(),
             record
-                .request
+                .request()
                 .subject()
                 .target_participation_id()
                 .as_bytes()

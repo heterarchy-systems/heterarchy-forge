@@ -4,17 +4,17 @@ use forge_domain::{OrchestrationIssuerId, TimestampMillis};
 use uuid::Uuid;
 
 use super::{
-    HomeTransferSourceRecord, HomeTransferSourceRecordParts, HomeTransferSourceState,
-    HomeTransferStoreError, request_codec, schema,
+    HomeTransferSourceCodecError, HomeTransferSourceRecord, HomeTransferSourceRecordParts,
+    HomeTransferSourceState, MAX_REQUEST_BYTES, request_codec,
 };
 
 const MAGIC: &[u8; 5] = b"FHTS\x01";
 const MAX_SNAPSHOT_BYTES: usize = 1_048_576;
 
-pub(super) fn encode(record: &HomeTransferSourceRecord) -> Result<Vec<u8>, HomeTransferStoreError> {
+pub fn encode(record: &HomeTransferSourceRecord) -> Result<Vec<u8>, HomeTransferSourceCodecError> {
     let request = request_codec::encode(record.request())?;
     let request_len = u32::try_from(request.len())
-        .map_err(|_| HomeTransferStoreError::Bounds("Home source snapshot request"))?;
+        .map_err(|_| HomeTransferSourceCodecError::Bounds("Home source snapshot request"))?;
     let mut bytes = Vec::with_capacity(request.len() + 160);
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&request_len.to_be_bytes());
@@ -30,34 +30,38 @@ pub(super) fn encode(record: &HomeTransferSourceRecord) -> Result<Vec<u8>, HomeT
     match (record.inventory_payload(), record.inventory_digest()) {
         (Some(payload), Some(digest)) => {
             let payload_len = u32::try_from(payload.len())
-                .map_err(|_| HomeTransferStoreError::Bounds("Home source inventory"))?;
+                .map_err(|_| HomeTransferSourceCodecError::Bounds("Home source inventory"))?;
             bytes.push(1);
             bytes.extend_from_slice(&payload_len.to_be_bytes());
             bytes.extend_from_slice(payload);
             bytes.extend_from_slice(digest);
         }
         (None, None) => bytes.push(0),
-        _ => return Err(HomeTransferStoreError::Corrupt("snapshot inventory shape")),
+        _ => {
+            return Err(HomeTransferSourceCodecError::Corrupt(
+                "snapshot inventory shape",
+            ));
+        }
     }
     bytes.extend_from_slice(record.outcome_digest());
     if bytes.len() > MAX_SNAPSHOT_BYTES {
-        return Err(HomeTransferStoreError::Bounds("Home source snapshot"));
+        return Err(HomeTransferSourceCodecError::Bounds("Home source snapshot"));
     }
     Ok(bytes)
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Result<HomeTransferSourceRecord, HomeTransferStoreError> {
+pub fn decode(bytes: &[u8]) -> Result<HomeTransferSourceRecord, HomeTransferSourceCodecError> {
     if bytes.len() > MAX_SNAPSHOT_BYTES {
-        return Err(HomeTransferStoreError::Bounds("Home source snapshot"));
+        return Err(HomeTransferSourceCodecError::Bounds("Home source snapshot"));
     }
     let mut reader = Reader::new(bytes);
     if reader.take(MAGIC.len())? != MAGIC.as_slice() {
-        return Err(HomeTransferStoreError::Corrupt("snapshot version"));
+        return Err(HomeTransferSourceCodecError::Corrupt("snapshot version"));
     }
     let request_len = usize::try_from(reader.u32()?)
-        .map_err(|_| HomeTransferStoreError::Corrupt("snapshot request length"))?;
-    if request_len == 0 || request_len > schema::MAX_REQUEST_BYTES {
-        return Err(HomeTransferStoreError::Bounds(
+        .map_err(|_| HomeTransferSourceCodecError::Corrupt("snapshot request length"))?;
+    if request_len == 0 || request_len > MAX_REQUEST_BYTES {
+        return Err(HomeTransferSourceCodecError::Bounds(
             "Home source snapshot request",
         ));
     }
@@ -74,19 +78,27 @@ pub(super) fn decode(bytes: &[u8]) -> Result<HomeTransferSourceRecord, HomeTrans
         0 => (None, None),
         1 => {
             let payload_len = usize::try_from(reader.u32()?)
-                .map_err(|_| HomeTransferStoreError::Corrupt("snapshot inventory length"))?;
+                .map_err(|_| HomeTransferSourceCodecError::Corrupt("snapshot inventory length"))?;
             if payload_len == 0 || payload_len > super::inventory::MAX_HOME_SOURCE_INVENTORY_BYTES {
-                return Err(HomeTransferStoreError::Bounds("Home source inventory"));
+                return Err(HomeTransferSourceCodecError::Bounds(
+                    "Home source inventory",
+                ));
             }
             let payload = reader.take(payload_len)?.to_vec();
             let digest = reader.array32()?;
             (Some(payload), Some(digest))
         }
-        _ => return Err(HomeTransferStoreError::Corrupt("snapshot inventory tag")),
+        _ => {
+            return Err(HomeTransferSourceCodecError::Corrupt(
+                "snapshot inventory tag",
+            ));
+        }
     };
     let outcome_digest = reader.array32()?;
     if !reader.is_finished() {
-        return Err(HomeTransferStoreError::Corrupt("snapshot trailing bytes"));
+        return Err(HomeTransferSourceCodecError::Corrupt(
+            "snapshot trailing bytes",
+        ));
     }
 
     let record = HomeTransferSourceRecord::from_parts(HomeTransferSourceRecordParts {
@@ -104,7 +116,9 @@ pub(super) fn decode(bytes: &[u8]) -> Result<HomeTransferSourceRecord, HomeTrans
         outcome_digest,
     })?;
     if encode(&record)?.as_slice() != bytes {
-        return Err(HomeTransferStoreError::Corrupt("noncanonical snapshot"));
+        return Err(HomeTransferSourceCodecError::Corrupt(
+            "noncanonical snapshot",
+        ));
     }
     Ok(record)
 }
@@ -116,11 +130,13 @@ fn encode_state(state: HomeTransferSourceState) -> u8 {
     }
 }
 
-fn decode_state(value: u8) -> Result<HomeTransferSourceState, HomeTransferStoreError> {
+fn decode_state(value: u8) -> Result<HomeTransferSourceState, HomeTransferSourceCodecError> {
     match value {
         0 => Ok(HomeTransferSourceState::Prepared),
         1 => Ok(HomeTransferSourceState::AbortedUnstarted),
-        _ => Err(HomeTransferStoreError::Corrupt("snapshot outcome state")),
+        _ => Err(HomeTransferSourceCodecError::Corrupt(
+            "snapshot outcome state",
+        )),
     }
 }
 
@@ -134,57 +150,59 @@ impl<'a> Reader<'a> {
         Self { bytes, offset: 0 }
     }
 
-    fn take(&mut self, length: usize) -> Result<&'a [u8], HomeTransferStoreError> {
+    fn take(&mut self, length: usize) -> Result<&'a [u8], HomeTransferSourceCodecError> {
         let end = self
             .offset
             .checked_add(length)
-            .ok_or(HomeTransferStoreError::Corrupt("snapshot length overflow"))?;
+            .ok_or(HomeTransferSourceCodecError::Corrupt(
+                "snapshot length overflow",
+            ))?;
         let value = self
             .bytes
             .get(self.offset..end)
-            .ok_or(HomeTransferStoreError::Corrupt("truncated snapshot"))?;
+            .ok_or(HomeTransferSourceCodecError::Corrupt("truncated snapshot"))?;
         self.offset = end;
         Ok(value)
     }
 
-    fn u8(&mut self) -> Result<u8, HomeTransferStoreError> {
+    fn u8(&mut self) -> Result<u8, HomeTransferSourceCodecError> {
         Ok(self.take(1)?[0])
     }
 
-    fn u32(&mut self) -> Result<u32, HomeTransferStoreError> {
+    fn u32(&mut self) -> Result<u32, HomeTransferSourceCodecError> {
         let bytes = self
             .take(4)?
             .try_into()
-            .map_err(|_| HomeTransferStoreError::Corrupt("snapshot integer width"))?;
+            .map_err(|_| HomeTransferSourceCodecError::Corrupt("snapshot integer width"))?;
         Ok(u32::from_be_bytes(bytes))
     }
 
-    fn u64(&mut self) -> Result<u64, HomeTransferStoreError> {
+    fn u64(&mut self) -> Result<u64, HomeTransferSourceCodecError> {
         let bytes = self
             .take(8)?
             .try_into()
-            .map_err(|_| HomeTransferStoreError::Corrupt("snapshot integer width"))?;
+            .map_err(|_| HomeTransferSourceCodecError::Corrupt("snapshot integer width"))?;
         Ok(u64::from_be_bytes(bytes))
     }
 
-    fn timestamp(&mut self) -> Result<TimestampMillis, HomeTransferStoreError> {
+    fn timestamp(&mut self) -> Result<TimestampMillis, HomeTransferSourceCodecError> {
         let bytes = self
             .take(8)?
             .try_into()
-            .map_err(|_| HomeTransferStoreError::Corrupt("snapshot timestamp width"))?;
+            .map_err(|_| HomeTransferSourceCodecError::Corrupt("snapshot timestamp width"))?;
         TimestampMillis::new(i64::from_be_bytes(bytes))
-            .map_err(|_| HomeTransferStoreError::Corrupt("snapshot timestamp"))
+            .map_err(|_| HomeTransferSourceCodecError::Corrupt("snapshot timestamp"))
     }
 
-    fn uuid(&mut self) -> Result<Uuid, HomeTransferStoreError> {
+    fn uuid(&mut self) -> Result<Uuid, HomeTransferSourceCodecError> {
         Uuid::from_slice(self.take(16)?)
-            .map_err(|_| HomeTransferStoreError::Corrupt("snapshot UUID"))
+            .map_err(|_| HomeTransferSourceCodecError::Corrupt("snapshot UUID"))
     }
 
-    fn array32(&mut self) -> Result<[u8; 32], HomeTransferStoreError> {
+    fn array32(&mut self) -> Result<[u8; 32], HomeTransferSourceCodecError> {
         self.take(32)?
             .try_into()
-            .map_err(|_| HomeTransferStoreError::Corrupt("snapshot digest width"))
+            .map_err(|_| HomeTransferSourceCodecError::Corrupt("snapshot digest width"))
     }
 
     const fn is_finished(&self) -> bool {

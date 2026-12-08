@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 forge-domain = { path = "../forge-domain" }
+forge-wire = { path = "../forge-wire" }
 forge-workspace = { path = "../forge-workspace" }
 heterarchy-orchestration-policy.workspace = true
 rusqlite.workspace = true

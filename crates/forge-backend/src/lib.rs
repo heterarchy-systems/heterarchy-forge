@@ -49,11 +49,11 @@ pub use forge_control::{
     HomeTransferSourceService,
 };
 pub use http::{AppState, ServerJoinState, ShutdownPhase, ShutdownReport, router, serve};
-pub use ops::swarm::{
-    SettlementJournalStateWire, SwarmConvergenceOutcomeWire, SwarmMemberOutputWire, SwarmPurgeWire,
-    SwarmSettleWire, SwarmSettledOutboxEntryWire, SwarmSettlementGetWire,
-    SwarmSettlementReceiptWire, SwarmTargetWire, SwarmWorkspaceGetWire, SwarmWorkspaceModeWire,
-    SwarmWorkspaceReceiptWire,
+pub use ops::dag_run::{
+    DagRunConvergenceCandidateDto, DagRunConvergenceOutcomeWire, DagRunMemberOutputWire,
+    DagRunPurgeWire, DagRunSettleWire, DagRunSettledOutboxEntryWire, DagRunSettlementGetWire,
+    DagRunSettlementReceiptWire, DagRunWorkspaceGetWire, DagRunWorkspaceModeWire,
+    DagRunWorkspaceReceiptWire, SettlementJournalStateWire,
 };
 pub use ops::{Command, CommandOp, parse_command};
 pub use recovery::{StartupRecoveryReport, run_startup_recovery};

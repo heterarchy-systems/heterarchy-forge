@@ -3,9 +3,9 @@ use std::path::Path;
 
 use forge_domain::{
     ActivityId, AgentAssignmentId, AgentInstanceId, AgentInstanceRevision, AgentSessionId,
-    ChangeSetId, CreateActivity, DagNodeId, DagRevisionNumber, DiffId, EstablishWorkspace,
-    ExecutionId, ExecutionRevision, ExecutionState, GoalEvidenceRef, GoalId, GoalRevision,
-    SwarmRunId, TimestampMillis, WorkCreditBudget, WorkspaceRevision, WorkspaceRoot,
+    ChangeSetId, CreateActivity, DagNodeId, DagRevisionNumber, DagRunId, DiffId,
+    EstablishWorkspace, ExecutionId, ExecutionRevision, ExecutionState, GoalEvidenceRef, GoalId,
+    GoalRevision, TimestampMillis, WorkCreditBudget, WorkspaceRevision, WorkspaceRoot,
 };
 use rusqlite::{Connection, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -16,8 +16,9 @@ use super::{
     workspace_id,
 };
 use crate::AgentOperationsFreezeRequest;
-use crate::swarm_settled::{
-    SWARM_SETTLED_KIND, SwarmSettledEffectFact, SwarmSettledEffectFactParts, enqueue_swarm_settled,
+use crate::dag_run_settled::{
+    DAG_RUN_SETTLED_KIND, DagRunSettledEffectFact, DagRunSettledEffectFactParts,
+    enqueue_dag_run_settled,
 };
 use crate::workspace_effect_fact_outbox::{
     ASSIGNMENT_OFFERED_KIND, ASSIGNMENT_REVIEWED_KIND, ASSIGNMENT_SUBMITTED_KIND,
@@ -248,14 +249,14 @@ fn encode_legacy_dag_settled_sidecar(
     body
 }
 
-fn encode_legacy_swarm_settled_sidecar(
+fn encode_legacy_dag_run_settled_sidecar(
     sequence: i64,
     migration_id: Uuid,
     destination_id: Uuid,
-    fact: &SwarmSettledEffectFact,
+    fact: &DagRunSettledEffectFact,
 ) -> Vec<u8> {
     let mut body = Vec::with_capacity(226);
-    body.extend_from_slice(b"FGSWFCT1");
+    body.extend_from_slice(b"FGDRFCT1");
     body.extend_from_slice(&sequence.to_be_bytes());
     body.extend_from_slice(migration_id.as_bytes());
     body.extend_from_slice(destination_id.as_bytes());
@@ -268,7 +269,7 @@ fn encode_legacy_swarm_settled_sidecar(
         body.push(0);
         body.extend_from_slice(&[0_u8; 16]);
     }
-    body.extend_from_slice(fact.swarm_run_id().into_uuid().as_bytes());
+    body.extend_from_slice(fact.dag_run_id().into_uuid().as_bytes());
     body.extend_from_slice(&fact.settled_file_count().to_be_bytes());
     body.extend_from_slice(&fact.settled_tree_digest());
     body.extend_from_slice(&fact.converged_diff_digest());
@@ -559,11 +560,11 @@ fn v77_migration_consolidates_all_effect_fact_kinds_and_sidecars_and_rebuilds_fk
         coordinator_session_id: Some(session_id),
         settled_at: ts(900)?,
     })?;
-    let swarm_fact = SwarmSettledEffectFact::from_parts(SwarmSettledEffectFactParts {
+    let dag_run_fact = DagRunSettledEffectFact::from_parts(DagRunSettledEffectFactParts {
         settlement_id: id(0x7721),
         workspace_id: ws_id,
         activity_id: Some(act_id),
-        swarm_run_id: SwarmRunId::from_uuid(id(0x7722)),
+        dag_run_id: DagRunId::from_uuid(id(0x7722)),
         settled_file_count: 7,
         settled_tree_digest: [0xBC; 32],
         converged_diff_digest: [0xCD; 32],
@@ -619,7 +620,7 @@ fn v77_migration_consolidates_all_effect_fact_kinds_and_sidecars_and_rebuilds_fk
             (3, ASSIGNMENT_REVIEWED_KIND),
             (4, ASSIGNMENT_SUBMITTED_KIND),
             (5, DAG_SETTLED_KIND),
-            (6, SWARM_SETTLED_KIND),
+            (6, DAG_RUN_SETTLED_KIND),
         ] {
             connection.execute(
                 "INSERT INTO effect_fact_outbox_entries(sequence, migration_id, destination_id, workspace_id, fact_kind)
@@ -715,16 +716,16 @@ fn v77_migration_consolidates_all_effect_fact_kinds_and_sidecars_and_rebuilds_fk
     let db_path = layout.database_path();
     let state_dir = db_path.parent().ok_or("state dir missing")?;
     let dag_sidecar_dir = state_dir.join("dag-settled-outbox");
-    let swarm_sidecar_dir = state_dir.join("swarm-settled-outbox");
+    let dag_run_sidecar_dir = state_dir.join("dag-run-settled-outbox");
     fs::create_dir_all(&dag_sidecar_dir)?;
-    fs::create_dir_all(&swarm_sidecar_dir)?;
+    fs::create_dir_all(&dag_run_sidecar_dir)?;
     fs::write(
         dag_sidecar_dir.join("seq-5.fact"),
         encode_legacy_dag_settled_sidecar(5, migration_id, destination_id, &dag_fact),
     )?;
     fs::write(
-        swarm_sidecar_dir.join("seq-6.fact"),
-        encode_legacy_swarm_settled_sidecar(6, migration_id, destination_id, &swarm_fact),
+        dag_run_sidecar_dir.join("seq-6.fact"),
+        encode_legacy_dag_run_settled_sidecar(6, migration_id, destination_id, &dag_run_fact),
     )?;
 
     let existing = WorkspaceStateLayout::inspect_existing(&root)?
@@ -738,8 +739,8 @@ fn v77_migration_consolidates_all_effect_fact_kinds_and_sidecars_and_rebuilds_fk
         "dag-settled-outbox sidecar dir survived v78 migration"
     );
     assert!(
-        !swarm_sidecar_dir.exists(),
-        "swarm-settled-outbox sidecar dir survived v78 migration"
+        !dag_run_sidecar_dir.exists(),
+        "dag-run-settled-outbox sidecar dir survived v78 migration"
     );
 
     // All 6 migrated outbox facts (kinds 0, 2, 3, 4+source_refs, 5, 6) read identically.
@@ -787,7 +788,7 @@ fn v77_migration_consolidates_all_effect_fact_kinds_and_sidecars_and_rebuilds_fk
     assert_eq!(entries[5].sequence(), 6);
     assert!(matches!(
         entries[5].fact(),
-        EffectFact::SwarmSettled(f) if f.as_ref() == &swarm_fact
+        EffectFact::DagRunSettled(f) if f.as_ref() == &dag_run_fact
     ));
 
     // diff_evidence row survived FK rebuild without change_sets/file_mutations.
@@ -829,7 +830,7 @@ fn single_table_effect_fact_outbox_rollback_creates_no_sidecars_and_rejects_corr
     let db_path = layout.database_path();
     let state_dir = db_path.parent().ok_or("state dir missing")?;
     let dag_sidecar_dir = state_dir.join("dag-settled-outbox");
-    let swarm_sidecar_dir = state_dir.join("swarm-settled-outbox");
+    let dag_run_sidecar_dir = state_dir.join("dag-run-settled-outbox");
 
     let dag_fact = DagSettledEffectFact::from_parts(DagSettledEffectFactParts {
         settlement_id: id(0x7810),
@@ -844,11 +845,11 @@ fn single_table_effect_fact_outbox_rollback_creates_no_sidecars_and_rejects_corr
         coordinator_session_id: None,
         settled_at: ts(1_000)?,
     })?;
-    let swarm_fact = SwarmSettledEffectFact::from_parts(SwarmSettledEffectFactParts {
+    let dag_run_fact = DagRunSettledEffectFact::from_parts(DagRunSettledEffectFactParts {
         settlement_id: id(0x7813),
         workspace_id: ws_id,
         activity_id: Some(act_id),
-        swarm_run_id: SwarmRunId::from_uuid(id(0x7814)),
+        dag_run_id: DagRunId::from_uuid(id(0x7814)),
         settled_file_count: 5,
         settled_tree_digest: [0x22; 32],
         converged_diff_digest: [0x33; 32],
@@ -862,12 +863,12 @@ fn single_table_effect_fact_outbox_rollback_creates_no_sidecars_and_rejects_corr
         let mut conn = Connection::open(layout.database_path())?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         append_dag_settled(&tx, &dag_fact)?;
-        let queued = enqueue_swarm_settled(&tx, &swarm_fact)?;
+        let queued = enqueue_dag_run_settled(&tx, &dag_run_fact)?;
         assert!(queued.is_some());
         tx.rollback()?;
     }
     assert!(!dag_sidecar_dir.exists());
-    assert!(!swarm_sidecar_dir.exists());
+    assert!(!dag_run_sidecar_dir.exists());
 
     let existing =
         WorkspaceStateLayout::inspect_existing(&root)?.ok_or("existing v78 layout missing")?;
@@ -880,18 +881,20 @@ fn single_table_effect_fact_outbox_rollback_creates_no_sidecars_and_rejects_corr
         let mut conn = Connection::open(layout.database_path())?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         append_dag_settled(&tx, &dag_fact)?;
-        let queued = enqueue_swarm_settled(&tx, &swarm_fact)?;
+        let queued = enqueue_dag_run_settled(&tx, &dag_run_fact)?;
         assert!(queued.is_some());
         tx.commit()?;
     }
     assert!(!dag_sidecar_dir.exists());
-    assert!(!swarm_sidecar_dir.exists());
+    assert!(!dag_run_sidecar_dir.exists());
 
     let store = WorkspaceStore::open_existing(&existing)?;
     let entries = store.effect_fact_outbox(0, 64)?;
     assert_eq!(entries.len(), 2);
     assert!(matches!(entries[0].fact(), EffectFact::DagSettled(f) if f.as_ref() == &dag_fact));
-    assert!(matches!(entries[1].fact(), EffectFact::SwarmSettled(f) if f.as_ref() == &swarm_fact));
+    assert!(
+        matches!(entries[1].fact(), EffectFact::DagRunSettled(f) if f.as_ref() == &dag_run_fact)
+    );
     drop(store);
 
     // 3. Flipping one byte of the SQLite payload BLOB fails closed on checksum mismatch.

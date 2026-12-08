@@ -293,14 +293,16 @@ pub(crate) fn export_presence(
         let last_seen = decode_timestamp(row.get(4)?, "agent_presence.last_authenticated_at_ms")?;
         let revision = AgentPresenceRevision::new(row.get(5)?)
             .map_err(|_| AgentEventStoreError::CorruptRecord("agent_presence.presence_revision"))?;
-        presence.push(crate::workspace_agent_migration::export::PresenceRow::new(
-            agent_id,
-            actual_workspace,
-            activity_id,
-            session_id,
-            last_seen,
-            revision,
-        ));
+        presence.push(
+            crate::workspace_agent_migration::export::PresenceRow::from_persisted_parts(
+                agent_id,
+                actual_workspace,
+                activity_id,
+                session_id,
+                last_seen,
+                revision,
+            ),
+        );
     }
     Ok(presence)
 }
@@ -382,11 +384,13 @@ pub(crate) fn export_inbox(
             .get::<_, Option<i64>>(4)?
             .map(|value| decode_timestamp(value, "agent_inbox.acknowledged_at_ms"))
             .transpose()?;
-        receipts.push(crate::workspace_agent_migration::export::InboxReceipt::new(
-            key,
-            revision,
-            acknowledged_at,
-        ));
+        receipts.push(
+            crate::workspace_agent_migration::export::InboxReceipt::from_checked_parts(
+                key,
+                revision,
+                acknowledged_at,
+            ),
+        );
     }
     Ok(receipts)
 }

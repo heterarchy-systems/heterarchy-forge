@@ -6,11 +6,9 @@
 //! canonical DAG nodes.
 
 use forge_domain::{
-    AcknowledgeAgentAssignmentCancellation, ActivityCoordinatorActor, ActivityId,
-    AgentAssignmentId, AgentAssignmentSummary, AgentAssignmentTarget, AgentInstanceId,
-    AgentInstanceRevision, AgentSessionId, AuthenticatedPrincipal, CancelAgentAssignment,
-    ClaimAgentAssignment, EvaluationClockReading, InterruptAgentAssignment, OfferAgentAssignment,
-    RegisteredAgentAssignment, ReviewAgentAssignment, SubmitAgentAssignment, TimestampMillis,
+    ActivityCoordinatorActor, ActivityId, AgentAssignmentId, AgentAssignmentSummary,
+    AgentAssignmentTarget, AgentInstanceId, AgentInstanceRevision, AgentSessionId,
+    AuthenticatedPrincipal, EvaluationClockReading, RegisteredAgentAssignment, TimestampMillis,
 };
 use forge_persistence::{
     AgentAssignmentOfferSealSnapshot, AgentAssignmentStoreError, WorkspaceStore,
@@ -34,21 +32,7 @@ pub struct AgentAssignmentReadAuthority {
     pub principal: AuthenticatedPrincipal,
 }
 
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentAssignmentMutation {
-    Offer(OfferAgentAssignment),
-    Claim(ClaimAgentAssignment),
-    Submit(SubmitAgentAssignment),
-    Accept(ReviewAgentAssignment),
-    Reject(ReviewAgentAssignment),
-    Cancel(CancelAgentAssignment),
-    AcknowledgeCancellation(AcknowledgeAgentAssignmentCancellation),
-    Interrupt {
-        coordinator: ActivityCoordinatorActor,
-        command: InterruptAgentAssignment,
-    },
-}
+pub use forge_wire::AgentAssignmentMutation;
 
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1125,8 +1109,8 @@ mod tests {
             forge_persistence::EffectFact::DagSettled(_) => {
                 unreachable!("assignment review must not produce a dag-settled fact")
             }
-            forge_persistence::EffectFact::SwarmSettled(_) => {
-                unreachable!("assignment review must not produce a swarm-settled fact")
+            forge_persistence::EffectFact::DagRunSettled(_) => {
+                unreachable!("assignment review must not produce a dag-run-settled fact")
             }
         }
         fs::remove_dir_all(fixture.root)?;
@@ -1195,8 +1179,8 @@ mod tests {
             forge_persistence::EffectFact::DagSettled(_) => {
                 unreachable!("assignment offer must not produce a dag-settled fact")
             }
-            forge_persistence::EffectFact::SwarmSettled(_) => {
-                unreachable!("assignment offer must not produce a swarm-settled fact")
+            forge_persistence::EffectFact::DagRunSettled(_) => {
+                unreachable!("assignment offer must not produce a dag-run-settled fact")
             }
         }
         fs::remove_dir_all(fixture.root)?;

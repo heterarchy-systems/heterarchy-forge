@@ -86,7 +86,7 @@ fn dag_settle_and_node_workspace_authority_and_parse_contract() -> Result<(), cr
     Ok(())
 }
 
-fn swarm_test_payloads() -> Vec<(CommandOp, serde_json::Value)> {
+fn dag_run_test_payloads() -> Vec<(CommandOp, serde_json::Value)> {
     let scope = serde_json::json!({
         "workspace_id": "00000000-0000-0000-0000-000000000020",
         "workspace_revision": 1,
@@ -108,29 +108,28 @@ fn swarm_test_payloads() -> Vec<(CommandOp, serde_json::Value)> {
     let digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     vec![
         (
-            CommandOp::SwarmWorkspaceProvision,
+            CommandOp::DagRunWorkspaceProvision,
             serde_json::json!({
-                "scope": scope, "actor": actor, "swarm_run_id": run_id,
+                "scope": scope, "actor": actor, "dag_run_id": run_id,
                 "member_id": member_id, "mode": "share",
-                "target": { "kind": "standalone_swarm" },
                 "candidate_commit_oid": oid, "observed_at_ms": 100
             }),
         ),
         (
-            CommandOp::SwarmWorkspaceGet,
-            serde_json::json!({ "scope": scope, "swarm_run_id": run_id, "member_id": member_id }),
+            CommandOp::DagRunWorkspaceGet,
+            serde_json::json!({ "scope": scope, "dag_run_id": run_id, "member_id": member_id }),
         ),
         (
-            CommandOp::SwarmMemberCapture,
+            CommandOp::DagRunMemberCapture,
             serde_json::json!({
-                "scope": scope, "actor": actor, "swarm_run_id": run_id,
+                "scope": scope, "actor": actor, "dag_run_id": run_id,
                 "member_id": member_id, "captured_at_ms": 101
             }),
         ),
         (
-            CommandOp::SwarmConverge,
+            CommandOp::DagRunConverge,
             serde_json::json!({
-                "scope": scope, "actor": actor, "swarm_run_id": run_id,
+                "scope": scope, "actor": actor, "dag_run_id": run_id,
                 "candidates": [{
                     "member_id": member_id,
                     "expected_output_commit_oid": oid,
@@ -140,62 +139,50 @@ fn swarm_test_payloads() -> Vec<(CommandOp, serde_json::Value)> {
             }),
         ),
         (
-            CommandOp::SwarmSettle,
+            CommandOp::DagRunSettle,
             serde_json::json!({
                 "scope": scope,
                 "activity_id": "00000000-0000-0000-0000-000000000050",
                 "actor": actor,
                 "coordinator_agent_id": "00000000-0000-0000-0000-000000000051",
-                "swarm_run_id": run_id, "settlement_id": settlement_id,
+                "dag_run_id": run_id, "settlement_id": settlement_id,
                 "converged_commit_oid": oid, "expected_diff_digest": digest,
                 "settled_at_ms": 103
             }),
         ),
         (
-            CommandOp::SwarmMaterializeHybrid,
-            serde_json::json!({
-                "scope": scope,
-                "activity_id": "00000000-0000-0000-0000-000000000050",
-                "actor": actor, "swarm_run_id": run_id,
-                "settlement_id": settlement_id,
-                "goal_id": "00000000-0000-0000-0000-000000000052",
-                "expected_goal_revision": 1, "expected_dag_revision": 1,
-                "node_id": "00000000-0000-0000-0000-000000000053",
-                "converged_commit_oid": oid, "expected_diff_digest": digest,
-                "settled_at_ms": 104
-            }),
+            CommandOp::DagRunSettlementGet,
+            serde_json::json!({ "scope": scope, "dag_run_id": run_id }),
         ),
         (
-            CommandOp::SwarmSettlementGet,
-            serde_json::json!({ "scope": scope, "swarm_run_id": run_id }),
-        ),
-        (
-            CommandOp::SwarmPurge,
-            serde_json::json!({ "scope": scope, "actor": actor, "swarm_run_id": run_id }),
+            CommandOp::DagRunPurge,
+            serde_json::json!({ "scope": scope, "actor": actor, "dag_run_id": run_id }),
         ),
     ]
 }
 
 #[test]
-fn swarm_routes_enforce_session_authority_and_strict_payloads() -> Result<(), crate::ForgeError> {
+fn dag_run_routes_enforce_session_authority_and_strict_payloads() -> Result<(), crate::ForgeError> {
     for op in [
-        CommandOp::SwarmWorkspaceProvision,
-        CommandOp::SwarmMemberCapture,
-        CommandOp::SwarmConverge,
-        CommandOp::SwarmSettle,
-        CommandOp::SwarmMaterializeHybrid,
-        CommandOp::SwarmPurge,
+        CommandOp::DagRunWorkspaceProvision,
+        CommandOp::DagRunMemberCapture,
+        CommandOp::DagRunConverge,
+        CommandOp::DagRunSettle,
+        CommandOp::DagRunPurge,
     ] {
         assert!(op.requires_session_authority(), "{}", op.as_str());
         assert!(CommandOp::ALL.contains(&op), "{}", op.as_str());
         assert_eq!(CommandOp::parse(op.as_str()), Some(op));
     }
-    for op in [CommandOp::SwarmWorkspaceGet, CommandOp::SwarmSettlementGet] {
+    for op in [
+        CommandOp::DagRunWorkspaceGet,
+        CommandOp::DagRunSettlementGet,
+    ] {
         assert!(!op.requires_session_authority(), "{}", op.as_str());
         assert!(CommandOp::ALL.contains(&op), "{}", op.as_str());
         assert_eq!(CommandOp::parse(op.as_str()), Some(op));
     }
-    for (idx, (op, payload)) in swarm_test_payloads().into_iter().enumerate() {
+    for (idx, (op, payload)) in dag_run_test_payloads().into_iter().enumerate() {
         let req_id = uuid::Uuid::from_u128(0x9100 + idx as u128);
         let cmd = super::parse_command(op, req_id, &payload)?;
         assert_eq!(cmd.op(), op);
@@ -221,14 +208,14 @@ fn swarm_routes_enforce_session_authority_and_strict_payloads() -> Result<(), cr
             "principal": { "kind": "trusted_stdio" }
         },
         "coordinator_agent_id": "00000000-0000-0000-0000-000000000051",
-        "swarm_run_id": "00000000-0000-0000-0000-000000000031",
+        "dag_run_id": "00000000-0000-0000-0000-000000000031",
         "settlement_id": "00000000-0000-0000-0000-000000000033",
         "converged_commit_oid": "0123456789abcdef0123456789abcdef01234567",
         "settled_at_ms": 103
     });
     assert!(
         super::parse_command(
-            CommandOp::SwarmSettle,
+            CommandOp::DagRunSettle,
             uuid::Uuid::from_u128(0x9200),
             &bad_settle
         )

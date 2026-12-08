@@ -2,15 +2,15 @@
 
 use forge_domain::{
     AgentAssignmentId, AgentAssignmentRevision, EvaluationDigest, EvaluationManifestId,
-    EvaluationManifestProposal, EvaluationOriginalBindingStatus, EvaluationRegisteredManifest,
-    EvaluationReviewCut, EvaluationReviewCutId, EvaluationReviewReceipt, EvaluationRevision,
-    EvaluationSourceIdentity, EvaluationSubmissionReceipt, EvaluationT1CloseRequest,
-    EvaluationT1CoverageCut, ForgeBackendId, TimestampMillis,
+    EvaluationOriginalBindingStatus, EvaluationRegisteredManifest, EvaluationReviewCut,
+    EvaluationReviewCutId, EvaluationReviewReceipt, EvaluationRevision, EvaluationSourceIdentity,
+    EvaluationSubmissionReceipt, EvaluationT1CloseRequest, EvaluationT1CoverageCut, ForgeBackendId,
+    TimestampMillis,
 };
-use forge_persistence::{EvaluationEvidenceMutationIdentity, EvaluationT1ClosureOutcome};
+use forge_persistence::EvaluationT1ClosureOutcome;
 use uuid::Uuid;
 
-use crate::{ControlError, ControlErrorCode, ForgeControl, ResolvedWorkspaceScope};
+use crate::{ControlError, ControlErrorCode, ForgeControl};
 
 /// Service identity supplied by the authenticated backend composition root.
 ///
@@ -40,100 +40,7 @@ impl EvaluationEvidenceService {
     }
 }
 
-/// Exact operation identity for one source-evidence command.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EvaluationEvidenceOperation {
-    SealManifest {
-        proposal: EvaluationManifestProposal,
-    },
-    GetManifest {
-        manifest_id: EvaluationManifestId,
-        revision: EvaluationRevision,
-        digest: EvaluationDigest,
-    },
-    CloseT1 {
-        request: EvaluationT1CloseRequest,
-    },
-    GetT1Cut {
-        request: EvaluationT1CloseRequest,
-    },
-    CreateReviewCut {
-        review_cut_id: EvaluationReviewCutId,
-        t1_request: EvaluationT1CloseRequest,
-    },
-    GetReviewCut {
-        review_cut_id: EvaluationReviewCutId,
-        t1_request: EvaluationT1CloseRequest,
-    },
-    GetSubmissionReceipt {
-        manifest_id: EvaluationManifestId,
-        manifest_revision: EvaluationRevision,
-        manifest_digest: EvaluationDigest,
-        assignment_id: AgentAssignmentId,
-        submitted_revision: AgentAssignmentRevision,
-    },
-    GetReviewReceipt {
-        manifest_id: EvaluationManifestId,
-        manifest_revision: EvaluationRevision,
-        manifest_digest: EvaluationDigest,
-        assignment_id: AgentAssignmentId,
-        submitted_revision: AgentAssignmentRevision,
-        review_revision: AgentAssignmentRevision,
-    },
-}
-
-/// Workspace and delegation identity carried by every evaluation command.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EvaluationEvidenceRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub source: EvaluationSourceIdentity,
-    pub operation: EvaluationEvidenceOperation,
-}
-
-impl EvaluationEvidenceRequest {
-    pub const fn new(
-        scope: ResolvedWorkspaceScope,
-        source: EvaluationSourceIdentity,
-        operation: EvaluationEvidenceOperation,
-    ) -> Self {
-        Self {
-            scope,
-            source,
-            operation,
-        }
-    }
-
-    /// The durable identity to use if an admitted mutation response is lost.
-    pub fn mutation_identity(&self) -> Option<EvaluationEvidenceMutationIdentity> {
-        match &self.operation {
-            EvaluationEvidenceOperation::SealManifest { proposal } => {
-                Some(EvaluationEvidenceMutationIdentity::Manifest {
-                    manifest_id: proposal.manifest_id(),
-                    revision: proposal.revision(),
-                    digest: proposal.digest(),
-                })
-            }
-            EvaluationEvidenceOperation::CloseT1 { request } => {
-                Some(EvaluationEvidenceMutationIdentity::T1Closure { request: *request })
-            }
-            EvaluationEvidenceOperation::CreateReviewCut {
-                review_cut_id,
-                t1_request,
-                ..
-            } => Some(EvaluationEvidenceMutationIdentity::ReviewCut {
-                review_cut_id: *review_cut_id,
-                t1_cut_id: t1_request.cut_id(),
-            }),
-            EvaluationEvidenceOperation::GetManifest { .. }
-            | EvaluationEvidenceOperation::GetT1Cut { .. }
-            | EvaluationEvidenceOperation::GetReviewCut { .. }
-            | EvaluationEvidenceOperation::GetSubmissionReceipt { .. }
-            | EvaluationEvidenceOperation::GetReviewReceipt { .. } => None,
-        }
-    }
-}
+pub use forge_wire::{EvaluationEvidenceOperation, EvaluationEvidenceRequest};
 
 /// Typed result for the closed evaluation-evidence operation family.
 #[must_use]
@@ -706,12 +613,14 @@ mod tests {
     use std::error::Error;
 
     use super::*;
+    use crate::ResolvedWorkspaceScope;
     use forge_domain::{
         AgentAssignmentRevision, AgentInstanceId, AgentSessionId, EvaluationAdmissionTiming,
-        EvaluationCutId, EvaluationManifestMember, EvaluationObligationId,
-        EvaluationOriginalAssignmentBinding, EvaluationPlanBinding, EvaluationPlanId,
-        EvaluationSourceSequence, EvaluationWorkUnitId, WorkspaceId,
+        EvaluationCutId, EvaluationManifestMember, EvaluationManifestProposal,
+        EvaluationObligationId, EvaluationOriginalAssignmentBinding, EvaluationPlanBinding,
+        EvaluationPlanId, EvaluationSourceSequence, EvaluationWorkUnitId, WorkspaceId,
     };
+    use forge_persistence::EvaluationEvidenceMutationIdentity;
 
     #[test]
     fn close_t1_recovery_identity_keeps_frozen_deadline_and_manifest_digest()

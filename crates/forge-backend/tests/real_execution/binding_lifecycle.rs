@@ -639,6 +639,37 @@ pub(super) async fn open_command_without_read(
     Ok(stream)
 }
 
+async fn assert_agent_context_wire(
+    address: SocketAddr,
+    fixture: &Fixture,
+    agent_id: AgentInstanceId,
+    session_id: AgentSessionId,
+    expected_state: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let context = post_ok(
+        address,
+        "agent.get_context",
+        json!({
+            "scope": scope_json(fixture),
+            "activity_id": fixture.activity_id.into_uuid(),
+            "agent_id": agent_id.into_uuid(),
+        }),
+    )
+    .await?;
+    assert_eq!(context["found"], true);
+    assert_eq!(context["agent"]["attachment_state"], expected_state);
+    assert_eq!(
+        context["agent"]["session_id"],
+        json!(session_id.into_uuid())
+    );
+    assert_eq!(context["agent"]["principal"], principal());
+    assert_eq!(
+        context["agent"].as_object().map(serde_json::Map::len),
+        Some(8)
+    );
+    Ok(context)
+}
+
 async fn assert_activation_and_departure(
     address: SocketAddr,
     fixture: &Fixture,
@@ -683,17 +714,8 @@ async fn assert_activation_and_departure(
     .await?;
     assert_eq!(foreign_activation_read["found"], false);
 
-    let context = post_ok(
-        address,
-        "agent.get_context",
-        json!({
-            "scope": scope_json(fixture),
-            "activity_id": fixture.activity_id.into_uuid(),
-            "agent_id": agent_id.into_uuid(),
-        }),
-    )
-    .await?;
-    assert_eq!(context["found"], true);
+    let context =
+        assert_agent_context_wire(address, fixture, agent_id, session_id, "attached").await?;
     assert_eq!(context["focus_event_count"], 1);
     assert_eq!(context["work_update_count"], 0);
 
@@ -731,6 +753,7 @@ async fn assert_activation_and_departure(
     assert_eq!(collision_response["error"]["category"], "revision_conflict");
 
     assert_detach_readback(address, fixture, facts, agent_id, session_id).await?;
+    let _ = assert_agent_context_wire(address, fixture, agent_id, session_id, "detached").await?;
     let resurrect = assert_rejected(address, "agent.binding.activate", activation, 409).await?;
     assert_eq!(resurrect["error"]["code"], "FORGE_UNAVAILABLE");
     assert_eq!(resurrect["error"]["category"], "revision_conflict");
@@ -1305,6 +1328,92 @@ async fn binding_lifecycle_http_rejects_closed_session_and_foreign_issuer()
         .await?;
         assert_eq!(unauthorized["error"]["code"], "AUTH_FAILED");
         assert_eq!(unauthorized["error"]["category"], "authentication");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    let finish = running.finish().await;
+    result?;
+    finish
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agent_get_context_widens_session_and_principal_while_set_focus_stays_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    let running = HttpBindingFixture::start().await?;
+    let result = async {
+        let actor_reply = post_ok(
+            running.address,
+            "activity.coordinator_actor_get",
+            json!({
+                "scope": scope_json(&running.fixture),
+                "activity_id": running.fixture.activity_id.into_uuid(),
+                "principal": principal(),
+            }),
+        )
+        .await?;
+        assert_eq!(actor_reply["found"], true);
+        let expected_coordinator_revision = actor_reply["actor"]["expected_coordinator_revision"]
+            .as_i64()
+            .ok_or("coordinator revision missing")?;
+
+        let context = post_ok(
+            running.address,
+            "agent.get_context",
+            json!({
+                "scope": scope_json(&running.fixture),
+                "activity_id": running.fixture.activity_id.into_uuid(),
+                "agent_id": running.fixture.agent_id.into_uuid(),
+            }),
+        )
+        .await?;
+        assert_eq!(context["found"], true);
+        assert_eq!(
+            context["agent"]["session_id"],
+            json!(running.fixture.session_id.into_uuid())
+        );
+        assert_eq!(
+            context["agent"]["principal"],
+            actor_reply["actor"]["principal"]
+        );
+        assert_eq!(
+            context["agent"].as_object().map(serde_json::Map::len),
+            Some(8)
+        );
+
+        let agent_revision = context["agent"]["revision"]
+            .as_i64()
+            .ok_or("agent revision missing")?;
+        let focused = post_ok(
+            running.address,
+            "agent.set_focus",
+            json!({
+                "scope": scope_json(&running.fixture),
+                "activity_id": running.fixture.activity_id.into_uuid(),
+                "coordinator_agent_id": running.fixture.agent_id.into_uuid(),
+                "expected_coordinator_revision": expected_coordinator_revision,
+                "coordinator_session_id": running.fixture.session_id.into_uuid(),
+                "principal": principal(),
+                "agent_id": running.fixture.agent_id.into_uuid(),
+                "expected_agent_revision": agent_revision,
+                "goal_id": null,
+                "goal_revision": null,
+                "dag_revision": null,
+                "node_id": null,
+                "node_revision": null,
+                "observed_at_ms": timestamp_now()?.get(),
+            }),
+        )
+        .await?;
+        let focus_agent = focused["agent"]
+            .as_object()
+            .ok_or("agent.set_focus agent summary missing")?;
+        assert_eq!(focus_agent.len(), 6);
+        assert!(!focus_agent.contains_key("session_id"));
+        assert!(!focus_agent.contains_key("principal"));
+        assert_eq!(
+            focused["session_id"],
+            json!(running.fixture.session_id.into_uuid())
+        );
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;

@@ -145,7 +145,10 @@ pub(super) fn parse(
             let request = AgentOperationsMigrationRequest::Export {
                 migration_id: require_id(body.migration_id, "migration id")?,
                 destination_id: require_id(body.destination_id, "destination id")?,
-                cursor: body.cursor.decode()?,
+                cursor: body
+                    .cursor
+                    .decode()
+                    .map_err(|error| ForgeError::invalid_input(error.message()))?,
             };
             (body.scope, request)
         }
@@ -275,11 +278,18 @@ pub(super) fn execute(
                     cursor: *cursor,
                 })
                 .map_err(|error| super::forge_error_of_client(&error))?;
-            AgentOperationsResultWire::Export(export_page_wire(
-                command.scope_dto.clone(),
-                backend_id,
-                &page,
-            )?)
+            AgentOperationsResultWire::Export(
+                export_page_wire(command.scope_dto.clone(), backend_id, &page).map_err(
+                    |error| match error {
+                        wire::ExportPageWireError::CapacityExceeded(subject) => {
+                            ForgeError::capacity_exceeded(subject)
+                        }
+                        wire::ExportPageWireError::ResyncRequired(reason) => {
+                            ForgeError::resync_required(reason)
+                        }
+                    },
+                )?,
+            )
         }
         AgentOperationsMigrationRequest::FreezeRelease {
             migration_id,

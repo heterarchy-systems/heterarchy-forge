@@ -436,8 +436,8 @@ fn delegated_work_focus_and_coordinator_transfer_use_facts_and_deny_legacy_write
         crate::EffectFact::DagSettled(_) => {
             unreachable!("execution work must not produce a dag-settled fact")
         }
-        crate::EffectFact::SwarmSettled(_) => {
-            unreachable!("execution work must not produce a swarm-settled fact")
+        crate::EffectFact::DagRunSettled(_) => {
+            unreachable!("execution work must not produce a dag-run-settled fact")
         }
     }
     assert!(

@@ -3105,15 +3105,15 @@ impl WorkspaceStore {
         Ok(())
     }
 
-    /// Atomically enqueue one terminal `SwarmSettled` outbox entry (`fact_kind = 6`)
-    /// once a `StandaloneSwarm` settlement reaches `Applied`.
+    /// Atomically enqueue one terminal `DagRunSettled` outbox entry (`fact_kind = 6`)
+    /// once a DAG run settlement reaches `Applied`.
     ///
     /// # Errors
     /// Rejects foreign workspace identities, replay conflicts, and SQLite/sidecar write failures.
-    pub fn append_swarm_settled_effect_fact(
+    pub fn append_dag_run_settled_effect_fact(
         &mut self,
-        fact: &crate::SwarmSettledEffectFact,
-    ) -> Result<Option<crate::SwarmSettledOutboxEntry>, WorkspaceStoreError> {
+        fact: &crate::DagRunSettledEffectFact,
+    ) -> Result<Option<crate::DagRunSettledOutboxEntry>, WorkspaceStoreError> {
         self.ensure_live_binding()?;
         let bound_workspace = self.workspace()?.id();
         if bound_workspace != fact.workspace_id() {
@@ -3124,24 +3124,24 @@ impl WorkspaceStore {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let entry = crate::swarm_settled::enqueue_swarm_settled(&transaction, fact)?;
+        let entry = crate::dag_run_settled::enqueue_dag_run_settled(&transaction, fact)?;
         transaction.commit()?;
         self.capture_sidecar_identities()?;
         Ok(entry)
     }
 
-    /// Read one bounded page of `SWARM_SETTLED_KIND = 6` outbox entries for this Workspace.
+    /// Read one bounded page of `DAG_RUN_SETTLED_KIND = 6` outbox entries for this Workspace.
     ///
     /// # Errors
     /// Rejects invalid cursors/bounds, missing/corrupt sidecars, and SQLite read failures.
-    pub fn swarm_settled_effect_facts(
+    pub fn dag_run_settled_effect_facts(
         &self,
         after: u64,
         limit: u32,
-    ) -> Result<Vec<crate::SwarmSettledOutboxEntry>, WorkspaceStoreError> {
+    ) -> Result<Vec<crate::DagRunSettledOutboxEntry>, WorkspaceStoreError> {
         self.ensure_live_binding()?;
         let workspace_id = self.workspace()?.id();
-        let entries = crate::swarm_settled::query_swarm_settled(
+        let entries = crate::dag_run_settled::query_dag_run_settled(
             &self.connection,
             workspace_id,
             after,
@@ -4433,9 +4433,23 @@ impl WorkspaceStore {
                     scope,
                     goal.timestamps().created_at(),
                 )?;
-                Ok(Some(crate::DagNodeAssignmentSnapshot::new(
-                    &goal, &dag, node, assignment,
-                )))
+                Ok(Some(
+                    crate::DagNodeAssignmentSnapshot::from_persisted_parts(
+                        goal.workspace_id(),
+                        goal.activity_id(),
+                        goal.revision(),
+                        goal.timestamps().created_at(),
+                        dag.revision().base_goal_revision(),
+                        crate::DagNodeEvidenceScope::new(
+                            goal.id(),
+                            dag.revision().number(),
+                            node.id(),
+                        ),
+                        dag.head(),
+                        node.revision(),
+                        assignment,
+                    ),
+                ))
             })();
         let result = result?;
         transaction.commit()?;

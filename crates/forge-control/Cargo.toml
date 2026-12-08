@@ -11,6 +11,7 @@ blake3.workspace = true
 forge-domain = { path = "../forge-domain" }
 forge-execution = { path = "../forge-execution" }
 forge-persistence = { path = "../forge-persistence" }
+forge-wire = { path = "../forge-wire" }
 forge-workspace = { path = "../forge-workspace" }
 heterarchy-orchestration-policy.workspace = true
 getrandom.workspace = true

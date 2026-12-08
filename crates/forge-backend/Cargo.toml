@@ -12,6 +12,7 @@ forge-control = { path = "../forge-control" }
 forge-domain = { path = "../forge-domain" }
 forge-execution = { path = "../forge-execution" }
 forge-persistence = { path = "../forge-persistence" }
+forge-wire = { path = "../forge-wire" }
 forge-workspace = { path = "../forge-workspace" }
 axum.workspace = true
 base64.workspace = true

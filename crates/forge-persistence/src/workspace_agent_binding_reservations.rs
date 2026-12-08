@@ -125,112 +125,30 @@ pub enum AgentBindingReservationError {
     },
 }
 
-/// Checked request for reserving one future effect binding.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentBindingReservationRequest {
-    request_id: Uuid,
-    activity_id: ActivityId,
-    agent_id: AgentInstanceId,
-    session_id: AgentSessionId,
-    principal: AuthenticatedPrincipal,
-    requested_at: TimestampMillis,
-}
+pub use forge_wire::{AgentBindingReservation, AgentBindingReservationRequest};
 
-impl AgentBindingReservationRequest {
-    /// Construct a request whose identities are safe to persist.
-    pub fn new(
-        request_id: Uuid,
-        activity_id: ActivityId,
-        agent_id: AgentInstanceId,
-        session_id: AgentSessionId,
-        principal: AuthenticatedPrincipal,
-        requested_at: TimestampMillis,
-    ) -> Result<Self, AgentBindingReservationError> {
-        if request_id.is_nil() {
-            return Err(AgentBindingReservationError::InvalidRequestId);
+impl From<forge_wire::AgentBindingReservationValidationError> for AgentBindingReservationError {
+    fn from(value: forge_wire::AgentBindingReservationValidationError) -> Self {
+        match value {
+            forge_wire::AgentBindingReservationValidationError::InvalidRequestId => {
+                Self::InvalidRequestId
+            }
+            forge_wire::AgentBindingReservationValidationError::InvalidActivityId => {
+                Self::InvalidActivityId
+            }
+            forge_wire::AgentBindingReservationValidationError::InvalidAgentId => {
+                Self::InvalidAgentId
+            }
+            forge_wire::AgentBindingReservationValidationError::InvalidSessionId => {
+                Self::InvalidSessionId
+            }
+            forge_wire::AgentBindingReservationValidationError::InvalidPrincipalId => {
+                Self::InvalidPrincipalId
+            }
+            forge_wire::AgentBindingReservationValidationError::CorruptRecord(field) => {
+                Self::CorruptRecord(field)
+            }
         }
-        if activity_id.into_uuid().is_nil() {
-            return Err(AgentBindingReservationError::InvalidActivityId);
-        }
-        if agent_id.into_uuid().is_nil() {
-            return Err(AgentBindingReservationError::InvalidAgentId);
-        }
-        if session_id.into_uuid().is_nil() {
-            return Err(AgentBindingReservationError::InvalidSessionId);
-        }
-        validate_principal(principal)?;
-        Ok(Self {
-            request_id,
-            activity_id,
-            agent_id,
-            session_id,
-            principal,
-            requested_at,
-        })
-    }
-
-    pub const fn request_id(&self) -> Uuid {
-        self.request_id
-    }
-
-    pub const fn activity_id(&self) -> ActivityId {
-        self.activity_id
-    }
-
-    pub const fn agent_id(&self) -> AgentInstanceId {
-        self.agent_id
-    }
-
-    pub const fn session_id(&self) -> AgentSessionId {
-        self.session_id
-    }
-
-    pub const fn principal(&self) -> AuthenticatedPrincipal {
-        self.principal
-    }
-
-    pub const fn requested_at(&self) -> TimestampMillis {
-        self.requested_at
-    }
-}
-
-/// Durable reservation readback. This is not an active Agent binding and
-/// carries no public Agent metadata or effect capability.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentBindingReservation {
-    migration_id: Uuid,
-    destination_id: Uuid,
-    workspace_id: WorkspaceId,
-    freeze_revision: u64,
-    request: AgentBindingReservationRequest,
-    reserved_at: TimestampMillis,
-}
-
-impl AgentBindingReservation {
-    pub const fn migration_id(&self) -> Uuid {
-        self.migration_id
-    }
-
-    pub const fn destination_id(&self) -> Uuid {
-        self.destination_id
-    }
-
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn freeze_revision(&self) -> u64 {
-        self.freeze_revision
-    }
-
-    pub const fn request(&self) -> &AgentBindingReservationRequest {
-        &self.request
-    }
-
-    pub const fn reserved_at(&self) -> TimestampMillis {
-        self.reserved_at
     }
 }
 
@@ -668,14 +586,14 @@ fn decode_reservation(
         decode_principal(raw.principal_kind, &raw.principal_id)?,
         requested_at,
     )?;
-    Ok(AgentBindingReservation {
+    Ok(AgentBindingReservation::from_persisted_parts(
         migration_id,
         destination_id,
-        workspace_id: WorkspaceId::from_uuid(decode_uuid(&raw.workspace_id, "workspace_id")?),
+        WorkspaceId::from_uuid(decode_uuid(&raw.workspace_id, "workspace_id")?),
         freeze_revision,
         request,
         reserved_at,
-    })
+    )?)
 }
 
 fn encode_principal(principal: AuthenticatedPrincipal) -> (i64, [u8; ID_BYTES]) {

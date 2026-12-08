@@ -67,6 +67,11 @@ use crate::dag::{
 use crate::dag_node_receipt_refs::{
     DagNodeCompletionReceiptRefsListCurrentRequest, DagNodeCompletionReceiptRefsListCurrentSnapshot,
 };
+use crate::dag_run::{
+    DagRunConvergeRequest, DagRunMemberCaptureRequest, DagRunPurgeRequest, DagRunSettleOutcome,
+    DagRunSettleRequest, DagRunSettlementGetRequest, DagRunSettlementView,
+    DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
+};
 use crate::diff::{
     DiffDoctorRequest, DiffDoctorResult, DiffListRequest, DiffListResult, DiffReadRequest,
     DiffReadResult,
@@ -91,11 +96,6 @@ use crate::service::{
     OwnedActivityLease, RegisterLocationRequest, ResolvedWorkspaceScope,
     WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
     WorkspaceDiscoveryEntry,
-};
-use crate::swarm::{
-    SwarmConvergeRequest, SwarmMaterializeHybridRequest, SwarmMemberCaptureRequest,
-    SwarmPurgeRequest, SwarmSettleOutcome, SwarmSettleRequest, SwarmSettlementGetRequest,
-    SwarmSettlementView, SwarmWorkspaceGetRequest, SwarmWorkspaceProvisionRequest,
 };
 use crate::workspace_queue::WorkspaceQueueSettingsRequest;
 use crate::writer_lease::{
@@ -786,36 +786,32 @@ pub(crate) enum ForgeControlRequest {
         request: DagSettleRequest,
         response: Response<forge_workspace::DagSettlementReceipt>,
     },
-    SwarmWorkspaceProvision {
-        request: SwarmWorkspaceProvisionRequest,
-        response: Response<forge_workspace::SwarmWorkspaceReceipt>,
+    DagRunWorkspaceProvision {
+        request: DagRunWorkspaceProvisionRequest,
+        response: Response<forge_workspace::DagRunWorkspaceReceipt>,
     },
-    SwarmWorkspaceGet {
-        request: SwarmWorkspaceGetRequest,
-        response: Response<Option<forge_workspace::SwarmWorkspaceReceipt>>,
+    DagRunWorkspaceGet {
+        request: DagRunWorkspaceGetRequest,
+        response: Response<Option<forge_workspace::DagRunWorkspaceReceipt>>,
     },
-    SwarmMemberCapture {
-        request: SwarmMemberCaptureRequest,
-        response: Response<forge_workspace::SwarmMemberOutputReceipt>,
+    DagRunMemberCapture {
+        request: DagRunMemberCaptureRequest,
+        response: Response<forge_workspace::DagRunMemberOutputReceipt>,
     },
-    SwarmConverge {
-        request: SwarmConvergeRequest,
-        response: Response<forge_workspace::SwarmConvergenceOutcome>,
+    DagRunConverge {
+        request: DagRunConvergeRequest,
+        response: Response<forge_workspace::DagRunConvergenceOutcome>,
     },
-    SwarmSettle {
-        request: SwarmSettleRequest,
-        response: Response<SwarmSettleOutcome>,
+    DagRunSettle {
+        request: DagRunSettleRequest,
+        response: Response<DagRunSettleOutcome>,
     },
-    SwarmMaterializeHybrid {
-        request: SwarmMaterializeHybridRequest,
-        response: Response<forge_workspace::SwarmSettlementReceipt>,
+    DagRunSettlementGet {
+        request: DagRunSettlementGetRequest,
+        response: Response<DagRunSettlementView>,
     },
-    SwarmSettlementGet {
-        request: SwarmSettlementGetRequest,
-        response: Response<SwarmSettlementView>,
-    },
-    SwarmPurge {
-        request: SwarmPurgeRequest,
+    DagRunPurge {
+        request: DagRunPurgeRequest,
         response: Response<()>,
     },
     RecoveryLeaseGet {
@@ -2968,57 +2964,50 @@ impl ForgeControlClient {
         self.submit_pending(|response| ForgeControlRequest::DagSettle { request, response })
     }
 
-    pub fn swarm_workspace_provision(
+    pub fn dag_run_workspace_provision(
         &self,
-        request: SwarmWorkspaceProvisionRequest,
-    ) -> Result<forge_workspace::SwarmWorkspaceReceipt, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::SwarmWorkspaceProvision { request, response })
+        request: DagRunWorkspaceProvisionRequest,
+    ) -> Result<forge_workspace::DagRunWorkspaceReceipt, ControlClientError> {
+        self.submit(|response| ForgeControlRequest::DagRunWorkspaceProvision { request, response })
     }
 
-    pub fn swarm_workspace_get(
+    pub fn dag_run_workspace_get(
         &self,
-        request: SwarmWorkspaceGetRequest,
-    ) -> Result<Option<forge_workspace::SwarmWorkspaceReceipt>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::SwarmWorkspaceGet { request, response })
+        request: DagRunWorkspaceGetRequest,
+    ) -> Result<Option<forge_workspace::DagRunWorkspaceReceipt>, ControlClientError> {
+        self.submit(|response| ForgeControlRequest::DagRunWorkspaceGet { request, response })
     }
 
-    pub fn swarm_member_capture(
+    pub fn dag_run_member_capture(
         &self,
-        request: SwarmMemberCaptureRequest,
-    ) -> Result<forge_workspace::SwarmMemberOutputReceipt, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::SwarmMemberCapture { request, response })
+        request: DagRunMemberCaptureRequest,
+    ) -> Result<forge_workspace::DagRunMemberOutputReceipt, ControlClientError> {
+        self.submit(|response| ForgeControlRequest::DagRunMemberCapture { request, response })
     }
 
-    pub fn swarm_converge(
+    pub fn dag_run_converge(
         &self,
-        request: SwarmConvergeRequest,
-    ) -> Result<forge_workspace::SwarmConvergenceOutcome, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::SwarmConverge { request, response })
+        request: DagRunConvergeRequest,
+    ) -> Result<forge_workspace::DagRunConvergenceOutcome, ControlClientError> {
+        self.submit(|response| ForgeControlRequest::DagRunConverge { request, response })
     }
 
-    pub fn swarm_settle(
+    pub fn dag_run_settle(
         &self,
-        request: SwarmSettleRequest,
-    ) -> Result<SwarmSettleOutcome, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::SwarmSettle { request, response })
+        request: DagRunSettleRequest,
+    ) -> Result<DagRunSettleOutcome, ControlClientError> {
+        self.submit(|response| ForgeControlRequest::DagRunSettle { request, response })
     }
 
-    pub fn swarm_materialize_hybrid(
+    pub fn dag_run_settlement_get(
         &self,
-        request: SwarmMaterializeHybridRequest,
-    ) -> Result<forge_workspace::SwarmSettlementReceipt, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::SwarmMaterializeHybrid { request, response })
+        request: DagRunSettlementGetRequest,
+    ) -> Result<DagRunSettlementView, ControlClientError> {
+        self.submit(|response| ForgeControlRequest::DagRunSettlementGet { request, response })
     }
 
-    pub fn swarm_settlement_get(
-        &self,
-        request: SwarmSettlementGetRequest,
-    ) -> Result<SwarmSettlementView, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::SwarmSettlementGet { request, response })
-    }
-
-    pub fn swarm_purge(&self, request: SwarmPurgeRequest) -> Result<(), ControlClientError> {
-        self.submit(|response| ForgeControlRequest::SwarmPurge { request, response })
+    pub fn dag_run_purge(&self, request: DagRunPurgeRequest) -> Result<(), ControlClientError> {
+        self.submit(|response| ForgeControlRequest::DagRunPurge { request, response })
     }
 
     /// Observe the durable Workspace recovery-maintenance lease through the
@@ -3841,28 +3830,25 @@ fn queue_attribution_for_request(request: &ForgeControlRequest) -> QueueAttribut
         ForgeControlRequest::DagSettle { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
-        ForgeControlRequest::SwarmWorkspaceProvision { request, .. } => {
+        ForgeControlRequest::DagRunWorkspaceProvision { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
-        ForgeControlRequest::SwarmWorkspaceGet { request, .. } => {
+        ForgeControlRequest::DagRunWorkspaceGet { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
-        ForgeControlRequest::SwarmMemberCapture { request, .. } => {
+        ForgeControlRequest::DagRunMemberCapture { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
-        ForgeControlRequest::SwarmConverge { request, .. } => {
+        ForgeControlRequest::DagRunConverge { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
-        ForgeControlRequest::SwarmSettle { request, .. } => {
+        ForgeControlRequest::DagRunSettle { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
-        ForgeControlRequest::SwarmMaterializeHybrid { request, .. } => {
+        ForgeControlRequest::DagRunSettlementGet { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
-        ForgeControlRequest::SwarmSettlementGet { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::SwarmPurge { request, .. } => {
+        ForgeControlRequest::DagRunPurge { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
         ForgeControlRequest::RecoveryMaintenanceRun { request, .. } => {
@@ -4152,8 +4138,8 @@ fn service_class_for_request(request: &ForgeControlRequest) -> ServiceClass {
         | ForgeControlRequest::DagNodeCompletionReceiptGet { .. }
         | ForgeControlRequest::DagNodeCompletionReceiptRefsListCurrent { .. }
         | ForgeControlRequest::DagNodeAssignmentSnapshot { .. }
-        | ForgeControlRequest::SwarmWorkspaceGet { .. }
-        | ForgeControlRequest::SwarmSettlementGet { .. }
+        | ForgeControlRequest::DagRunWorkspaceGet { .. }
+        | ForgeControlRequest::DagRunSettlementGet { .. }
         | ForgeControlRequest::ActivitySuccessorGet { .. }
         | ForgeControlRequest::DiffList { .. }
         | ForgeControlRequest::DiffRead { .. } => Interactive,
@@ -4186,12 +4172,11 @@ fn service_class_for_request(request: &ForgeControlRequest) -> ServiceClass {
         | ForgeControlRequest::PrepareSealedNodeProjectCommandVerification { .. }
         | ForgeControlRequest::DagNodeUpdate { .. }
         | ForgeControlRequest::DagSettle { .. }
-        | ForgeControlRequest::SwarmWorkspaceProvision { .. }
-        | ForgeControlRequest::SwarmMemberCapture { .. }
-        | ForgeControlRequest::SwarmConverge { .. }
-        | ForgeControlRequest::SwarmSettle { .. }
-        | ForgeControlRequest::SwarmMaterializeHybrid { .. }
-        | ForgeControlRequest::SwarmPurge { .. }
+        | ForgeControlRequest::DagRunWorkspaceProvision { .. }
+        | ForgeControlRequest::DagRunMemberCapture { .. }
+        | ForgeControlRequest::DagRunConverge { .. }
+        | ForgeControlRequest::DagRunSettle { .. }
+        | ForgeControlRequest::DagRunPurge { .. }
         | ForgeControlRequest::GeneratedPackageAccess { .. } => Work,
         ForgeControlRequest::GeneratedArtifactInventory { .. }
         | ForgeControlRequest::RecoveryLeaseGet { .. }
@@ -5064,8 +5049,8 @@ fn dispatch_activity_request(control: &ForgeControl, request: ForgeControlReques
         | ForgeControlRequest::DagNodeCompletionReceiptGet { .. }
         | ForgeControlRequest::DagNodeCompletionReceiptRefsListCurrent { .. }
         | ForgeControlRequest::DagNodeAssignmentSnapshot { .. }
-        | ForgeControlRequest::SwarmWorkspaceGet { .. }
-        | ForgeControlRequest::SwarmSettlementGet { .. }
+        | ForgeControlRequest::DagRunWorkspaceGet { .. }
+        | ForgeControlRequest::DagRunSettlementGet { .. }
         | ForgeControlRequest::DagNodeStart { .. }
         | ForgeControlRequest::DagNodeSealCandidate { .. }
         | ForgeControlRequest::DagNodeComplete { .. }
@@ -5073,12 +5058,11 @@ fn dispatch_activity_request(control: &ForgeControl, request: ForgeControlReques
         | ForgeControlRequest::PrepareSealedNodeProjectCommandVerification { .. }
         | ForgeControlRequest::DagNodeUpdate { .. }
         | ForgeControlRequest::DagSettle { .. }
-        | ForgeControlRequest::SwarmWorkspaceProvision { .. }
-        | ForgeControlRequest::SwarmMemberCapture { .. }
-        | ForgeControlRequest::SwarmConverge { .. }
-        | ForgeControlRequest::SwarmSettle { .. }
-        | ForgeControlRequest::SwarmMaterializeHybrid { .. }
-        | ForgeControlRequest::SwarmPurge { .. }
+        | ForgeControlRequest::DagRunWorkspaceProvision { .. }
+        | ForgeControlRequest::DagRunMemberCapture { .. }
+        | ForgeControlRequest::DagRunConverge { .. }
+        | ForgeControlRequest::DagRunSettle { .. }
+        | ForgeControlRequest::DagRunPurge { .. }
         | ForgeControlRequest::RecoveryLeaseGet { .. }
         | ForgeControlRequest::RecoveryLeaseClaim { .. }
         | ForgeControlRequest::RecoveryLeaseRenew { .. }
@@ -5314,14 +5298,13 @@ fn dispatch_effect_request_inner(control: &ForgeControl, request: ForgeControlRe
         | ForgeControlRequest::PrepareSealedNodeProjectCommandVerification { .. }
         | ForgeControlRequest::DagNodeUpdate { .. }
         | ForgeControlRequest::DagSettle { .. }) => dispatch_dag_request(control, request),
-        request @ (ForgeControlRequest::SwarmWorkspaceProvision { .. }
-        | ForgeControlRequest::SwarmWorkspaceGet { .. }
-        | ForgeControlRequest::SwarmMemberCapture { .. }
-        | ForgeControlRequest::SwarmConverge { .. }
-        | ForgeControlRequest::SwarmSettle { .. }
-        | ForgeControlRequest::SwarmMaterializeHybrid { .. }
-        | ForgeControlRequest::SwarmSettlementGet { .. }
-        | ForgeControlRequest::SwarmPurge { .. }) => dispatch_swarm_request(control, request),
+        request @ (ForgeControlRequest::DagRunWorkspaceProvision { .. }
+        | ForgeControlRequest::DagRunWorkspaceGet { .. }
+        | ForgeControlRequest::DagRunMemberCapture { .. }
+        | ForgeControlRequest::DagRunConverge { .. }
+        | ForgeControlRequest::DagRunSettle { .. }
+        | ForgeControlRequest::DagRunSettlementGet { .. }
+        | ForgeControlRequest::DagRunPurge { .. }) => dispatch_dag_run_request(control, request),
         request @ (ForgeControlRequest::RecoveryLeaseGet { .. }
         | ForgeControlRequest::RecoveryLeaseClaim { .. }
         | ForgeControlRequest::RecoveryLeaseRenew { .. }
@@ -5934,9 +5917,11 @@ fn dispatch_execution_request(control: &ForgeControl, request: ForgeControlReque
             closure,
             response,
         } => {
-            let _ignored = response.send(ForgeControl::execution_journal_complete(
-                &authority, &command, closure,
-            ));
+            let result = ForgeControl::execution_journal_complete(&authority, &command, closure);
+            if let Ok(ref record) = result {
+                control.observe_completed_verification_execution(record);
+            }
+            let _ignored = response.send(result);
         }
         ForgeControlRequest::ExecutionJournalCompleteGenerated {
             authority,
@@ -6294,35 +6279,30 @@ fn dispatch_dag_request(control: &ForgeControl, request: ForgeControlRequest) {
     }
 }
 
-fn dispatch_swarm_request(control: &ForgeControl, request: ForgeControlRequest) {
+fn dispatch_dag_run_request(control: &ForgeControl, request: ForgeControlRequest) {
     match request {
-        ForgeControlRequest::SwarmWorkspaceProvision { request, response } => {
-            let _ignored = response.send(control.swarm_workspace_provision(&request));
+        ForgeControlRequest::DagRunWorkspaceProvision { request, response } => {
+            let _ignored = response.send(control.dag_run_workspace_provision(&request));
         }
-        ForgeControlRequest::SwarmWorkspaceGet { request, response } => {
-            let _ignored = response.send(control.swarm_workspace_get(&request));
+        ForgeControlRequest::DagRunWorkspaceGet { request, response } => {
+            let _ignored = response.send(control.dag_run_workspace_get(&request));
         }
-        ForgeControlRequest::SwarmMemberCapture { request, response } => {
-            let _ignored = response.send(control.swarm_member_capture(&request));
+        ForgeControlRequest::DagRunMemberCapture { request, response } => {
+            let _ignored = response.send(control.dag_run_member_capture(&request));
         }
-        ForgeControlRequest::SwarmConverge { request, response } => {
-            let _ignored = response.send(control.swarm_converge(&request));
+        ForgeControlRequest::DagRunConverge { request, response } => {
+            let _ignored = response.send(control.dag_run_converge(&request));
         }
-        ForgeControlRequest::SwarmSettle { request, response } => {
+        ForgeControlRequest::DagRunSettle { request, response } => {
             let result = runtime_timestamp_millis()
-                .and_then(|admitted_at| control.swarm_settle(&request, admitted_at));
+                .and_then(|admitted_at| control.dag_run_settle(&request, admitted_at));
             let _ignored = response.send(result);
         }
-        ForgeControlRequest::SwarmMaterializeHybrid { request, response } => {
-            let result = runtime_timestamp_millis()
-                .and_then(|admitted_at| control.swarm_materialize_hybrid(&request, admitted_at));
-            let _ignored = response.send(result);
+        ForgeControlRequest::DagRunSettlementGet { request, response } => {
+            let _ignored = response.send(control.dag_run_settlement_get(&request));
         }
-        ForgeControlRequest::SwarmSettlementGet { request, response } => {
-            let _ignored = response.send(control.swarm_settlement_get(&request));
-        }
-        ForgeControlRequest::SwarmPurge { request, response } => {
-            let _ignored = response.send(control.swarm_purge(&request));
+        ForgeControlRequest::DagRunPurge { request, response } => {
+            let _ignored = response.send(control.dag_run_purge(&request));
         }
         other => dispatch_supervisor_request(control, other),
     }
@@ -7090,14 +7070,13 @@ where
             }
             | ForgeControlRequest::DagNodeUpdate { .. }
             | ForgeControlRequest::DagSettle { .. }) => reject_queued_dag(request),
-            request @ (ForgeControlRequest::SwarmWorkspaceProvision { .. }
-            | ForgeControlRequest::SwarmWorkspaceGet { .. }
-            | ForgeControlRequest::SwarmMemberCapture { .. }
-            | ForgeControlRequest::SwarmConverge { .. }
-            | ForgeControlRequest::SwarmSettle { .. }
-            | ForgeControlRequest::SwarmMaterializeHybrid { .. }
-            | ForgeControlRequest::SwarmSettlementGet { .. }
-            | ForgeControlRequest::SwarmPurge { .. }) => reject_queued_swarm(request),
+            request @ (ForgeControlRequest::DagRunWorkspaceProvision { .. }
+            | ForgeControlRequest::DagRunWorkspaceGet { .. }
+            | ForgeControlRequest::DagRunMemberCapture { .. }
+            | ForgeControlRequest::DagRunConverge { .. }
+            | ForgeControlRequest::DagRunSettle { .. }
+            | ForgeControlRequest::DagRunSettlementGet { .. }
+            | ForgeControlRequest::DagRunPurge { .. }) => reject_queued_dag_run(request),
             request @ (ForgeControlRequest::RecoveryLeaseGet { .. }
             | ForgeControlRequest::RecoveryLeaseClaim { .. }
             | ForgeControlRequest::RecoveryLeaseRenew { .. }
@@ -7520,30 +7499,27 @@ fn reject_queued_dag(request: ForgeControlRequest) {
     }
 }
 
-fn reject_queued_swarm(request: ForgeControlRequest) {
+fn reject_queued_dag_run(request: ForgeControlRequest) {
     match request {
-        ForgeControlRequest::SwarmWorkspaceProvision { response, .. } => {
+        ForgeControlRequest::DagRunWorkspaceProvision { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        ForgeControlRequest::SwarmWorkspaceGet { response, .. } => {
+        ForgeControlRequest::DagRunWorkspaceGet { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        ForgeControlRequest::SwarmMemberCapture { response, .. } => {
+        ForgeControlRequest::DagRunMemberCapture { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        ForgeControlRequest::SwarmConverge { response, .. } => {
+        ForgeControlRequest::DagRunConverge { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        ForgeControlRequest::SwarmSettle { response, .. } => {
+        ForgeControlRequest::DagRunSettle { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        ForgeControlRequest::SwarmMaterializeHybrid { response, .. } => {
+        ForgeControlRequest::DagRunSettlementGet { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        ForgeControlRequest::SwarmSettlementGet { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::SwarmPurge { response, .. } => {
+        ForgeControlRequest::DagRunPurge { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         _ => {}

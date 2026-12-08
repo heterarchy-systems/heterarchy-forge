@@ -149,110 +149,21 @@ pub enum AgentBindingActivationError {
     },
 }
 
-/// Checked internal request to activate one reserved Agent binding.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentBindingActivationRequest {
-    request_id: Uuid,
-    membership_digest: [u8; DIGEST_BYTES],
-    display_name: AgentDisplayName,
-    declared_role: AgentDeclaredRole,
-    transport: AgentTransportKind,
-}
+pub use forge_wire::{AgentBindingActivation, AgentBindingActivationRequest};
 
-impl AgentBindingActivationRequest {
-    /// Construct the trusted composition input. The request contains no
-    /// caller-supplied committed flag or activation authority.
-    pub fn new(
-        request_id: Uuid,
-        membership_digest: [u8; DIGEST_BYTES],
-        display_name: AgentDisplayName,
-        declared_role: AgentDeclaredRole,
-        transport: AgentTransportKind,
-    ) -> Result<Self, AgentBindingActivationError> {
-        if request_id.is_nil() {
-            return Err(AgentBindingActivationError::InvalidRequestId);
+impl From<forge_wire::AgentBindingActivationValidationError> for AgentBindingActivationError {
+    fn from(value: forge_wire::AgentBindingActivationValidationError) -> Self {
+        match value {
+            forge_wire::AgentBindingActivationValidationError::InvalidRequestId => {
+                Self::InvalidRequestId
+            }
+            forge_wire::AgentBindingActivationValidationError::ZeroMembershipDigest => {
+                Self::ZeroMembershipDigest
+            }
+            forge_wire::AgentBindingActivationValidationError::CorruptRecord(field) => {
+                Self::CorruptRecord(field)
+            }
         }
-        if membership_digest.iter().all(|byte| *byte == 0) {
-            return Err(AgentBindingActivationError::ZeroMembershipDigest);
-        }
-        Ok(Self {
-            request_id,
-            membership_digest,
-            display_name,
-            declared_role,
-            transport,
-        })
-    }
-
-    pub const fn request_id(&self) -> Uuid {
-        self.request_id
-    }
-
-    pub const fn membership_digest(&self) -> [u8; DIGEST_BYTES] {
-        self.membership_digest
-    }
-
-    pub const fn display_name(&self) -> &AgentDisplayName {
-        &self.display_name
-    }
-
-    pub const fn declared_role(&self) -> &AgentDeclaredRole {
-        &self.declared_role
-    }
-
-    pub const fn transport(&self) -> AgentTransportKind {
-        self.transport
-    }
-}
-
-/// Immutable activation receipt for one reserved binding.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentBindingActivation {
-    reservation: AgentBindingReservation,
-    membership_digest: [u8; DIGEST_BYTES],
-    display_name: AgentDisplayName,
-    declared_role: AgentDeclaredRole,
-    transport: AgentTransportKind,
-    activated_at: TimestampMillis,
-}
-
-impl AgentBindingActivation {
-    pub const fn reservation(&self) -> &AgentBindingReservation {
-        &self.reservation
-    }
-
-    pub const fn membership_digest(&self) -> [u8; DIGEST_BYTES] {
-        self.membership_digest
-    }
-
-    pub const fn display_name(&self) -> &AgentDisplayName {
-        &self.display_name
-    }
-
-    pub const fn declared_role(&self) -> &AgentDeclaredRole {
-        &self.declared_role
-    }
-
-    pub const fn transport(&self) -> AgentTransportKind {
-        self.transport
-    }
-
-    pub const fn activated_at(&self) -> TimestampMillis {
-        self.activated_at
-    }
-
-    pub const fn request_id(&self) -> Uuid {
-        self.reservation.request().request_id()
-    }
-
-    pub const fn agent_id(&self) -> AgentInstanceId {
-        self.reservation.request().agent_id()
-    }
-
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.reservation.workspace_id()
     }
 }
 
@@ -664,14 +575,14 @@ fn decode_activation(
         )?;
     let transport = decode_transport(raw.transport)?;
     let activated_at = TimestampMillis::new(raw.activated_at)?;
-    Ok(AgentBindingActivation {
+    Ok(AgentBindingActivation::from_persisted_parts(
         reservation,
         membership_digest,
         display_name,
         declared_role,
         transport,
         activated_at,
-    })
+    )?)
 }
 
 fn decode_metadata(

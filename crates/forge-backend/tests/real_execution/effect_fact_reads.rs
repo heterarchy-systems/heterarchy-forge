@@ -356,12 +356,15 @@ fn assert_entry_projection(native: &forge_persistence::EffectFactOutboxEntry, wi
         EffectFact::AssignmentOffered(fact) => assert_offer_projection(fact, wire),
         EffectFact::AssignmentSubmitted(fact) => assert_submission_projection(fact, wire),
         EffectFact::DagSettled(fact) => assert_dag_settled_projection(fact, wire),
-        EffectFact::SwarmSettled(fact) => assert_swarm_settled_projection(fact, wire),
+        EffectFact::DagRunSettled(fact) => assert_dag_run_settled_projection(fact, wire),
     }
 }
 
-fn assert_swarm_settled_projection(fact: &forge_persistence::SwarmSettledEffectFact, wire: &Value) {
-    assert_eq!(wire["fact"]["kind"], "swarm_settled");
+fn assert_dag_run_settled_projection(
+    fact: &forge_persistence::DagRunSettledEffectFact,
+    wire: &Value,
+) {
+    assert_eq!(wire["fact"]["kind"], "dag_run_settled");
     assert_eq!(
         wire["fact"]["settlement_id"],
         fact.settlement_id().to_string()
@@ -375,8 +378,8 @@ fn assert_swarm_settled_projection(fact: &forge_persistence::SwarmSettledEffectF
         json!(fact.activity_id().map(forge_domain::ActivityId::into_uuid))
     );
     assert_eq!(
-        wire["fact"]["swarm_run_id"],
-        fact.swarm_run_id().into_uuid().to_string()
+        wire["fact"]["dag_run_id"],
+        fact.dag_run_id().into_uuid().to_string()
     );
     assert_eq!(
         wire["fact"]["settled_file_count"],

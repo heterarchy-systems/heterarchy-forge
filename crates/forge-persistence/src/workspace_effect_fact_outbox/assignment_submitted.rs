@@ -1,280 +1,21 @@
 //! Bounded, ordered submission evidence. URLs remain in assignment storage.
 
 use forge_domain::{
-    ActivityId, AgentAssignmentId, AgentAssignmentSourceRef, AgentAssignmentState, AgentInstanceId,
-    AgentSessionId, DagNodeId, GoalEvidenceRef, GoalId, MAX_AGENT_ASSIGNMENT_SOURCES,
-    RegisteredAgentAssignment, TimestampMillis, WorkspaceId,
+    AgentAssignmentSourceRef, AgentAssignmentState, MAX_AGENT_ASSIGNMENT_SOURCES,
+    RegisteredAgentAssignment, WorkspaceId,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
 
 use super::codec::{decode_payload, encode_payload};
 use super::{
-    ASSIGNMENT_SUBMITTED_KIND, DIGEST_BYTES, EffectFact, EffectFactOutboxEntry,
-    EffectFactOutboxError, decode_sequence, decode_uuid, source_delegation,
+    ASSIGNMENT_SUBMITTED_KIND, EffectFact, EffectFactOutboxEntry, EffectFactOutboxError,
+    decode_sequence, decode_uuid, source_delegation,
 };
 
-/// One immutable, ordered provenance reference carried by a submitted fact.
-/// The ordinal is the position in the complete source list, including URL
-/// entries that are intentionally not retained here.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct AssignmentSubmittedSourceRef {
-    ordinal: u8,
-    evidence: GoalEvidenceRef,
-}
-
-impl AssignmentSubmittedSourceRef {
-    /// Construct one bounded evidence reference value, without asserting that
-    /// any source receipt or referenced evidence exists.
-    ///
-    /// # Errors
-    /// Rejects an out-of-range ordinal or a nil evidence identity.
-    pub fn new(ordinal: u8, evidence: GoalEvidenceRef) -> Result<Self, AssignmentSourceRefError> {
-        if usize::from(ordinal) >= MAX_AGENT_ASSIGNMENT_SOURCES {
-            return Err(AssignmentSourceRefError::Ordinal);
-        }
-        let id = match evidence {
-            GoalEvidenceRef::ChangeSet(id) => id.into_uuid(),
-            GoalEvidenceRef::Execution(id) => id.into_uuid(),
-            GoalEvidenceRef::Approval(id) => id.into_uuid(),
-            GoalEvidenceRef::Checkpoint(id) => id.into_uuid(),
-        };
-        if id.is_nil() {
-            return Err(AssignmentSourceRefError::EvidenceIdentity);
-        }
-        Ok(Self { ordinal, evidence })
-    }
-
-    pub const fn ordinal(self) -> u8 {
-        self.ordinal
-    }
-
-    pub const fn evidence(self) -> GoalEvidenceRef {
-        self.evidence
-    }
-}
-
-/// Invalid shape of a provenance reference value, before receipt admission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum AssignmentSourceRefError {
-    #[error("source reference ordinal is outside the bounded source list")]
-    Ordinal,
-    #[error("source reference evidence identity must be non-nil")]
-    EvidenceIdentity,
-}
-
-const SOURCE_DIGEST_DOMAIN: &[u8] = b"heterarchy-forge.assignment-submitted.sources.v1\0";
-
-/// Immutable submission evidence, with at most 32 ordered source kinds.
-///
-/// `source_digests` commits to the complete ordered source list. Its SHA-256
-/// preimage is the domain `heterarchy-forge.assignment-submitted.sources.v1\0`,
-/// followed by the source count (u64 big endian), then each source: kind byte,
-/// payload length (u64 big endian), payload. Kind 0 uses exact URL UTF-8 bytes.
-/// Kind 1 uses a provenance tag (0 `ChangeSet`, 1 Execution, 2 Approval,
-/// 3 Checkpoint) and its 16 UUID bytes. Empty sources use `None`.
-/// `result_digest` follows kind 2: SHA-256 of the exact report UTF-8 bytes.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct AssignmentSubmittedEffectFact {
-    assignment_id: AgentAssignmentId,
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-    goal_id: GoalId,
-    node_id: DagNodeId,
-    target_agent_id: AgentInstanceId,
-    target_session_id: Option<AgentSessionId>,
-    sources: SubmissionSources,
-    result_digest: Option<[u8; DIGEST_BYTES]>,
-    submitted_at: TimestampMillis,
-}
-
-impl AssignmentSubmittedEffectFact {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) const fn from_parts(
-        assignment_id: AgentAssignmentId,
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-        goal_id: GoalId,
-        node_id: DagNodeId,
-        target_agent_id: AgentInstanceId,
-        target_session_id: Option<AgentSessionId>,
-        sources: SubmissionSources,
-        result_digest: Option<[u8; DIGEST_BYTES]>,
-        submitted_at: TimestampMillis,
-    ) -> Self {
-        Self {
-            assignment_id,
-            workspace_id,
-            activity_id,
-            goal_id,
-            node_id,
-            target_agent_id,
-            target_session_id,
-            sources,
-            result_digest,
-            submitted_at,
-        }
-    }
-
-    fn from_assignment_submit(
-        assignment: &RegisteredAgentAssignment,
-        submitted_at: TimestampMillis,
-    ) -> Result<Self, EffectFactOutboxError> {
-        ensure_submitted(assignment)?;
-        let result = assignment
-            .result()
-            .ok_or(EffectFactOutboxError::AssignmentNotSubmitted)?;
-        Ok(Self {
-            assignment_id: assignment.id(),
-            workspace_id: assignment.workspace_id(),
-            activity_id: assignment.activity_id(),
-            goal_id: assignment.goal_id(),
-            node_id: assignment.node_id(),
-            target_agent_id: assignment.target().agent_id(),
-            target_session_id: Some(assignment.target().session_id()),
-            sources: SubmissionSources::from_sources(result.sources())?,
-            result_digest: Some(Sha256::digest(result.report().as_bytes()).into()),
-            submitted_at,
-        })
-    }
-
-    pub const fn assignment_id(&self) -> AgentAssignmentId {
-        self.assignment_id
-    }
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.workspace_id
-    }
-    pub const fn activity_id(&self) -> ActivityId {
-        self.activity_id
-    }
-    pub const fn goal_id(&self) -> GoalId {
-        self.goal_id
-    }
-    pub const fn node_id(&self) -> DagNodeId {
-        self.node_id
-    }
-    pub const fn target_agent_id(&self) -> AgentInstanceId {
-        self.target_agent_id
-    }
-    pub const fn target_session_id(&self) -> Option<AgentSessionId> {
-        self.target_session_id
-    }
-    pub const fn source_count(&self) -> u8 {
-        self.sources.count
-    }
-
-    /// SHA-256 of the ordered source listing, or `None` when empty.
-    pub fn source_digests(&self) -> Option<[u8; DIGEST_BYTES]> {
-        self.sources.digests()
-    }
-
-    /// Ordered one-byte source tags: 0 URL, 1 provenance; `None` when empty.
-    pub fn source_kinds(&self) -> Option<&[u8]> {
-        self.sources.kinds()
-    }
-    pub const fn result_digest(&self) -> Option<[u8; DIGEST_BYTES]> {
-        self.result_digest
-    }
-    pub const fn submitted_at(&self) -> TimestampMillis {
-        self.submitted_at
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct SubmissionSources {
-    count: u8,
-    kinds: [u8; MAX_AGENT_ASSIGNMENT_SOURCES],
-    digest: Option<[u8; DIGEST_BYTES]>,
-}
-
-impl SubmissionSources {
-    fn empty() -> Self {
-        Self {
-            count: 0,
-            kinds: [0; MAX_AGENT_ASSIGNMENT_SOURCES],
-            digest: None,
-        }
-    }
-
-    fn from_sources(sources: &[AgentAssignmentSourceRef]) -> Result<Self, EffectFactOutboxError> {
-        let mut encoded = Self::empty();
-        encoded.count = checked_source_count(sources.len())?;
-        if sources.is_empty() {
-            return Ok(encoded);
-        }
-        let mut hash = Sha256::new();
-        hash.update(SOURCE_DIGEST_DOMAIN);
-        hash.update(u64::from(encoded.count).to_be_bytes());
-        for (ordinal, source) in sources.iter().enumerate() {
-            match source {
-                AgentAssignmentSourceRef::Url(url) => {
-                    hash.update([0]);
-                    let length = u64::try_from(url.as_str().len()).map_err(|_| {
-                        EffectFactOutboxError::CorruptRecord("effect_fact.source_length")
-                    })?;
-                    hash.update(length.to_be_bytes());
-                    hash.update(url.as_str().as_bytes());
-                }
-                AgentAssignmentSourceRef::Provenance(evidence) => {
-                    encoded.kinds[ordinal] = 1;
-                    hash.update([1]);
-                    hash.update(17_u64.to_be_bytes());
-                    let (tag, id) = match evidence {
-                        GoalEvidenceRef::ChangeSet(id) => (0, id.into_uuid()),
-                        GoalEvidenceRef::Execution(id) => (1, id.into_uuid()),
-                        GoalEvidenceRef::Approval(id) => (2, id.into_uuid()),
-                        GoalEvidenceRef::Checkpoint(id) => (3, id.into_uuid()),
-                    };
-                    hash.update([tag]);
-                    hash.update(id.as_bytes());
-                }
-            }
-        }
-        encoded.digest = Some(hash.finalize().into());
-        Ok(encoded)
-    }
-
-    pub(super) fn decode(
-        count: i64,
-        kinds: Option<&[u8]>,
-        digests: Option<&[u8]>,
-    ) -> Result<Self, EffectFactOutboxError> {
-        let count = usize::try_from(count)
-            .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.source_count"))?;
-        let mut sources = Self::empty();
-        sources.count = checked_source_count(count)?;
-        if count == 0 && kinds.is_none() && digests.is_none() {
-            return Ok(sources);
-        }
-        let (Some(kinds), Some(digests)) = (kinds, digests) else {
-            return Err(EffectFactOutboxError::CorruptRecord("effect_fact.sources"));
-        };
-        if count == 0
-            || kinds.len() != count
-            || digests.len() != DIGEST_BYTES
-            || kinds.iter().any(|&kind| kind > 1)
-        {
-            return Err(EffectFactOutboxError::CorruptRecord("effect_fact.sources"));
-        }
-        sources.kinds[..count].copy_from_slice(kinds);
-        sources.digest = Some(
-            digests
-                .try_into()
-                .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.source_digests"))?,
-        );
-        Ok(sources)
-    }
-
-    fn kinds(&self) -> Option<&[u8]> {
-        (self.count != 0).then(|| &self.kinds[..usize::from(self.count)])
-    }
-
-    fn digests(&self) -> Option<[u8; DIGEST_BYTES]> {
-        self.digest
-    }
-}
+pub(super) use forge_wire::persistence::SubmissionSources;
+pub use forge_wire::{
+    AssignmentSourceRefError, AssignmentSubmittedEffectFact, AssignmentSubmittedSourceRef,
+};
 
 fn checked_source_count(count: usize) -> Result<u8, EffectFactOutboxError> {
     if count > MAX_AGENT_ASSIGNMENT_SOURCES {
@@ -295,12 +36,14 @@ fn source_refs_from_sources(
         let AgentAssignmentSourceRef::Provenance(evidence) = source else {
             continue;
         };
-        refs.push(AssignmentSubmittedSourceRef {
-            ordinal: u8::try_from(ordinal).map_err(|_| {
-                EffectFactOutboxError::CorruptRecord("effect_fact.source_ref.ordinal")
+        let ordinal = u8::try_from(ordinal).map_err(|_| {
+            EffectFactOutboxError::CorruptRecord("effect_fact.source_ref.ordinal()")
+        })?;
+        refs.push(
+            AssignmentSubmittedSourceRef::new(ordinal, *evidence).map_err(|_| {
+                EffectFactOutboxError::CorruptRecord("effect_fact.source_ref.ordinal()")
             })?,
-            evidence: *evidence,
-        });
+        );
     }
     Ok(refs.into_boxed_slice())
 }
@@ -310,9 +53,9 @@ pub(super) fn validate_source_refs_for_fact(
     refs: &[AssignmentSubmittedSourceRef],
 ) -> Result<(), EffectFactOutboxError> {
     for window in refs.windows(2) {
-        if window[0].ordinal >= window[1].ordinal {
+        if window[0].ordinal() >= window[1].ordinal() {
             return Err(EffectFactOutboxError::CorruptRecord(
-                "effect_fact.source_ref.ordinal",
+                "effect_fact.source_ref.ordinal()",
             ));
         }
     }
@@ -335,7 +78,7 @@ pub(super) fn validate_source_refs_for_fact(
             .ok_or(EffectFactOutboxError::CorruptRecord(
                 "effect_fact.source_refs",
             ))?;
-        if usize::from(source_ref.ordinal) != ordinal {
+        if usize::from(source_ref.ordinal()) != ordinal {
             return Err(EffectFactOutboxError::CorruptRecord(
                 "effect_fact.source_refs",
             ));
@@ -396,7 +139,7 @@ pub(crate) fn append_assignment_submitted(
             WorkspaceId::from_uuid(decode_uuid(&raw_workspace, "effect_fact.workspace_id")?);
         let (existing_fact, existing_refs) =
             decode_payload(&payload, ASSIGNMENT_SUBMITTED_KIND, workspace_id, entity_id)?;
-        let existing = EffectFactOutboxEntry::from_parts(
+        let existing = EffectFactOutboxEntry::from_persisted_parts(
             decode_sequence(sequence)?,
             migration_id,
             destination_id,
@@ -422,7 +165,7 @@ pub(crate) fn append_assignment_submitted(
         } else {
             None
         };
-        let expected = EffectFactOutboxEntry::from_parts(
+        let expected = EffectFactOutboxEntry::from_persisted_parts(
             decode_sequence(sequence)?,
             delegation.migration_id(),
             delegation.destination_id(),
@@ -465,6 +208,7 @@ pub(crate) fn append_assignment_submitted(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use forge_domain::GoalEvidenceRef;
 
     fn mixed_sources() -> Result<Vec<AgentAssignmentSourceRef>, Box<dyn std::error::Error>> {
         Ok(vec![
@@ -484,7 +228,7 @@ mod tests {
         let sources = SubmissionSources::from_sources(&input)?;
         assert_eq!(sources.kinds(), Some([0, 1].as_slice()));
         assert_eq!(
-            sources.digest,
+            sources.digests(),
             Some([
                 0x65, 0x70, 0xd1, 0x2a, 0xa8, 0xc1, 0xd8, 0x2e, 0x0e, 0x73, 0x79, 0x26, 0x7e, 0x29,
                 0xe1, 0x44, 0xa8, 0xba, 0xa5, 0x1a, 0xe0, 0xe4, 0x49, 0xb4, 0x43, 0xc9, 0x88, 0x93,
@@ -493,8 +237,8 @@ mod tests {
         );
         input.reverse();
         assert_ne!(
-            SubmissionSources::from_sources(&input)?.digest,
-            sources.digest
+            SubmissionSources::from_sources(&input)?.digests(),
+            sources.digests()
         );
         Ok(())
     }

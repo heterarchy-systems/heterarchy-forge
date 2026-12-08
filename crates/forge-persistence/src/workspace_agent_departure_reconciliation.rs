@@ -11,8 +11,7 @@
 
 use forge_domain::{
     ActivityCoordinatorRevision, ActivityId, AgentHandoff, AgentInstanceId, AgentInstanceRevision,
-    AgentInstanceRevisionError, AgentSessionId, AuthenticatedPrincipal, DetachAgent,
-    TimestampMillis, WorkspaceId,
+    AgentInstanceRevisionError, AgentSessionId, DetachAgent, TimestampMillis, WorkspaceId,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
@@ -31,225 +30,23 @@ const MAX_SCHEMA_METADATA_ROWS: usize = 64;
 const TABLE: &str = "agent_departure_reconciliations";
 const TABLE_SQL: &str = "CREATE TABLE agent_departure_reconciliations (request_id BLOB PRIMARY KEY NOT NULL CHECK(length(request_id) = 16 AND request_id != zeroblob(16)), migration_id BLOB NOT NULL REFERENCES agent_operations_delegations(migration_id) CHECK(length(migration_id) = 16 AND migration_id != zeroblob(16)), workspace_id BLOB NOT NULL REFERENCES workspace(workspace_id) CHECK(length(workspace_id) = 16 AND workspace_id != zeroblob(16)), destination_id BLOB NOT NULL CHECK(length(destination_id) = 16 AND destination_id != zeroblob(16)), activity_id BLOB NOT NULL REFERENCES activities(activity_id) CHECK(length(activity_id) = 16 AND activity_id != zeroblob(16)), agent_id BLOB NOT NULL CHECK(length(agent_id) = 16 AND agent_id != zeroblob(16)), session_id BLOB NOT NULL CHECK(length(session_id) = 16 AND session_id != zeroblob(16)), kind INTEGER NOT NULL CHECK(kind IN (0, 1)), expected_agent_revision INTEGER NOT NULL CHECK(expected_agent_revision >= 1), result_agent_revision INTEGER NOT NULL CHECK(result_agent_revision = expected_agent_revision + 1), target_agent_id BLOB CHECK(target_agent_id IS NULL OR (length(target_agent_id) = 16 AND target_agent_id != zeroblob(16))), target_session_id BLOB CHECK(target_session_id IS NULL OR (length(target_session_id) = 16 AND target_session_id != zeroblob(16))), result_coordinator_revision INTEGER CHECK(result_coordinator_revision IS NULL OR result_coordinator_revision >= 1), identity_digest BLOB NOT NULL CHECK(length(identity_digest) = 32), reconciled_at_ms INTEGER NOT NULL CHECK(reconciled_at_ms >= 0), CHECK((kind = 0 AND target_agent_id IS NULL AND target_session_id IS NULL AND result_coordinator_revision IS NULL) OR (kind = 1 AND target_agent_id IS NOT NULL AND target_session_id IS NOT NULL AND result_coordinator_revision IS NOT NULL)), UNIQUE(workspace_id, agent_id), FOREIGN KEY(agent_id, workspace_id, activity_id) REFERENCES agent_instances(agent_id, workspace_id, activity_id), FOREIGN KEY(target_agent_id, workspace_id, activity_id) REFERENCES agent_instances(agent_id, workspace_id, activity_id))";
 
-/// Which departure a journal row records. `Detach` is a plain session-bound
-/// detach; `Handoff` is the atomic Coordinator handoff detach.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AgentDepartureKind {
-    Detach,
-    Handoff,
-}
+pub use forge_wire::{
+    AgentDepartureCommand, AgentDepartureKind, AgentDepartureReconciliation,
+    AgentDepartureReconciliationRequest,
+};
 
-impl AgentDepartureKind {
-    const fn encode(self) -> i64 {
-        match self {
-            Self::Detach => 0,
-            Self::Handoff => 1,
-        }
-    }
-
-    fn decode(value: i64) -> Result<Self, AgentDepartureReconciliationError> {
+impl From<forge_wire::AgentDepartureValidationError> for AgentDepartureReconciliationError {
+    fn from(value: forge_wire::AgentDepartureValidationError) -> Self {
         match value {
-            0 => Ok(Self::Detach),
-            1 => Ok(Self::Handoff),
-            _ => Err(AgentDepartureReconciliationError::CorruptRecord(
-                "departure kind",
-            )),
+            forge_wire::AgentDepartureValidationError::InvalidRequestId => Self::InvalidRequestId,
+            forge_wire::AgentDepartureValidationError::ZeroIdentityDigest => {
+                Self::ZeroIdentityDigest
+            }
+            forge_wire::AgentDepartureValidationError::CallerMismatch => Self::CallerMismatch,
+            forge_wire::AgentDepartureValidationError::CorruptRecord(field) => {
+                Self::CorruptRecord(field)
+            }
         }
-    }
-}
-
-/// The exact departure command carried by one reconciliation request. Both
-/// variants reuse the existing Forge domain commands; the authenticated caller
-/// identity and the immutable identity digest travel with the request.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentDepartureCommand {
-    Detach(DetachAgent),
-    Handoff(Box<AgentHandoff>),
-}
-
-impl AgentDepartureCommand {
-    pub const fn kind(&self) -> AgentDepartureKind {
-        match self {
-            Self::Detach(_) => AgentDepartureKind::Detach,
-            Self::Handoff(_) => AgentDepartureKind::Handoff,
-        }
-    }
-
-    pub const fn detach(&self) -> Option<&DetachAgent> {
-        match self {
-            Self::Detach(command) => Some(command),
-            Self::Handoff(_) => None,
-        }
-    }
-
-    pub fn handoff(&self) -> Option<&AgentHandoff> {
-        match self {
-            Self::Detach(_) => None,
-            Self::Handoff(command) => Some(command),
-        }
-    }
-
-    fn activity_id(&self) -> ActivityId {
-        match self {
-            Self::Detach(command) => command.activity_id(),
-            Self::Handoff(command) => command.actor().activity_id(),
-        }
-    }
-
-    fn agent_id(&self) -> AgentInstanceId {
-        match self {
-            Self::Detach(command) => command.agent_id(),
-            Self::Handoff(command) => command.actor().agent_id(),
-        }
-    }
-
-    fn expected_agent_revision(&self) -> AgentInstanceRevision {
-        match self {
-            Self::Detach(command) => command.expected_revision(),
-            Self::Handoff(command) => command.expected_source_agent_revision(),
-        }
-    }
-
-    fn observed_at(&self) -> TimestampMillis {
-        match self {
-            Self::Detach(command) => command.observed_at(),
-            Self::Handoff(command) => command.observed_at(),
-        }
-    }
-}
-
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentDepartureReconciliationRequest {
-    request_id: Uuid,
-    command: AgentDepartureCommand,
-    session_id: AgentSessionId,
-    principal: AuthenticatedPrincipal,
-    identity_digest: [u8; DIGEST_BYTES],
-}
-
-impl AgentDepartureReconciliationRequest {
-    /// Build a checked departure reconciliation request. The session and
-    /// principal are the authenticated caller identity: for a detach this is
-    /// the departing Agent's own session; for a handoff it must exactly match
-    /// the handoff source Coordinator session. The identity digest is recorded
-    /// immutably and must be reproduced exactly on replay.
-    pub fn new(
-        request_id: Uuid,
-        command: AgentDepartureCommand,
-        session_id: AgentSessionId,
-        principal: AuthenticatedPrincipal,
-        identity_digest: [u8; DIGEST_BYTES],
-    ) -> Result<Self, AgentDepartureReconciliationError> {
-        if request_id.is_nil() {
-            return Err(AgentDepartureReconciliationError::InvalidRequestId);
-        }
-        if identity_digest == [0_u8; DIGEST_BYTES] {
-            return Err(AgentDepartureReconciliationError::ZeroIdentityDigest);
-        }
-        if let AgentDepartureCommand::Handoff(handoff) = &command
-            && (handoff.actor().session_id() != session_id
-                || handoff.actor().principal() != principal)
-        {
-            return Err(AgentDepartureReconciliationError::CallerMismatch);
-        }
-        Ok(Self {
-            request_id,
-            command,
-            session_id,
-            principal,
-            identity_digest,
-        })
-    }
-
-    pub const fn request_id(&self) -> Uuid {
-        self.request_id
-    }
-
-    pub const fn command(&self) -> &AgentDepartureCommand {
-        &self.command
-    }
-
-    pub const fn session_id(&self) -> AgentSessionId {
-        self.session_id
-    }
-
-    pub const fn principal(&self) -> AuthenticatedPrincipal {
-        self.principal
-    }
-
-    pub const fn identity_digest(&self) -> [u8; DIGEST_BYTES] {
-        self.identity_digest
-    }
-}
-
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentDepartureReconciliation {
-    request_id: Uuid,
-    migration_id: Uuid,
-    destination_id: Uuid,
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-    kind: AgentDepartureKind,
-    agent_id: AgentInstanceId,
-    session_id: AgentSessionId,
-    expected_agent_revision: AgentInstanceRevision,
-    result_agent_revision: AgentInstanceRevision,
-    target_agent_id: Option<AgentInstanceId>,
-    target_session_id: Option<AgentSessionId>,
-    result_coordinator_revision: Option<ActivityCoordinatorRevision>,
-    identity_digest: [u8; DIGEST_BYTES],
-    reconciled_at: TimestampMillis,
-}
-
-impl AgentDepartureReconciliation {
-    pub const fn request_id(self) -> Uuid {
-        self.request_id
-    }
-    pub const fn migration_id(self) -> Uuid {
-        self.migration_id
-    }
-    pub const fn destination_id(self) -> Uuid {
-        self.destination_id
-    }
-    pub const fn workspace_id(self) -> WorkspaceId {
-        self.workspace_id
-    }
-    pub const fn activity_id(self) -> ActivityId {
-        self.activity_id
-    }
-    pub const fn kind(self) -> AgentDepartureKind {
-        self.kind
-    }
-    pub const fn agent_id(self) -> AgentInstanceId {
-        self.agent_id
-    }
-    pub const fn session_id(self) -> AgentSessionId {
-        self.session_id
-    }
-    pub const fn expected_agent_revision(self) -> AgentInstanceRevision {
-        self.expected_agent_revision
-    }
-    pub const fn result_agent_revision(self) -> AgentInstanceRevision {
-        self.result_agent_revision
-    }
-    pub const fn target_agent_id(self) -> Option<AgentInstanceId> {
-        self.target_agent_id
-    }
-    pub const fn target_session_id(self) -> Option<AgentSessionId> {
-        self.target_session_id
-    }
-    pub const fn result_coordinator_revision(self) -> Option<ActivityCoordinatorRevision> {
-        self.result_coordinator_revision
-    }
-    pub const fn identity_digest(self) -> [u8; DIGEST_BYTES] {
-        self.identity_digest
-    }
-    pub const fn reconciled_at(self) -> TimestampMillis {
-        self.reconciled_at
     }
 }
 
@@ -505,23 +302,25 @@ fn apply_detach(
             "Agent revision readback",
         ));
     }
-    let receipt = AgentDepartureReconciliation {
-        request_id: request.request_id(),
-        migration_id: delegation.migration_id(),
-        destination_id: delegation.destination_id(),
-        workspace_id,
-        activity_id: detach.activity_id(),
-        kind: AgentDepartureKind::Detach,
-        agent_id: detach.agent_id(),
-        session_id: request.session_id(),
-        expected_agent_revision: detach.expected_revision(),
-        result_agent_revision,
-        target_agent_id: None,
-        target_session_id: None,
-        result_coordinator_revision: None,
-        identity_digest: request.identity_digest(),
-        reconciled_at: detach.observed_at(),
-    };
+    let receipt = AgentDepartureReconciliation::from_persisted_parts(
+        forge_wire::persistence::AgentDepartureReconciliationParts {
+            request_id: request.request_id(),
+            migration_id: delegation.migration_id(),
+            destination_id: delegation.destination_id(),
+            workspace_id,
+            activity_id: detach.activity_id(),
+            kind: AgentDepartureKind::Detach,
+            agent_id: detach.agent_id(),
+            session_id: request.session_id(),
+            expected_agent_revision: detach.expected_revision(),
+            result_agent_revision,
+            target_agent_id: None,
+            target_session_id: None,
+            result_coordinator_revision: None,
+            identity_digest: request.identity_digest(),
+            reconciled_at: detach.observed_at(),
+        },
+    )?;
     insert(transaction, receipt)?;
     Ok(receipt)
 }
@@ -650,23 +449,25 @@ fn apply_handoff(
             "Agent revision readback",
         ));
     }
-    let receipt = AgentDepartureReconciliation {
-        request_id: request.request_id(),
-        migration_id: delegation.migration_id(),
-        destination_id: delegation.destination_id(),
-        workspace_id: delegation.workspace_id(),
-        activity_id: actor.activity_id(),
-        kind: AgentDepartureKind::Handoff,
-        agent_id: actor.agent_id(),
-        session_id: actor.session_id(),
-        expected_agent_revision: handoff.expected_source_agent_revision(),
-        result_agent_revision,
-        target_agent_id: Some(handoff.target_agent_id()),
-        target_session_id: Some(handoff.target_session_id()),
-        result_coordinator_revision: Some(next_revision),
-        identity_digest: request.identity_digest(),
-        reconciled_at: handoff.observed_at(),
-    };
+    let receipt = AgentDepartureReconciliation::from_persisted_parts(
+        forge_wire::persistence::AgentDepartureReconciliationParts {
+            request_id: request.request_id(),
+            migration_id: delegation.migration_id(),
+            destination_id: delegation.destination_id(),
+            workspace_id: delegation.workspace_id(),
+            activity_id: actor.activity_id(),
+            kind: AgentDepartureKind::Handoff,
+            agent_id: actor.agent_id(),
+            session_id: actor.session_id(),
+            expected_agent_revision: handoff.expected_source_agent_revision(),
+            result_agent_revision,
+            target_agent_id: Some(handoff.target_agent_id()),
+            target_session_id: Some(handoff.target_session_id()),
+            result_coordinator_revision: Some(next_revision),
+            identity_digest: request.identity_digest(),
+            reconciled_at: handoff.observed_at(),
+        },
+    )?;
     insert(transaction, receipt)?;
     Ok(receipt)
 }
@@ -677,28 +478,28 @@ fn verify_departed_state(
     connection: &Connection,
     receipt: AgentDepartureReconciliation,
 ) -> Result<(), AgentDepartureReconciliationError> {
-    let agent = workspace_agents::get_in_transaction(connection, receipt.agent_id)?
-        .ok_or(AgentStoreError::AgentNotFound(receipt.agent_id))?;
-    if agent.workspace_id() != receipt.workspace_id
-        || agent.activity_id() != receipt.activity_id
-        || agent.session_id() != Some(receipt.session_id)
-        || agent.revision() != receipt.result_agent_revision
+    let agent = workspace_agents::get_in_transaction(connection, receipt.agent_id())?
+        .ok_or(AgentStoreError::AgentNotFound(receipt.agent_id()))?;
+    if agent.workspace_id() != receipt.workspace_id()
+        || agent.activity_id() != receipt.activity_id()
+        || agent.session_id() != Some(receipt.session_id())
+        || agent.revision() != receipt.result_agent_revision()
         || agent.attachment_state() != forge_domain::AgentAttachmentState::Detached
     {
         return Err(AgentDepartureReconciliationError::RequestConflict);
     }
-    if receipt.kind == AgentDepartureKind::Handoff {
-        let binding = workspace_coordinators::get_in_transaction(connection, receipt.activity_id)?
-            .ok_or(CoordinatorStoreError::CoordinatorMissing(
-                receipt.activity_id,
-            ))?;
+    if receipt.kind() == AgentDepartureKind::Handoff {
+        let binding =
+            workspace_coordinators::get_in_transaction(connection, receipt.activity_id())?.ok_or(
+                CoordinatorStoreError::CoordinatorMissing(receipt.activity_id()),
+            )?;
         let target_agent_id =
             receipt
-                .target_agent_id
+                .target_agent_id()
                 .ok_or(AgentDepartureReconciliationError::CorruptRecord(
                     "handoff target",
                 ))?;
-        let result_coordinator_revision = receipt.result_coordinator_revision.ok_or(
+        let result_coordinator_revision = receipt.result_coordinator_revision().ok_or(
             AgentDepartureReconciliationError::CorruptRecord("coordinator revision"),
         )?;
         if binding.agent_id() != target_agent_id
@@ -737,17 +538,17 @@ fn matches_request(
     request: &AgentDepartureReconciliationRequest,
 ) -> bool {
     let command = request.command();
-    receipt.request_id == request.request_id()
-        && receipt.migration_id == delegation.migration_id()
-        && receipt.destination_id == delegation.destination_id()
-        && receipt.workspace_id == delegation.workspace_id()
-        && receipt.activity_id == command.activity_id()
-        && receipt.kind == command.kind()
-        && receipt.agent_id == command.agent_id()
-        && receipt.session_id == request.session_id()
-        && receipt.expected_agent_revision == command.expected_agent_revision()
-        && receipt.identity_digest == request.identity_digest()
-        && receipt.reconciled_at == command.observed_at()
+    receipt.request_id() == request.request_id()
+        && receipt.migration_id() == delegation.migration_id()
+        && receipt.destination_id() == delegation.destination_id()
+        && receipt.workspace_id() == delegation.workspace_id()
+        && receipt.activity_id() == command.activity_id()
+        && receipt.kind() == command.kind()
+        && receipt.agent_id() == command.agent_id()
+        && receipt.session_id() == request.session_id()
+        && receipt.expected_agent_revision() == command.expected_agent_revision()
+        && receipt.identity_digest() == request.identity_digest()
+        && receipt.reconciled_at() == command.observed_at()
 }
 
 fn insert(
@@ -757,21 +558,21 @@ fn insert(
     connection.execute(
         "INSERT INTO agent_departure_reconciliations(request_id,migration_id,workspace_id,destination_id,activity_id,agent_id,session_id,kind,expected_agent_revision,result_agent_revision,target_agent_id,target_session_id,result_coordinator_revision,identity_digest,reconciled_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
         params![
-            receipt.request_id.as_bytes(),
-            receipt.migration_id.as_bytes(),
-            receipt.workspace_id.into_uuid().as_bytes(),
-            receipt.destination_id.as_bytes(),
-            receipt.activity_id.into_uuid().as_bytes(),
-            receipt.agent_id.into_uuid().as_bytes(),
-            receipt.session_id.into_uuid().as_bytes(),
-            receipt.kind.encode(),
-            receipt.expected_agent_revision.get(),
-            receipt.result_agent_revision.get(),
-            receipt.target_agent_id.map(|id| id.into_uuid().as_bytes().to_vec()),
-            receipt.target_session_id.map(|id| id.into_uuid().as_bytes().to_vec()),
-            receipt.result_coordinator_revision.map(ActivityCoordinatorRevision::get),
-            receipt.identity_digest.as_slice(),
-            receipt.reconciled_at.get(),
+            receipt.request_id().as_bytes(),
+            receipt.migration_id().as_bytes(),
+            receipt.workspace_id().into_uuid().as_bytes(),
+            receipt.destination_id().as_bytes(),
+            receipt.activity_id().into_uuid().as_bytes(),
+            receipt.agent_id().into_uuid().as_bytes(),
+            receipt.session_id().into_uuid().as_bytes(),
+            receipt.kind().encode_tag(),
+            receipt.expected_agent_revision().get(),
+            receipt.result_agent_revision().get(),
+            receipt.target_agent_id().map(|id| id.into_uuid().as_bytes().to_vec()),
+            receipt.target_session_id().map(|id| id.into_uuid().as_bytes().to_vec()),
+            receipt.result_coordinator_revision().map(ActivityCoordinatorRevision::get),
+            receipt.identity_digest().as_slice(),
+            receipt.reconciled_at().get(),
         ],
     )?;
     Ok(())
@@ -831,7 +632,7 @@ fn load(
 fn decode(
     raw: &RawReceipt,
 ) -> Result<AgentDepartureReconciliation, AgentDepartureReconciliationError> {
-    let kind = AgentDepartureKind::decode(raw.kind)?;
+    let kind = AgentDepartureKind::decode_tag(raw.kind)?;
     let expected_agent_revision = AgentInstanceRevision::new(raw.expected_agent_revision)
         .map_err(|_| AgentDepartureReconciliationError::CorruptRecord("expected revision"))?;
     let result_agent_revision = AgentInstanceRevision::new(raw.result_agent_revision)
@@ -881,24 +682,26 @@ fn decode(
         }
     }
     let identity_digest = decode_digest(&raw.identity_digest)?;
-    Ok(AgentDepartureReconciliation {
-        request_id: decode_uuid(&raw.request_id, "request_id")?,
-        migration_id: decode_uuid(&raw.migration_id, "migration_id")?,
-        destination_id: decode_uuid(&raw.destination_id, "destination_id")?,
-        workspace_id: WorkspaceId::from_uuid(decode_uuid(&raw.workspace_id, "workspace_id")?),
-        activity_id: ActivityId::from_uuid(decode_uuid(&raw.activity_id, "activity_id")?),
-        kind,
-        agent_id: AgentInstanceId::from_uuid(decode_uuid(&raw.agent_id, "agent_id")?),
-        session_id: AgentSessionId::from_uuid(decode_uuid(&raw.session_id, "session_id")?),
-        expected_agent_revision,
-        result_agent_revision,
-        target_agent_id,
-        target_session_id,
-        result_coordinator_revision,
-        identity_digest,
-        reconciled_at: TimestampMillis::new(raw.reconciled_at)
-            .map_err(|_| AgentDepartureReconciliationError::CorruptRecord("timestamp"))?,
-    })
+    Ok(AgentDepartureReconciliation::from_persisted_parts(
+        forge_wire::persistence::AgentDepartureReconciliationParts {
+            request_id: decode_uuid(&raw.request_id, "request_id")?,
+            migration_id: decode_uuid(&raw.migration_id, "migration_id")?,
+            destination_id: decode_uuid(&raw.destination_id, "destination_id")?,
+            workspace_id: WorkspaceId::from_uuid(decode_uuid(&raw.workspace_id, "workspace_id")?),
+            activity_id: ActivityId::from_uuid(decode_uuid(&raw.activity_id, "activity_id")?),
+            kind,
+            agent_id: AgentInstanceId::from_uuid(decode_uuid(&raw.agent_id, "agent_id")?),
+            session_id: AgentSessionId::from_uuid(decode_uuid(&raw.session_id, "session_id")?),
+            expected_agent_revision,
+            result_agent_revision,
+            target_agent_id,
+            target_session_id,
+            result_coordinator_revision,
+            identity_digest,
+            reconciled_at: TimestampMillis::new(raw.reconciled_at)
+                .map_err(|_| AgentDepartureReconciliationError::CorruptRecord("timestamp"))?,
+        },
+    )?)
 }
 
 fn decode_uuid(
@@ -1092,6 +895,7 @@ mod departure_tests;
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+    use forge_domain::AuthenticatedPrincipal;
     use forge_domain::CoordinationSnapshot;
 
     #[test]
@@ -1110,7 +914,7 @@ mod unit_tests {
                 AuthenticatedPrincipal::TrustedStdio,
                 [1_u8; 32],
             ),
-            Err(AgentDepartureReconciliationError::InvalidRequestId)
+            Err(forge_wire::AgentDepartureValidationError::InvalidRequestId)
         ));
         assert!(matches!(
             AgentDepartureReconciliationRequest::new(
@@ -1120,7 +924,7 @@ mod unit_tests {
                 AuthenticatedPrincipal::TrustedStdio,
                 [0_u8; 32],
             ),
-            Err(AgentDepartureReconciliationError::ZeroIdentityDigest)
+            Err(forge_wire::AgentDepartureValidationError::ZeroIdentityDigest)
         ));
         Ok(())
     }
@@ -1155,7 +959,7 @@ mod unit_tests {
                 AuthenticatedPrincipal::TrustedStdio,
                 [1_u8; 32],
             ),
-            Err(AgentDepartureReconciliationError::CallerMismatch)
+            Err(forge_wire::AgentDepartureValidationError::CallerMismatch)
         ));
         Ok(())
     }

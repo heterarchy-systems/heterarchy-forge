@@ -4,61 +4,20 @@
 //! admit a target Session, transfer membership, or settle a Home cutover.
 
 use forge_domain::{
-    ForgeBackendId, HomeTransferSourceAction, HomeTransferSourceGrant, HomeTransferSourceRequest,
+    HomeTransferSourceAction, HomeTransferSourceGrant, HomeTransferSourceRequest,
     HomeTransferSourceRequestDigest, OrchestrationIssuerId, TimestampMillis,
 };
 use forge_persistence::{
-    HomeTransferSourceInventoryError, HomeTransferSourceRecord, HomeTransferStoreError,
-    WorkspaceStore, WorkspaceStoreError,
+    HomeTransferSourceInventoryError, HomeTransferStoreError, WorkspaceStore, WorkspaceStoreError,
 };
-use uuid::Uuid;
 
 use crate::error::{ControlError, ControlErrorCode};
-use crate::service::{ForgeControl, ResolvedWorkspaceScope};
+use crate::service::ForgeControl;
 
-/// Configured caller identity for the source-only Home-transfer service.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HomeTransferSourceService {
-    pub issuer: OrchestrationIssuerId,
-    pub backend_id: ForgeBackendId,
-    pub destination_id: Uuid,
-}
-
-/// One exact source operation submitted through the bounded control worker.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HomeTransferSourceCommand {
-    pub scope: ResolvedWorkspaceScope,
-    pub service: HomeTransferSourceService,
-    pub operation: HomeTransferSourceOperation,
-}
-
-/// The only source-custody verbs exposed by this service boundary.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HomeTransferSourceOperation {
-    Prepare {
-        request: HomeTransferSourceRequest,
-        grant: HomeTransferSourceGrant,
-    },
-    AbortUnstarted {
-        request: HomeTransferSourceRequest,
-        grant: HomeTransferSourceGrant,
-    },
-    Get {
-        preparation_id: Uuid,
-        request_digest: HomeTransferSourceRequestDigest,
-    },
-}
-
-/// Exact historical source outcome or a possibly absent exact readback.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HomeTransferSourceResponse {
-    Outcome(HomeTransferSourceRecord),
-    Record(Option<HomeTransferSourceRecord>),
-}
+pub use forge_wire::{
+    HomeTransferSourceCommand, HomeTransferSourceOperation, HomeTransferSourceResponse,
+    HomeTransferSourceService,
+};
 
 impl ForgeControl {
     /// Dispatch one source-custody request under the configured service scope.

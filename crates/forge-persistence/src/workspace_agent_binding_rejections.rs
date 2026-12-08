@@ -83,11 +83,7 @@ pub(crate) fn validate_schema(
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentBindingRejectionOperation {
-    Recorded(AgentBindingRejectionReceipt),
-    Replay(AgentBindingRejectionReceipt),
-}
+pub use forge_wire::AgentBindingRejectionOperation;
 
 #[derive(Debug, Error)]
 pub enum AgentBindingRejectionStoreError {

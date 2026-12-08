@@ -62,29 +62,7 @@ pub(crate) fn validate_node_verification_schema(
     schema::validate_node_verification_schema(connection)
 }
 
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DagHead {
-    goal_id: GoalId,
-    dag_revision: DagRevisionNumber,
-    revision: DagHeadRevision,
-    updated_at: TimestampMillis,
-}
-
-impl DagHead {
-    pub const fn goal_id(self) -> GoalId {
-        self.goal_id
-    }
-    pub const fn dag_revision(self) -> DagRevisionNumber {
-        self.dag_revision
-    }
-    pub const fn revision(self) -> DagHeadRevision {
-        self.revision
-    }
-    pub const fn updated_at(self) -> TimestampMillis {
-        self.updated_at
-    }
-}
+pub use forge_wire::DagHead;
 
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1823,10 +1801,12 @@ fn get_head(connection: &Connection, goal_id: GoalId) -> Result<Option<DagHead>,
         params![goal_id.into_uuid().as_bytes()],
         |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
     ).optional()?.map(|(dag_revision, revision, updated_at)| {
-        Ok(DagHead { goal_id,
-            dag_revision: DagRevisionNumber::new(dag_revision).map_err(|_| DagStoreError::CorruptRecord("dag.head_revision_number"))?,
-            revision: DagHeadRevision::new(revision).map_err(|_| DagStoreError::CorruptRecord("dag.head_revision"))?,
-            updated_at: decode_timestamp("dag.head_updated", updated_at)? })
+        Ok(DagHead::from_persisted_parts(
+            goal_id,
+            DagRevisionNumber::new(dag_revision).map_err(|_| DagStoreError::CorruptRecord("dag.head_revision_number"))?,
+            DagHeadRevision::new(revision).map_err(|_| DagStoreError::CorruptRecord("dag.head_revision"))?,
+            decode_timestamp("dag.head_updated", updated_at)?,
+        ))
     }).transpose()
 }
 

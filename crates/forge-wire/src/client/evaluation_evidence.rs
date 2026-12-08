@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use forge_control::{EvaluationEvidenceOperation, EvaluationEvidenceRequest};
+use crate::control::{EvaluationEvidenceOperation, EvaluationEvidenceRequest};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -843,7 +843,8 @@ fn digest_hex(digest: &forge_domain::EvaluationDigest) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forge_control::ResolvedWorkspaceScope;
+    use crate::control::ResolvedWorkspaceScope;
+    use crate::locator::WorkspaceLocator;
     use forge_domain::{
         ActivityId, AgentAssignmentId, AgentAssignmentRevision, AgentInstanceId, AgentSessionId,
         EvaluationCutId, EvaluationDigest, EvaluationManifestId, EvaluationManifestMember,
@@ -851,7 +852,6 @@ mod tests {
         EvaluationSourceIdentity, ForgeBackendId, LocationId, LocationRevision, TimestampMillis,
         WorkspaceId, WorkspaceRevision,
     };
-    use forge_workspace::WorkspaceLocator;
 
     #[test]
     fn read_error_retains_original_receipt_identity_without_dumping_workspace_path()
@@ -876,7 +876,7 @@ mod tests {
         };
         assert!(error.is_unknown_outcome());
         assert_eq!(error.request(), &request);
-        let Some(forge_persistence::EvaluationEvidenceMutationIdentity::T1Closure {
+        let Some(crate::persistence::EvaluationEvidenceMutationIdentity::T1Closure {
             request: identity,
         }) = request.mutation_identity()
         else {

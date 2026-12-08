@@ -114,41 +114,18 @@ pub enum AgentOperationsDelegationError {
     },
 }
 
-/// Durable readback of one immutable source delegation seal.
-///
-/// The source freeze is read from its authoritative migration row.  Callers
-/// cannot construct a delegation directly or supply an unverified flag.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentOperationsDelegation {
-    freeze: AgentOperationsFreeze,
-    manifest_digest: [u8; MANIFEST_DIGEST_BYTES],
-    delegated_at: TimestampMillis,
-}
+pub use forge_wire::AgentOperationsDelegation;
 
-impl AgentOperationsDelegation {
-    pub const fn freeze(&self) -> &AgentOperationsFreeze {
-        &self.freeze
-    }
-
-    pub const fn migration_id(&self) -> Uuid {
-        self.freeze.migration_id()
-    }
-
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.freeze.workspace_id()
-    }
-
-    pub const fn destination_id(&self) -> Uuid {
-        self.freeze.destination_id()
-    }
-
-    pub const fn manifest_digest(&self) -> [u8; MANIFEST_DIGEST_BYTES] {
-        self.manifest_digest
-    }
-
-    pub const fn delegated_at(&self) -> TimestampMillis {
-        self.delegated_at
+impl From<forge_wire::AgentOperationsDelegationValidationError> for AgentOperationsDelegationError {
+    fn from(value: forge_wire::AgentOperationsDelegationValidationError) -> Self {
+        match value {
+            forge_wire::AgentOperationsDelegationValidationError::ZeroManifestDigest => {
+                Self::ZeroManifestDigest
+            }
+            forge_wire::AgentOperationsDelegationValidationError::TimestampOrder => {
+                Self::TimestampOrder
+            }
+        }
     }
 }
 
@@ -242,11 +219,11 @@ pub(crate) fn delegate(
                     source,
                 }
             })?;
-            return Ok(AgentOperationsDelegation {
-                freeze: current,
-                manifest_digest: existing.manifest_digest,
-                delegated_at: existing.delegated_at,
-            });
+            return Ok(AgentOperationsDelegation::from_persisted_parts(
+                current,
+                existing.manifest_digest,
+                existing.delegated_at,
+            )?);
         }
         return Err(AgentOperationsDelegationError::DelegationConflict {
             workspace_id: workspace,
@@ -288,11 +265,11 @@ pub(crate) fn delegate(
             "delegation insert identity",
         ));
     }
-    let result = AgentOperationsDelegation {
-        freeze: current,
-        manifest_digest: persisted.manifest_digest,
-        delegated_at: persisted.delegated_at,
-    };
+    let result = AgentOperationsDelegation::from_persisted_parts(
+        current,
+        persisted.manifest_digest,
+        persisted.delegated_at,
+    )?;
     transaction
         .commit()
         .map_err(|source| AgentOperationsDelegationError::CommitUnconfirmed {
@@ -316,11 +293,11 @@ pub(crate) fn get(
     let raw = decode_delegation(&raw)?;
     let current = load_current_freeze(connection, raw.migration_id())?;
     validate_delegation_pointer(&raw, &current, workspace)?;
-    Ok(Some(AgentOperationsDelegation {
-        freeze: current,
-        manifest_digest: raw.manifest_digest,
-        delegated_at: raw.delegated_at,
-    }))
+    Ok(Some(AgentOperationsDelegation::from_persisted_parts(
+        current,
+        raw.manifest_digest,
+        raw.delegated_at,
+    )?))
 }
 
 #[derive(Debug)]

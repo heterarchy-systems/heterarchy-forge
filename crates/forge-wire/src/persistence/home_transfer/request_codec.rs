@@ -7,11 +7,11 @@ use forge_domain::{
 };
 use uuid::Uuid;
 
-use super::{HomeTransferStoreError as Error, schema};
+use super::{HomeTransferSourceCodecError as Error, MAX_REQUEST_BYTES};
 
 const MAGIC: &[u8; 5] = b"FHTR\x01";
 
-pub(super) fn encode(request: &HomeTransferSourceRequest) -> Result<Vec<u8>, Error> {
+pub fn encode(request: &HomeTransferSourceRequest) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
     let witness = request.witness();
@@ -57,7 +57,7 @@ pub(super) fn encode(request: &HomeTransferSourceRequest) -> Result<Vec<u8>, Err
             }
         }
     }
-    if out.len() > schema::MAX_REQUEST_BYTES {
+    if out.len() > MAX_REQUEST_BYTES {
         return Err(Error::Bounds("Home source request bytes"));
     }
     Ok(out)
@@ -72,8 +72,8 @@ fn count(out: &mut Vec<u8>, value: usize) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Result<HomeTransferSourceRequest, Error> {
-    if bytes.len() > schema::MAX_REQUEST_BYTES {
+pub fn decode(bytes: &[u8]) -> Result<HomeTransferSourceRequest, Error> {
+    if bytes.len() > MAX_REQUEST_BYTES {
         return Err(Error::Bounds("Home source request bytes"));
     }
     let mut r = Reader { bytes, position: 0 };

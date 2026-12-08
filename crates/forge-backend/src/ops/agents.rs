@@ -39,6 +39,19 @@ fn agent_summary(agent: &forge_domain::RegisteredAgentInstance) -> Value {
     })
 }
 
+fn agent_context_summary(agent: &forge_domain::RegisteredAgentInstance) -> Value {
+    json!({
+        "agent_id": agent.id().into_uuid(),
+        "workspace_id": agent.workspace_id().into_uuid(),
+        "activity_id": agent.activity_id().into_uuid(),
+        "display_name": agent.display_name().as_str(),
+        "attachment_state": format!("{:?}", agent.attachment_state()).to_ascii_lowercase(),
+        "revision": agent.revision().get(),
+        "session_id": agent.session_id().map(forge_domain::AgentSessionId::into_uuid),
+        "principal": super::goals::principal_json(agent.principal()),
+    })
+}
+
 fn activity_summary(activity: &forge_domain::RegisteredActivity) -> Value {
     json!({
         "activity_id": activity.id().into_uuid(),
@@ -385,7 +398,7 @@ pub(super) fn execute_agent_get_context(
         .collect::<Vec<_>>();
     Ok(json!({
         "found": true,
-        "agent": agent_summary(attachment.agent()),
+        "agent": agent_context_summary(attachment.agent()),
         "activity_revision": attachment.activity().activity().revision().get(),
         "activity_liveness": format!("{:?}", attachment.activity().liveness()).to_ascii_lowercase(),
         "work_updates": work_updates,
@@ -724,4 +737,112 @@ pub(super) fn execute_agent_publish_work(
         "evidence_ref_count": update.evidence_refs().len(),
         "observed_at_ms": update.observed_at().get(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use forge_domain::{
+        ActivityId, AgentDeclaredRole, AgentDisplayName, AgentInstanceId, AgentSessionId,
+        AgentTransportKind, AuthenticatedPrincipal, DirectTokenId, OAuthGrantId,
+        RegisteredAgentInstance, TimestampMillis, WorkspaceId,
+    };
+    use uuid::Uuid;
+
+    use super::{agent_context_summary, agent_summary};
+    use crate::ops::goals::principal_json;
+
+    #[test]
+    fn agent_context_summary_widens_session_and_principal_without_mutating_agent_summary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let workspace_id = WorkspaceId::from_uuid(Uuid::from_u128(1));
+        let activity_id = ActivityId::from_uuid(Uuid::from_u128(2));
+        let session_id = AgentSessionId::from_uuid(Uuid::from_u128(3));
+        let token_id = DirectTokenId::from_uuid(Uuid::from_u128(4));
+        let grant_id = OAuthGrantId::from_uuid(Uuid::from_u128(5));
+        let observed = TimestampMillis::new(1_000)?;
+
+        let bound_token = RegisteredAgentInstance::create_bound(
+            AgentInstanceId::from_uuid(Uuid::from_u128(10)),
+            workspace_id,
+            activity_id,
+            session_id,
+            AgentDisplayName::new("bound-agent".to_owned())?,
+            AgentDeclaredRole::new("worker".to_owned())?,
+            AgentTransportKind::StreamableHttp,
+            AuthenticatedPrincipal::DirectToken(token_id),
+            observed,
+        );
+        let context_bound = agent_context_summary(&bound_token);
+        let bound_obj = context_bound
+            .as_object()
+            .ok_or("context summary must be object")?;
+        assert_eq!(bound_obj.len(), 8);
+        assert_eq!(
+            context_bound["session_id"],
+            serde_json::json!(session_id.into_uuid())
+        );
+        assert_eq!(
+            context_bound["principal"],
+            principal_json(AuthenticatedPrincipal::DirectToken(token_id))
+        );
+        assert_eq!(
+            context_bound["principal"],
+            forge_wire::encode_principal_json(AuthenticatedPrincipal::DirectToken(token_id))
+        );
+
+        let focus_summary = agent_summary(&bound_token);
+        let focus_obj = focus_summary
+            .as_object()
+            .ok_or("agent_summary must be object")?;
+        assert_eq!(focus_obj.len(), 6);
+        assert!(!focus_obj.contains_key("session_id"));
+        assert!(!focus_obj.contains_key("principal"));
+
+        let detached = bound_token.detach(bound_token.revision(), TimestampMillis::new(2_000)?)?;
+        let context_detached = agent_context_summary(&detached);
+        assert_eq!(context_detached["attachment_state"], "detached");
+        assert_eq!(
+            context_detached["session_id"],
+            serde_json::json!(session_id.into_uuid())
+        );
+        assert_eq!(
+            context_detached["principal"],
+            serde_json::json!({ "kind": "direct_token", "token_id": token_id.into_uuid() })
+        );
+
+        let unbound_oauth = RegisteredAgentInstance::create_with_principal(
+            AgentInstanceId::from_uuid(Uuid::from_u128(11)),
+            workspace_id,
+            activity_id,
+            AgentDisplayName::new("legacy-agent".to_owned())?,
+            AgentDeclaredRole::new("worker".to_owned())?,
+            AgentTransportKind::StreamableHttp,
+            AuthenticatedPrincipal::OAuthGrant(grant_id),
+            observed,
+        );
+        let context_unbound = agent_context_summary(&unbound_oauth);
+        assert!(context_unbound["session_id"].is_null());
+        assert_eq!(
+            context_unbound["principal"],
+            serde_json::json!({ "kind": "oauth_grant", "grant_id": grant_id.into_uuid() })
+        );
+
+        let unbound_stdio = RegisteredAgentInstance::create_with_principal(
+            AgentInstanceId::from_uuid(Uuid::from_u128(12)),
+            workspace_id,
+            activity_id,
+            AgentDisplayName::new("stdio-agent".to_owned())?,
+            AgentDeclaredRole::new("worker".to_owned())?,
+            AgentTransportKind::Stdio,
+            AuthenticatedPrincipal::TrustedStdio,
+            observed,
+        );
+        let context_stdio = agent_context_summary(&unbound_stdio);
+        assert!(context_stdio["session_id"].is_null());
+        assert_eq!(
+            context_stdio["principal"],
+            serde_json::json!({ "kind": "trusted_stdio" })
+        );
+        Ok(())
+    }
 }

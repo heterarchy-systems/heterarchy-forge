@@ -9,11 +9,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-/// Wire protocol version advertised by the envelope and capability document.
-pub const FORGE_API_VERSION: u32 = 1;
-
-/// Maximum request body size accepted on the command path.
-pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+pub use forge_wire::{FORGE_API_VERSION, MAX_BODY_BYTES};
 
 /// Maximum semantic event page size (`1..=64` rows).
 pub const MAX_EVENT_PAGE_ROWS: u32 = 64;

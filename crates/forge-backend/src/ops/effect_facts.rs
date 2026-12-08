@@ -88,7 +88,8 @@ pub(super) fn execute(
         command.request.destination_id,
         command.request.after,
         &entries,
-    )?;
+    )
+    .map_err(|_| ForgeError::internal())?;
     serde_json::to_value(response).map_err(|_| ForgeError::internal())
 }
 

@@ -5,10 +5,9 @@
 //! delegates durable state, CAS, source fencing, and read consistency to the
 //! existing `WorkspaceStore` authority.
 
-use forge_domain::TimestampMillis;
 use forge_persistence::{
-    AgentOperationsExportCursor, AgentOperationsExportPage, AgentOperationsFreeze,
-    AgentOperationsFreezeState, AgentOperationsMigrationError, WorkspaceStore, WorkspaceStoreError,
+    AgentOperationsExportPage, AgentOperationsFreeze, AgentOperationsFreezeState,
+    AgentOperationsMigrationError, WorkspaceStore, WorkspaceStoreError,
 };
 use uuid::Uuid;
 
@@ -16,45 +15,10 @@ use crate::{ControlError, ControlErrorCode, ForgeControl, ResolvedWorkspaceScope
 
 const MAX_FREEZE_REVISION: u64 = i64::MAX as u64;
 
-/// Create or exactly replay one source freeze for a destination migration.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentOperationsFreezeRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub migration_id: Uuid,
-    pub destination_id: Uuid,
-    pub observed_at: TimestampMillis,
-}
-
-/// Read one exact source freeze row.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentOperationsFreezeReadRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub migration_id: Uuid,
-    pub destination_id: Uuid,
-}
-
-/// Read one bounded page from the frozen source.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentOperationsExportRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub migration_id: Uuid,
-    pub destination_id: Uuid,
-    pub cursor: AgentOperationsExportCursor,
-}
-
-/// Release one source freeze with exact revision and timestamp fencing.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentOperationsFreezeReleaseRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub migration_id: Uuid,
-    pub destination_id: Uuid,
-    pub expected_revision: u64,
-    pub observed_at: TimestampMillis,
-}
+pub use forge_wire::control::{
+    AgentOperationsExportRequest, AgentOperationsFreezeReadRequest,
+    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest,
+};
 
 impl ForgeControl {
     /// Create or exactly replay one source freeze under the current Workspace
@@ -71,7 +35,7 @@ impl ForgeControl {
             request.destination_id,
             request.observed_at,
         )
-        .map_err(map_migration_error)?;
+        .map_err(|error| map_migration_error(error.into()))?;
         let result = store
             .freeze_agent_operations(&native)
             .map_err(map_store_error)?;

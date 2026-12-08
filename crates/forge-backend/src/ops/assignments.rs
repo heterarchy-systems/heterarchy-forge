@@ -10,14 +10,12 @@ use serde_json::{Value, json};
 use std::error::Error;
 use uuid::Uuid;
 
-use forge_control::{ForgeControlClient, ResolvedWorkspaceScope};
+use forge_control::ForgeControlClient;
 use forge_domain::{ActivityId, AgentAssignmentId, AgentInstanceId, AgentSessionId};
 
 use crate::error::{ErrorCode, ForgeError, ReadbackHint};
 
-use super::{
-    Command, ParseResult, PrincipalDto, ScopeDto, decode_principal, decode_scope, decode_timestamp,
-};
+use super::{Command, ParseResult, PrincipalDto, ScopeDto, decode_principal, decode_scope};
 
 fn assignment_id_from_wire(value: Uuid) -> AgentAssignmentId {
     AgentAssignmentId::from_uuid(value)
@@ -78,246 +76,13 @@ fn assignment_summary_json(summary: &forge_domain::AgentAssignmentSummary) -> Va
     })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CoordinatorDto {
-    session_id: Uuid,
-    agent_id: Uuid,
-    expected_revision: i64,
-    principal: PrincipalDto,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TargetDto {
-    agent_id: Uuid,
-    session_id: Uuid,
-    expected_revision: i64,
-    principal: PrincipalDto,
-}
-
-impl CoordinatorDto {
-    fn into_actor(
-        self,
-        scope: &ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-    ) -> Result<forge_domain::ActivityCoordinatorActor, ForgeError> {
-        Ok(forge_domain::ActivityCoordinatorActor::new(
-            scope.workspace_id(),
-            activity_id,
-            AgentInstanceId::from_uuid(self.agent_id),
-            forge_domain::ActivityCoordinatorRevision::new(self.expected_revision)
-                .map_err(|_| ForgeError::invalid_input("the coordinator revision is invalid"))?,
-            decode_principal(&self.principal)?,
-            AgentSessionId::from_uuid(self.session_id),
-        ))
-    }
-}
-
-impl TargetDto {
-    fn into_target(self) -> Result<forge_domain::AgentAssignmentTarget, ForgeError> {
-        Ok(forge_domain::AgentAssignmentTarget::new(
-            AgentInstanceId::from_uuid(self.agent_id),
-            AgentSessionId::from_uuid(self.session_id),
-            decode_principal(&self.principal)?,
-            forge_domain::AgentInstanceRevision::new(self.expected_revision)
-                .map_err(|_| ForgeError::invalid_input("the agent revision is invalid"))?,
-        ))
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MutationBody {
-    scope: ScopeDto,
-    activity_id: Uuid,
-    assignment_id: Uuid,
-    observed_at_ms: i64,
-    action: ActionDto,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum ActionDto {
-    Offer {
-        coordinator: CoordinatorDto,
-        target: TargetDto,
-        goal_id: Uuid,
-        expected_goal_revision: i64,
-        expected_goal_created_at_ms: i64,
-        dag_revision: i64,
-        expected_head_revision: i64,
-        node_id: Uuid,
-        expected_node_revision: i64,
-        #[serde(default)]
-        credit_budget: Option<i64>,
-    },
-    Claim {
-        target: TargetDto,
-        expected_assignment_revision: i64,
-    },
-    Submit {
-        target: TargetDto,
-        expected_assignment_revision: i64,
-        report: String,
-        #[serde(default)]
-        sources: Vec<String>,
-    },
-    ReviewAccept {
-        coordinator: CoordinatorDto,
-        expected_assignment_revision: i64,
-    },
-    ReviewReject {
-        coordinator: CoordinatorDto,
-        expected_assignment_revision: i64,
-    },
-    CancelRequest {
-        coordinator: CoordinatorDto,
-        expected_assignment_revision: i64,
-    },
-    CancelAcknowledge {
-        target: TargetDto,
-        expected_assignment_revision: i64,
-    },
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "One arm per mutation keeps the closed action dispatch reviewable."
-)]
 pub(super) fn parse_agent_assignment_mutate(request_id: Uuid, payload: &Value) -> ParseResult {
-    let body: MutationBody =
-        super::parse_body(payload, "agent.assignment.mutate payload is invalid")?;
-    let scope = decode_scope(&body.scope)?;
-    let assignment_id = assignment_id_from_wire(body.assignment_id);
-    let observed_at = decode_timestamp(body.observed_at_ms)?;
-    let mutation = match body.action {
-        ActionDto::Offer {
-            coordinator,
-            target,
-            goal_id,
-            expected_goal_revision,
-            expected_goal_created_at_ms,
-            dag_revision,
-            expected_head_revision,
-            node_id,
-            expected_node_revision,
-            credit_budget,
-        } => {
-            let invalid = || ForgeError::invalid_input("an assignment fence value is invalid");
-            forge_control::AgentAssignmentMutation::Offer(forge_domain::OfferAgentAssignment::new(
-                assignment_id,
-                coordinator.into_actor(&scope, ActivityId::from_uuid(body.activity_id))?,
-                target.into_target()?,
-                forge_domain::GoalId::from_uuid(goal_id),
-                forge_domain::GoalRevision::new(expected_goal_revision).map_err(|_| invalid())?,
-                decode_timestamp(expected_goal_created_at_ms)?,
-                forge_domain::DagRevisionNumber::new(dag_revision).map_err(|_| invalid())?,
-                forge_domain::DagHeadRevision::new(expected_head_revision)
-                    .map_err(|_| invalid())?,
-                forge_domain::DagNodeId::from_uuid(node_id),
-                forge_domain::DagNodeRevision::new(expected_node_revision)
-                    .map_err(|_| invalid())?,
-                credit_budget
-                    .map(forge_domain::WorkCreditBudget::try_from_i64)
-                    .transpose()
-                    .map_err(|_| ForgeError::invalid_input("the credit budget is out of range"))?,
-                observed_at,
-            ))
-        }
-        ActionDto::Claim {
-            target,
-            expected_assignment_revision,
-        } => {
-            forge_control::AgentAssignmentMutation::Claim(forge_domain::ClaimAgentAssignment::new(
-                assignment_id,
-                target.into_target()?,
-                revision_for(expected_assignment_revision)?,
-                observed_at,
-            ))
-        }
-        ActionDto::Submit {
-            target,
-            expected_assignment_revision,
-            report,
-            sources,
-        } => {
-            let sources = sources
-                .into_iter()
-                .map(|value| {
-                    forge_domain::AgentAssignmentSourceUrl::new(value)
-                        .map(forge_domain::AgentAssignmentSourceRef::Url)
-                        .map_err(|_| {
-                            ForgeError::invalid_input("an assignment source URL is invalid")
-                        })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let result = forge_domain::AgentAssignmentResult::new(report, sources, None)
-                .map_err(|_| ForgeError::invalid_input("the assignment report is invalid"))?;
-            forge_control::AgentAssignmentMutation::Submit(
-                forge_domain::SubmitAgentAssignment::new(
-                    assignment_id,
-                    target.into_target()?,
-                    revision_for(expected_assignment_revision)?,
-                    result,
-                    observed_at,
-                ),
-            )
-        }
-        ActionDto::ReviewAccept {
-            coordinator,
-            expected_assignment_revision,
-        } => forge_control::AgentAssignmentMutation::Accept(
-            forge_domain::ReviewAgentAssignment::new(
-                assignment_id,
-                coordinator.into_actor(&scope, ActivityId::from_uuid(body.activity_id))?,
-                revision_for(expected_assignment_revision)?,
-                observed_at,
-            ),
-        ),
-        ActionDto::ReviewReject {
-            coordinator,
-            expected_assignment_revision,
-        } => forge_control::AgentAssignmentMutation::Reject(
-            forge_domain::ReviewAgentAssignment::new(
-                assignment_id,
-                coordinator.into_actor(&scope, ActivityId::from_uuid(body.activity_id))?,
-                revision_for(expected_assignment_revision)?,
-                observed_at,
-            ),
-        ),
-        ActionDto::CancelRequest {
-            coordinator,
-            expected_assignment_revision,
-        } => forge_control::AgentAssignmentMutation::Cancel(
-            forge_domain::CancelAgentAssignment::new(
-                assignment_id,
-                coordinator.into_actor(&scope, ActivityId::from_uuid(body.activity_id))?,
-                revision_for(expected_assignment_revision)?,
-                observed_at,
-            ),
-        ),
-        ActionDto::CancelAcknowledge {
-            target,
-            expected_assignment_revision,
-        } => forge_control::AgentAssignmentMutation::AcknowledgeCancellation(
-            forge_domain::AcknowledgeAgentAssignmentCancellation::new(
-                assignment_id,
-                target.into_target()?,
-                revision_for(expected_assignment_revision)?,
-                observed_at,
-            ),
-        ),
-    };
+    let (scope, mutation) = forge_wire::parse_agent_assignment_mutate_payload(payload)
+        .map_err(|error| ForgeError::invalid_input(error.message()))?;
     Ok(Command::AgentAssignmentMutate {
         request_id,
         request: Box::new(forge_control::AgentAssignmentMutationRequest { scope, mutation }),
     })
-}
-
-fn revision_for(value: i64) -> Result<forge_domain::AgentAssignmentRevision, ForgeError> {
-    forge_domain::AgentAssignmentRevision::new(value)
-        .map_err(|_| ForgeError::invalid_input("the assignment revision is invalid"))
 }
 
 pub(super) fn execute_agent_assignment_mutate(
@@ -567,7 +332,7 @@ mod tests {
             LocationRevision::new(1)?,
             "workspace",
         )?;
-        let scope = ResolvedWorkspaceScope::from_observation(
+        let scope = forge_control::ResolvedWorkspaceScope::from_observation(
             WorkspaceId::from_uuid(Uuid::from_u128(2)),
             WorkspaceRevision::new(1)?,
             locator,

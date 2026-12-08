@@ -5,18 +5,19 @@
 //! revision rather than silently dropping information.
 
 use super::inventory::{
-    HomeTransferSourceInventory, HomeTransferSourceInventoryError as Error, MAX_HOME_SOURCE_AGENTS,
-    MAX_HOME_SOURCE_ENTRIES, MAX_HOME_SOURCE_INVENTORY_BYTES, SourceAgent, SourceApproval,
-    SourceApprovalAttribution, SourceApprovalGrant, SourceApprovalState, SourceAssignment,
-    SourceAssignmentOrigin, SourceAssignmentState, SourceAttachment, SourceAuthorizationSource,
-    SourceBindingReservation, SourceChangeSet, SourceChangeSetState, SourceClosureLaunch,
-    SourceClosureProcess, SourceClosureRuntime, SourceExecution, SourceExecutionActionClass,
-    SourceExecutionGrantState, SourceExecutionPermissions, SourceExecutionState,
-    SourceFileMutation, SourceFileMutationKind, SourceFilePathState, SourceFilePrecondition,
-    SourceFocus, SourceNativeClosure, SourcePrincipal, SourceProjectCommand,
-    SourceProjectCommandClass, SourceRejectionReason, SourceReservationOutcome, SourceTransport,
-    SourceTreeMutation, SourceTreeMutationKind, SourceWorkCreditBudget, SourceWriterLease,
-    SourceWriterLeaseEntry, SourceWriterLeaseScopeKind, SourceWriterLeaseState,
+    HomeTransferSourceInventory, HomeTransferSourceInventoryCodecError as Error,
+    MAX_HOME_SOURCE_AGENTS, MAX_HOME_SOURCE_ENTRIES, MAX_HOME_SOURCE_INVENTORY_BYTES, SourceAgent,
+    SourceApproval, SourceApprovalAttribution, SourceApprovalGrant, SourceApprovalState,
+    SourceAssignment, SourceAssignmentOrigin, SourceAssignmentState, SourceAttachment,
+    SourceAuthorizationSource, SourceBindingReservation, SourceChangeSet, SourceChangeSetState,
+    SourceClosureLaunch, SourceClosureProcess, SourceClosureRuntime, SourceExecution,
+    SourceExecutionActionClass, SourceExecutionGrantState, SourceExecutionPermissions,
+    SourceExecutionState, SourceFileMutation, SourceFileMutationKind, SourceFilePathState,
+    SourceFilePrecondition, SourceFocus, SourceNativeClosure, SourcePrincipal,
+    SourceProjectCommand, SourceProjectCommandClass, SourceRejectionReason,
+    SourceReservationOutcome, SourceTransport, SourceTreeMutation, SourceTreeMutationKind,
+    SourceWorkCreditBudget, SourceWriterLease, SourceWriterLeaseEntry, SourceWriterLeaseScopeKind,
+    SourceWriterLeaseState,
 };
 use forge_domain::{
     HomeTransferSourceRequest, MAX_AGENT_DISPLAY_NAME_BYTES, MAX_AGENT_ROLE_BYTES,
@@ -30,7 +31,7 @@ const MAGIC: &[u8; 4] = b"FHTI";
 const CODEC_VERSION: u8 = 1;
 
 /// Encode a validated source inventory into its one canonical byte sequence.
-pub(super) fn encode(inventory: &HomeTransferSourceInventory) -> Result<Vec<u8>, Error> {
+pub fn encode(inventory: &HomeTransferSourceInventory) -> Result<Vec<u8>, Error> {
     inventory.validate_shape()?;
     let mut writer = ByteWriter::default();
     writer.raw(MAGIC)?;
@@ -131,7 +132,7 @@ pub(super) fn encode(inventory: &HomeTransferSourceInventory) -> Result<Vec<u8>,
     Ok(writer.finish())
 }
 /// Decode only a canonical capsule bound to the exact Operations request.
-pub(super) fn decode(
+pub fn decode(
     bytes: &[u8],
     request: &HomeTransferSourceRequest,
 ) -> Result<HomeTransferSourceInventory, Error> {

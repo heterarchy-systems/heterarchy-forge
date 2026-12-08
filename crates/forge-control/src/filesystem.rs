@@ -1,8 +1,6 @@
 use std::path::Path;
 
-use forge_domain::{
-    ActivityId, ActivityState, RuntimeInstanceId, TimestampMillis, WorkspaceRelativePath,
-};
+use forge_domain::{ActivityId, ActivityState, WorkspaceRelativePath};
 use forge_persistence::WorkspaceStore;
 use forge_workspace::{
     ConfinedFileRead, ConfinedFilesystemError, ConfinedWorkspace, DiffArtifactStoreError,
@@ -18,13 +16,7 @@ use crate::service::{
 const MAX_EFFECT_LOCATIONS: u32 = 1_000;
 const MAX_EFFECT_LOCATIONS_USIZE: usize = 1_000;
 
-/// Live Activity attribution required for one file request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FileActivityScope {
-    pub activity_id: ActivityId,
-    pub runtime_instance_id: RuntimeInstanceId,
-    pub observed_at: TimestampMillis,
-}
+pub use forge_wire::FileActivityScope;
 
 /// Explicit transport/UI-neutral request for one confined file read.
 #[must_use]

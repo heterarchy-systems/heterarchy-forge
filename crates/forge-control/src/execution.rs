@@ -24,7 +24,9 @@ impl ForgeControl {
         scope: &ResolvedWorkspaceScope,
         command: &CompleteExecution,
     ) -> Result<RegisteredExecution, ControlError> {
-        self.update_execution(scope, |store| store.complete_execution(command))
+        let record = self.update_execution(scope, |store| store.complete_execution(command))?;
+        self.observe_completed_verification_execution(&record);
+        Ok(record)
     }
 
     /// Commit a fixed-name generated package manifest with the successful

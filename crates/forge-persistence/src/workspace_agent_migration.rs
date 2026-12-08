@@ -123,201 +123,30 @@ pub enum AgentOperationsMigrationError {
     },
 }
 
-/// Durable state of one Workspace migration prerequisite.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentOperationsFreezeState {
-    Frozen,
-    Released,
-}
+pub use forge_wire::persistence::{
+    AgentOperationsFreeze, AgentOperationsFreezeRequest, AgentOperationsFreezeState,
+};
 
-impl AgentOperationsFreezeState {
-    const fn encode(self) -> i64 {
-        match self {
-            Self::Frozen => 0,
-            Self::Released => 1,
-        }
-    }
-
-    fn decode(value: i64) -> Result<Self, AgentOperationsMigrationError> {
+impl From<forge_wire::AgentOperationsFreezeValidationError> for AgentOperationsMigrationError {
+    fn from(value: forge_wire::AgentOperationsFreezeValidationError) -> Self {
         match value {
-            0 => Ok(Self::Frozen),
-            1 => Ok(Self::Released),
-            other => Err(AgentOperationsMigrationError::InvalidState(other)),
+            forge_wire::AgentOperationsFreezeValidationError::InvalidMigrationId => {
+                Self::InvalidMigrationId
+            }
+            forge_wire::AgentOperationsFreezeValidationError::InvalidDestinationId => {
+                Self::InvalidDestinationId
+            }
+            forge_wire::AgentOperationsFreezeValidationError::CorruptRecord(field) => {
+                Self::CorruptRecord(field)
+            }
+            forge_wire::AgentOperationsFreezeValidationError::InvalidState(value) => {
+                Self::InvalidState(value)
+            }
+            forge_wire::AgentOperationsFreezeValidationError::InvalidRevision(value) => {
+                Self::InvalidRevision(value)
+            }
         }
     }
-}
-
-/// Checked request to freeze one Workspace for one destination migration.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentOperationsFreezeRequest {
-    migration_id: Uuid,
-    destination_id: Uuid,
-    observed_at: TimestampMillis,
-}
-
-impl AgentOperationsFreezeRequest {
-    /// Build a checked freeze request. Nil identities are never valid durable
-    /// migration authority.
-    pub fn new(
-        migration_id: Uuid,
-        destination_id: Uuid,
-        observed_at: TimestampMillis,
-    ) -> Result<Self, AgentOperationsMigrationError> {
-        if migration_id.is_nil() {
-            return Err(AgentOperationsMigrationError::InvalidMigrationId);
-        }
-        if destination_id.is_nil() {
-            return Err(AgentOperationsMigrationError::InvalidDestinationId);
-        }
-        Ok(Self {
-            migration_id,
-            destination_id,
-            observed_at,
-        })
-    }
-
-    pub const fn migration_id(self) -> Uuid {
-        self.migration_id
-    }
-
-    pub const fn destination_id(self) -> Uuid {
-        self.destination_id
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
-    }
-}
-
-/// Durable readback for one freeze/release journal row.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentOperationsFreeze {
-    migration_id: Uuid,
-    destination_id: Uuid,
-    workspace_id: WorkspaceId,
-    revision: u64,
-    state: AgentOperationsFreezeState,
-    created_at: TimestampMillis,
-    updated_at: TimestampMillis,
-}
-
-impl AgentOperationsFreeze {
-    /// Rehydrate one immutable freeze observation from a checked transport or
-    /// persistence representation.
-    ///
-    /// The durable producer accepts only non-nil migration/destination
-    /// identities, a state-specific revision, and monotonic timestamps.  Keep
-    /// those checks at this boundary so a remote observation cannot manufacture
-    /// a freeze value that the source store could not have produced.
-    pub fn from_parts(
-        migration_id: Uuid,
-        destination_id: Uuid,
-        workspace_id: WorkspaceId,
-        revision: i64,
-        state: AgentOperationsFreezeState,
-        created_at_ms: i64,
-        updated_at_ms: i64,
-    ) -> Result<Self, AgentOperationsMigrationError> {
-        let created_at = TimestampMillis::new(created_at_ms)
-            .map_err(|_| AgentOperationsMigrationError::CorruptRecord("created_at_ms"))?;
-        let updated_at = TimestampMillis::new(updated_at_ms)
-            .map_err(|_| AgentOperationsMigrationError::CorruptRecord("updated_at_ms"))?;
-        let revision = u64::try_from(revision)
-            .map_err(|_| AgentOperationsMigrationError::InvalidRevision(revision))?;
-        Self::from_checked_parts(
-            migration_id,
-            destination_id,
-            workspace_id,
-            revision,
-            state,
-            created_at,
-            updated_at,
-        )
-    }
-
-    /// Rehydrate from values that have already crossed the domain validation
-    /// boundary.  Transport adapters should normally use [`Self::from_parts`]
-    /// so raw timestamp and revision values are checked here.
-    pub fn from_checked_parts(
-        migration_id: Uuid,
-        destination_id: Uuid,
-        workspace_id: WorkspaceId,
-        revision: u64,
-        state: AgentOperationsFreezeState,
-        created_at: TimestampMillis,
-        updated_at: TimestampMillis,
-    ) -> Result<Self, AgentOperationsMigrationError> {
-        if migration_id.is_nil() {
-            return Err(AgentOperationsMigrationError::InvalidMigrationId);
-        }
-        if destination_id.is_nil() {
-            return Err(AgentOperationsMigrationError::InvalidDestinationId);
-        }
-        validate_freeze_projection(revision, state, created_at, updated_at)?;
-        Ok(Self {
-            migration_id,
-            destination_id,
-            workspace_id,
-            revision,
-            state,
-            created_at,
-            updated_at,
-        })
-    }
-
-    pub const fn migration_id(&self) -> Uuid {
-        self.migration_id
-    }
-
-    pub const fn destination_id(&self) -> Uuid {
-        self.destination_id
-    }
-
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    pub const fn state(&self) -> AgentOperationsFreezeState {
-        self.state
-    }
-
-    pub const fn created_at(&self) -> TimestampMillis {
-        self.created_at
-    }
-
-    pub const fn updated_at(&self) -> TimestampMillis {
-        self.updated_at
-    }
-}
-
-fn validate_freeze_projection(
-    revision: u64,
-    state: AgentOperationsFreezeState,
-    created_at: TimestampMillis,
-    updated_at: TimestampMillis,
-) -> Result<(), AgentOperationsMigrationError> {
-    let expected_revision = match state {
-        AgentOperationsFreezeState::Frozen => 1,
-        AgentOperationsFreezeState::Released => 2,
-    };
-    if revision != expected_revision {
-        return Err(AgentOperationsMigrationError::InvalidRevision(
-            i64::try_from(revision).unwrap_or(i64::MAX),
-        ));
-    }
-    if updated_at.get() < created_at.get() {
-        return Err(AgentOperationsMigrationError::CorruptRecord(
-            "updated_at_ms",
-        ));
-    }
-    Ok(())
 }
 
 /// Return the complete table/index/trigger inventory owned by this module.
@@ -494,7 +323,7 @@ pub(crate) fn freeze(
             request.migration_id().as_bytes().as_slice(),
             workspace_id.into_uuid().as_bytes().as_slice(),
             request.destination_id().as_bytes().as_slice(),
-            AgentOperationsFreezeState::Frozen.encode(),
+            AgentOperationsFreezeState::Frozen.encode_tag(),
             1_i64,
             created_at.get(),
             created_at.get(),
@@ -579,12 +408,12 @@ pub(crate) fn release(
          SET state = ?1, revision = ?2, updated_at_ms = ?3
          WHERE migration_id = ?4 AND workspace_id = ?5 AND state = ?6 AND revision = ?7",
         params![
-            AgentOperationsFreezeState::Released.encode(),
+            AgentOperationsFreezeState::Released.encode_tag(),
             next_revision_i64,
             observed_at.get(),
             migration_id.as_bytes().as_slice(),
             workspace_id.into_uuid().as_bytes().as_slice(),
-            AgentOperationsFreezeState::Frozen.encode(),
+            AgentOperationsFreezeState::Frozen.encode_tag(),
             expected,
         ],
     )?;
@@ -842,7 +671,7 @@ fn decode_freeze_values(
             "updated_at_ms",
         ));
     }
-    let phase = AgentOperationsFreezeState::decode(state)?;
+    let phase = AgentOperationsFreezeState::decode_tag(state)?;
     let expected_revision = match phase {
         AgentOperationsFreezeState::Frozen => 1,
         AgentOperationsFreezeState::Released => 2,
@@ -850,16 +679,16 @@ fn decode_freeze_values(
     if revision != expected_revision {
         return Err(AgentOperationsMigrationError::InvalidRevision(revision));
     }
-    Ok(AgentOperationsFreeze {
-        migration_id: decode_uuid(&migration_id, "migration_id")?,
-        destination_id: decode_uuid(&destination_id, "destination_id")?,
-        workspace_id: decode_workspace_id(&workspace_id)?,
-        revision: u64::try_from(revision)
+    Ok(AgentOperationsFreeze::from_checked_parts(
+        decode_uuid(&migration_id, "migration_id")?,
+        decode_uuid(&destination_id, "destination_id")?,
+        decode_workspace_id(&workspace_id)?,
+        u64::try_from(revision)
             .map_err(|_| AgentOperationsMigrationError::InvalidRevision(revision))?,
-        state: phase,
+        phase,
         created_at,
         updated_at,
-    })
+    )?)
 }
 
 fn read_schema_sql(
@@ -1117,7 +946,7 @@ mod tests {
                 created.get(),
                 created.get(),
             ),
-            Err(AgentOperationsMigrationError::InvalidRevision(2))
+            Err(forge_wire::AgentOperationsFreezeValidationError::InvalidRevision(2))
         ));
         assert!(matches!(
             AgentOperationsFreeze::from_parts(
@@ -1129,9 +958,7 @@ mod tests {
                 updated.get(),
                 created.get(),
             ),
-            Err(AgentOperationsMigrationError::CorruptRecord(
-                "updated_at_ms"
-            ))
+            Err(forge_wire::AgentOperationsFreezeValidationError::CorruptRecord("updated_at_ms"))
         ));
         assert!(matches!(
             AgentOperationsFreeze::from_parts(
@@ -1143,7 +970,7 @@ mod tests {
                 created.get(),
                 created.get(),
             ),
-            Err(AgentOperationsMigrationError::InvalidMigrationId)
+            Err(forge_wire::AgentOperationsFreezeValidationError::InvalidMigrationId)
         ));
         Ok(())
     }

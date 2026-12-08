@@ -218,14 +218,14 @@ pub enum ReadbackHint {
     WriterLease {
         writer_lease_id: Uuid,
     },
-    SwarmWorkspace {
+    DagRunWorkspace {
         workspace_id: Uuid,
-        swarm_run_id: Uuid,
+        dag_run_id: Uuid,
         member_id: Uuid,
     },
-    SwarmSettlement {
+    DagRunSettlement {
         workspace_id: Uuid,
-        swarm_run_id: Uuid,
+        dag_run_id: Uuid,
         settlement_id: Uuid,
     },
 }
