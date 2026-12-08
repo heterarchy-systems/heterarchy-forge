@@ -5,15 +5,16 @@ use std::str::FromStr;
 use std::sync::atomic::AtomicBool;
 
 use forge_domain::{
-    ActivityId, ExecutionArgument, ExecutionAttribution, ExecutionId, ExecutionKind,
-    ExecutionLimits, ExecutionOutputLimit, ExecutionPermissions, ExecutionProgram,
-    ExecutionRequest, ExecutionRequestDigest, ExecutionTimeoutMillis, FileContentHash,
-    ProjectCommandCatalogFingerprint, ProjectCommandClass, VerificationInputId,
-    WorkspaceRelativePath,
+    ActivityId, ExecutionArgument, ExecutionAttribution, ExecutionCommandId,
+    ExecutionCompletionStatus, ExecutionId, ExecutionKind, ExecutionLimits, ExecutionOutputLimit,
+    ExecutionPermissions, ExecutionProgram, ExecutionRequest, ExecutionRequestDigest,
+    ExecutionTimeoutMillis, FileContentHash, ProjectCommandCatalogFingerprint, ProjectCommandClass,
+    RegisteredExecution, VerificationInputId, WorkspaceId, WorkspaceRelativePath,
 };
 use forge_execution::{
     PACKAGE_V_COMMAND_ID, PACKAGE_V_MANIFEST_NAME, PACKAGE_V_SUBCOMMAND,
-    PackageVExecutableCapability, PackageVExecutableError,
+    PackageVExecutableCapability, PackageVExecutableError, VerificationTimeoutDecision,
+    VerificationTimeoutError, VerificationTimeoutPolicy,
 };
 use forge_workspace::{
     MAX_FILE_READ_BYTES, PublishedVerificationInput, VerificationInputError,
@@ -345,6 +346,77 @@ impl ProjectCommandListResult {
         execution_id: ExecutionId,
     ) -> Result<ResolvedProjectCommandExecution, ControlError> {
         let command = self.resolve(command_id)?;
+        let timeout_millis = if command.id().as_str() == PACKAGE_V_COMMAND_ID {
+            PACKAGE_V_TIMEOUT_MILLIS
+        } else {
+            PROJECT_COMMAND_TIMEOUT_MILLIS
+        };
+        let timeout = ExecutionTimeoutMillis::new(timeout_millis)
+            .map_err(|source| ControlError::with_source(ControlErrorCode::Internal, source))?;
+        self.build_execution_request(command, execution_id, timeout)
+    }
+
+    /// Return the exact cataloged verification command identities discovered in
+    /// this workspace snapshot (`ProjectCommandClass::Verify` only).
+    pub fn verification_catalog_ids(&self) -> Result<Vec<ExecutionCommandId>, ControlError> {
+        self.commands
+            .iter()
+            .filter(|command| command.class() == ProjectCommandClass::Verify)
+            .map(|command| {
+                ExecutionCommandId::new(command.id().as_str().to_owned())
+                    .map_err(|source| ControlError::with_source(ControlErrorCode::Internal, source))
+            })
+            .collect()
+    }
+
+    /// Resolve a cataloged verification command using the adaptive per-`(workspace, command)`
+    /// timeout policy (`120s` cold-start `<3` samples, `clamp(3*p95, 60s, 600s)` once warm).
+    /// Non-verification commands and unregistered command IDs fail closed.
+    pub fn resolve_verification_execution(
+        &self,
+        command_id: &ProjectCommandId,
+        execution_id: ExecutionId,
+        policy: &VerificationTimeoutPolicy,
+    ) -> Result<ResolvedProjectCommandExecution, ControlError> {
+        let command = self.resolve(command_id)?;
+        if command.class() != ProjectCommandClass::Verify {
+            return Err(ControlError::new(ControlErrorCode::InvalidInput));
+        }
+        let catalog = self.verification_catalog_ids()?;
+        let decision = policy
+            .resolve_timeout_with_catalog(self.scope.workspace_id(), command_id.as_str(), &catalog)
+            .map_err(map_verification_timeout_error)?;
+        self.build_execution_request(command, execution_id, decision.timeout())
+    }
+
+    /// Resolve a cataloged verification command from an untrusted command string,
+    /// rejecting raw shell strings and unregistered command IDs fail-closed before
+    /// constructing any execution request.
+    pub fn resolve_verification_execution_by_id(
+        &self,
+        raw_command_id: &str,
+        execution_id: ExecutionId,
+        policy: &VerificationTimeoutPolicy,
+    ) -> Result<ResolvedProjectCommandExecution, ControlError> {
+        let catalog = self.verification_catalog_ids()?;
+        let decision = policy
+            .resolve_timeout_with_catalog(self.scope.workspace_id(), raw_command_id, &catalog)
+            .map_err(map_verification_timeout_error)?;
+        let command_id = ProjectCommandId::new(raw_command_id)
+            .map_err(|source| ControlError::with_source(ControlErrorCode::InvalidInput, source))?;
+        let command = self.resolve(&command_id)?;
+        if command.class() != ProjectCommandClass::Verify {
+            return Err(ControlError::new(ControlErrorCode::InvalidInput));
+        }
+        self.build_execution_request(command, execution_id, decision.timeout())
+    }
+
+    fn build_execution_request(
+        &self,
+        command: &DiscoveredProjectCommand,
+        execution_id: ExecutionId,
+        timeout: ExecutionTimeoutMillis,
+    ) -> Result<ResolvedProjectCommandExecution, ControlError> {
         let program = ExecutionProgram::new(PathBuf::from(command.program()))
             .map_err(|source| ControlError::with_source(ControlErrorCode::Internal, source))?;
         let arguments = command
@@ -356,13 +428,6 @@ impl ProjectCommandListResult {
                     .map_err(|source| ControlError::with_source(ControlErrorCode::Internal, source))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let timeout_millis = if command.id().as_str() == PACKAGE_V_COMMAND_ID {
-            PACKAGE_V_TIMEOUT_MILLIS
-        } else {
-            PROJECT_COMMAND_TIMEOUT_MILLIS
-        };
-        let timeout = ExecutionTimeoutMillis::new(timeout_millis)
-            .map_err(|source| ControlError::with_source(ControlErrorCode::Internal, source))?;
         let output_limit = if command.id().as_str() == PACKAGE_V_COMMAND_ID {
             ExecutionOutputLimit::new(PACKAGE_V_OUTPUT_LIMIT)
                 .map_err(|source| ControlError::with_source(ControlErrorCode::Internal, source))?
@@ -447,6 +512,142 @@ impl ForgeControl {
             return Err(ControlError::new(ControlErrorCode::CommandCatalogChanged));
         }
         snapshot.resolve_execution(command_id, execution_id)
+    }
+
+    /// Query the current adaptive timeout decision for a cataloged verification
+    /// command in the requested workspace without mutating the rolling window.
+    pub fn verification_timeout_decision(
+        &self,
+        request: &ProjectCommandListRequest,
+        command_id: &ProjectCommandId,
+    ) -> Result<VerificationTimeoutDecision, ControlError> {
+        let snapshot = self.project_command_list(request)?;
+        let catalog = snapshot.verification_catalog_ids()?;
+        let policy = self
+            .verification_timeouts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        policy
+            .resolve_timeout_with_catalog(
+                request.scope.workspace_id(),
+                command_id.as_str(),
+                &catalog,
+            )
+            .map_err(map_verification_timeout_error)
+    }
+
+    /// Record a successful verification duration for a freshly verified cataloged
+    /// verification command and return the updated adaptive timeout decision.
+    pub fn record_verification_success(
+        &self,
+        request: &ProjectCommandListRequest,
+        command_id: &ProjectCommandId,
+        duration_ms: u64,
+    ) -> Result<VerificationTimeoutDecision, ControlError> {
+        let snapshot = self.project_command_list(request)?;
+        self.record_cataloged_verification_duration(
+            request.scope.workspace_id(),
+            command_id,
+            snapshot.commands(),
+            duration_ms,
+        )
+    }
+
+    /// Record a successful verification duration against an already discovered
+    /// workspace command catalog (`ProjectCommandClass::Verify` only).
+    pub fn record_cataloged_verification_duration(
+        &self,
+        workspace_id: WorkspaceId,
+        command_id: &ProjectCommandId,
+        catalog: &[DiscoveredProjectCommand],
+        duration_ms: u64,
+    ) -> Result<VerificationTimeoutDecision, ControlError> {
+        let catalog_ids = catalog
+            .iter()
+            .filter(|command| command.class() == ProjectCommandClass::Verify)
+            .map(|command| {
+                ExecutionCommandId::new(command.id().as_str().to_owned())
+                    .map_err(|source| ControlError::with_source(ControlErrorCode::Internal, source))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut policy = self
+            .verification_timeouts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        policy
+            .record_success_with_catalog(
+                workspace_id,
+                command_id.as_str(),
+                &catalog_ids,
+                duration_ms,
+            )
+            .map_err(map_verification_timeout_error)
+    }
+
+    /// Resolve a cataloged verification command with the control service's live
+    /// adaptive timeout policy (`120s` cold-start `<3` samples; `clamp(3*p95, 60s, 600s)`).
+    pub fn resolve_adaptive_verification_execution(
+        &self,
+        request: &ProjectCommandListRequest,
+        command_id: &ProjectCommandId,
+        execution_id: ExecutionId,
+    ) -> Result<ResolvedProjectCommandExecution, ControlError> {
+        let snapshot = self.project_command_list(request)?;
+        let policy = self
+            .verification_timeouts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        snapshot.resolve_verification_execution(command_id, execution_id, &policy)
+    }
+
+    /// Resolve a cataloged verification command with both catalog fingerprint
+    /// staleness fencing and adaptive timeout calculation.
+    pub fn resolve_adaptive_verification_execution_fenced(
+        &self,
+        request: &ProjectCommandListRequest,
+        command_id: &ProjectCommandId,
+        expected_fingerprint: ProjectCommandCatalogFingerprint,
+        execution_id: ExecutionId,
+    ) -> Result<ResolvedProjectCommandExecution, ControlError> {
+        let snapshot = self.project_command_list(request)?;
+        if !snapshot.matches_fingerprint(expected_fingerprint) {
+            return Err(ControlError::new(ControlErrorCode::CommandCatalogChanged));
+        }
+        let policy = self
+            .verification_timeouts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        snapshot.resolve_verification_execution(command_id, execution_id, &policy)
+    }
+
+    /// Observe a durably completed execution and record its duration into the
+    /// adaptive verification latency window iff it was a successful (exit 0)
+    /// server-attested `ProjectCommandClass::Verify` run.
+    pub(crate) fn observe_completed_verification_execution(&self, record: &RegisteredExecution) {
+        let Some(outcome) = record.outcome() else {
+            return;
+        };
+        if outcome.status() != ExecutionCompletionStatus::Exited || outcome.exit_code() != Some(0) {
+            return;
+        }
+        let Some(provenance) = record.provenance() else {
+            return;
+        };
+        let Some(project_command) = provenance.project_command() else {
+            return;
+        };
+        if project_command.class() != ProjectCommandClass::Verify {
+            return;
+        }
+        let mut policy = self
+            .verification_timeouts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ignored = policy.record_attested_success(
+            record.workspace_id(),
+            provenance.command_id(),
+            outcome.duration_millis(),
+        );
     }
 
     /// Freeze the current project source, then resolve the command only from
@@ -633,6 +834,18 @@ pub(crate) fn map_verification_input_error(error: VerificationInputError) -> Con
 
 fn map_package_v_executable_error(error: PackageVExecutableError) -> ControlError {
     ControlError::with_source(ControlErrorCode::ExecutionConflict, error)
+}
+
+fn map_verification_timeout_error(error: VerificationTimeoutError) -> ControlError {
+    let code = match error {
+        VerificationTimeoutError::RawShellCommandForbidden
+        | VerificationTimeoutError::InvalidCommandId(_)
+        | VerificationTimeoutError::UnregisteredCommandId { .. }
+        | VerificationTimeoutError::InvalidBounds { .. }
+        | VerificationTimeoutError::InvalidWindowCapacity { .. } => ControlErrorCode::InvalidInput,
+        VerificationTimeoutError::TimeoutOutOfRange { .. } => ControlErrorCode::Internal,
+    };
+    ControlError::with_source(code, error)
 }
 
 #[cfg(test)]
@@ -1110,6 +1323,298 @@ mod tests {
             result.err().as_ref().map(ControlError::code),
             Some(ControlErrorCode::InvalidInput)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn adaptive_verification_resolution_enforces_catalog_and_p95_bounds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let commands = discover_make_commands(
+            "ci:\n\t@echo ci\ntest:\n\t@echo test\npackage:\n\t@echo pkg\n",
+        )?;
+        let mut snapshot = command_snapshot()?;
+        snapshot.fingerprint = catalog_fingerprint(
+            b"ci:\n\t@echo ci\ntest:\n\t@echo test\npackage:\n\t@echo pkg\n",
+            &commands,
+        );
+        snapshot.commands = commands;
+        let ws = snapshot.scope().workspace_id();
+        let catalog = snapshot.verification_catalog_ids()?;
+        let mut policy = forge_execution::VerificationTimeoutPolicy::new();
+
+        let make_ci = ProjectCommandId::new("make:ci")?;
+        let make_package = ProjectCommandId::new("make:package")?;
+
+        // Cold-start (<3 samples) -> 120s.
+        let cold = snapshot.resolve_verification_execution(
+            &make_ci,
+            ExecutionId::from_uuid(id(10)),
+            &policy,
+        )?;
+        assert_eq!(
+            cold.request().timeout().get(),
+            forge_execution::COLD_START_VERIFICATION_TIMEOUT_MS
+        );
+
+        // Fast p95 = 5s -> clamp(15s, 60s, 600s) = 60s floor.
+        for _ in 0..3 {
+            let _ = policy.record_success_with_catalog(ws, "make:ci", &catalog, 5_000)?;
+        }
+        let fast = snapshot.resolve_verification_execution(
+            &make_ci,
+            ExecutionId::from_uuid(id(11)),
+            &policy,
+        )?;
+        assert_eq!(
+            fast.request().timeout().get(),
+            forge_execution::MIN_VERIFICATION_TIMEOUT_MS
+        );
+
+        // Medium p95 = 45s -> 135s.
+        for _ in 0..3 {
+            let _ = policy.record_success_with_catalog(ws, "make:test", &catalog, 45_000)?;
+        }
+        let medium = snapshot.resolve_verification_execution_by_id(
+            "make:test",
+            ExecutionId::from_uuid(id(12)),
+            &policy,
+        )?;
+        assert_eq!(medium.request().timeout().get(), 135_000);
+
+        // Slow p95 = 250s -> clamp(750s, 60s, 600s) = 600s ceiling.
+        let mut slow_policy = forge_execution::VerificationTimeoutPolicy::new();
+        for _ in 0..3 {
+            let _ = slow_policy.record_success_with_catalog(ws, "make:ci", &catalog, 250_000)?;
+        }
+        let slow = snapshot.resolve_verification_execution(
+            &make_ci,
+            ExecutionId::from_uuid(id(13)),
+            &slow_policy,
+        )?;
+        assert_eq!(
+            slow.request().timeout().get(),
+            forge_execution::MAX_VERIFICATION_TIMEOUT_MS
+        );
+
+        // Non-verify cataloged command (`make:package`), unregistered IDs, and
+        // raw shell strings all fail closed with InvalidInput.
+        assert_eq!(
+            snapshot
+                .resolve_verification_execution(
+                    &make_package,
+                    ExecutionId::from_uuid(id(14)),
+                    &policy,
+                )
+                .err()
+                .as_ref()
+                .map(ControlError::code),
+            Some(ControlErrorCode::InvalidInput)
+        );
+        for rejected in [
+            "make:package",
+            "make:unknown",
+            "cargo test",
+            "sh -c 'make ci'",
+        ] {
+            assert_eq!(
+                snapshot
+                    .resolve_verification_execution_by_id(
+                        rejected,
+                        ExecutionId::from_uuid(id(15)),
+                        &policy,
+                    )
+                    .err()
+                    .as_ref()
+                    .map(ControlError::code),
+                Some(ControlErrorCode::InvalidInput),
+                "expected InvalidInput for {rejected:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_completed_verification_record(
+        ws: WorkspaceId,
+        act: ActivityId,
+        cmd_id: &forge_domain::ExecutionCommandId,
+        fp: forge_domain::ProjectCommandCatalogFingerprint,
+        exec_n: u128,
+        class: ProjectCommandClass,
+        status: forge_domain::ExecutionCompletionStatus,
+        exit_code: Option<i32>,
+        duration_ms: u64,
+    ) -> Result<forge_domain::RegisteredExecution, Box<dyn std::error::Error>> {
+        use forge_domain::{
+            AgentInstanceId, AgentInstanceRevision, AuthenticatedPrincipal, BoundedExecutionOutput,
+            DagNodeId, DagNodeRevision, DagRevisionNumber, ExecutionAgentProvenance,
+            ExecutionAttribution, ExecutionLimits, ExecutionMode, ExecutionOutcome,
+            ExecutionOutputLimit, ExecutionPermissions, ExecutionRecordDefinition,
+            ExecutionRecordLifecycle, ExecutionRequestDigest, ExecutionRevision,
+            ExecutionTermination, ExecutionTimeoutMillis, ExecutionTimestamps, GoalId,
+            GoalNodeAttribution, GoalRevision, ProjectCommandEvidence, RegisteredExecution,
+            TimestampMillis, execution_state_for_outcome,
+        };
+
+        let exec_id = ExecutionId::from_uuid(id(exec_n));
+        let outcome = ExecutionOutcome::new(
+            exec_id,
+            ExecutionTermination::new(status, exit_code, None),
+            duration_ms,
+            BoundedExecutionOutput::new(Vec::new(), 0, false),
+            BoundedExecutionOutput::new(Vec::new(), 0, false),
+        );
+        let state = execution_state_for_outcome(&outcome);
+        let provenance = ExecutionAgentProvenance::from_parts(
+            exec_id,
+            AgentInstanceId::from_uuid(id(0xBB01)),
+            AgentInstanceRevision::INITIAL,
+            AuthenticatedPrincipal::TrustedStdio,
+            GoalNodeAttribution::new(
+                GoalId::from_uuid(id(0xCC01)),
+                GoalRevision::INITIAL,
+                DagRevisionNumber::INITIAL,
+                DagNodeId::from_uuid(id(0xCC02)),
+                DagNodeRevision::INITIAL,
+            ),
+            cmd_id.clone(),
+            None,
+        )
+        .with_project_command(ProjectCommandEvidence::new(class, fp));
+        Ok(RegisteredExecution::from_parts_with_provenance(
+            ExecutionAttribution::new(exec_id, ws, act),
+            ExecutionRecordDefinition::new(
+                ExecutionMode::Structured,
+                None,
+                ExecutionLimits::new(
+                    ExecutionTimeoutMillis::new(120_000)?,
+                    ExecutionOutputLimit::DEFAULT,
+                ),
+                ExecutionPermissions::new(true, false, false),
+                ExecutionRequestDigest::from_bytes([1; 32]),
+            ),
+            ExecutionRecordLifecycle::new(
+                state,
+                ExecutionTimestamps::new(
+                    TimestampMillis::new(1_000)?,
+                    TimestampMillis::new(1_000 + i64::try_from(duration_ms)?)?,
+                )?,
+                ExecutionRevision::INITIAL,
+                Some(outcome),
+                None,
+            ),
+            Some(provenance),
+        )?)
+    }
+
+    struct TempDirGuard(std::path::PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn observe_completed_verification_records_only_successful_verify_runs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use forge_domain::{ExecutionCommandId, ExecutionCompletionStatus};
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "heterarchy-forge-ctrl-timeout-test-{}",
+            Uuid::now_v7()
+        ));
+        std::fs::create_dir_all(&temp_dir)?;
+        let _guard = TempDirGuard(temp_dir.clone());
+
+        let registry = forge_persistence::GlobalRegistry::open(temp_dir.join("registry.sqlite3"))?;
+        let control = crate::ForgeControl::new(registry);
+        let ws = WorkspaceId::from_uuid(id(0xAA01));
+        let act = ActivityId::from_uuid(id(0xAA02));
+        let cmd_id = ExecutionCommandId::new("make:ci".to_owned())?;
+        let fp = catalog_fingerprint(b"ci:\n", &[DiscoveredProjectCommand::make_verify("ci")?]);
+
+        // Failed exit, timed-out, and GeneratedPackage runs must be ignored.
+        for (exec_n, class, status, exit_code, duration_ms) in [
+            (
+                101,
+                ProjectCommandClass::Verify,
+                ExecutionCompletionStatus::Exited,
+                Some(1),
+                250_000,
+            ),
+            (
+                102,
+                ProjectCommandClass::Verify,
+                ExecutionCompletionStatus::TimedOut,
+                None,
+                600_000,
+            ),
+            (
+                103,
+                ProjectCommandClass::GeneratedPackage,
+                ExecutionCompletionStatus::Exited,
+                Some(0),
+                250_000,
+            ),
+        ] {
+            let record = make_completed_verification_record(
+                ws,
+                act,
+                &cmd_id,
+                fp,
+                exec_n,
+                class,
+                status,
+                exit_code,
+                duration_ms,
+            )?;
+            control.observe_completed_verification_execution(&record);
+        }
+
+        // Two successful verify runs still remain in cold-start (< 3).
+        for exec_n in [104, 105] {
+            let record = make_completed_verification_record(
+                ws,
+                act,
+                &cmd_id,
+                fp,
+                exec_n,
+                ProjectCommandClass::Verify,
+                ExecutionCompletionStatus::Exited,
+                Some(0),
+                45_000,
+            )?;
+            control.observe_completed_verification_execution(&record);
+        }
+        let cold_ms = control
+            .verification_timeouts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resolve_timeout_with_catalog(ws, "make:ci", std::slice::from_ref(&cmd_id))?
+            .timeout_ms();
+        assert_eq!(cold_ms, forge_execution::COLD_START_VERIFICATION_TIMEOUT_MS);
+
+        // Third successful verify run activates empirical 3 * 45s = 135s timeout.
+        let third = make_completed_verification_record(
+            ws,
+            act,
+            &cmd_id,
+            fp,
+            106,
+            ProjectCommandClass::Verify,
+            ExecutionCompletionStatus::Exited,
+            Some(0),
+            45_000,
+        )?;
+        control.observe_completed_verification_execution(&third);
+        let warm_ms = control
+            .verification_timeouts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resolve_timeout_with_catalog(ws, "make:ci", std::slice::from_ref(&cmd_id))?
+            .timeout_ms();
+        assert_eq!(warm_ms, 135_000);
         Ok(())
     }
 }

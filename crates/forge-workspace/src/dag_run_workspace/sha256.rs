@@ -1,5 +1,5 @@
 //! Pure safe Rust FIPS 180-4 SHA-256 incremental hasher used for deterministic
-//! Swarm diff transition digests without adding external crates to `forge-workspace`.
+//! DAG run diff transition digests without adding external crates to `forge-workspace`.
 
 pub(super) struct Sha256State {
     state: [u32; 8],

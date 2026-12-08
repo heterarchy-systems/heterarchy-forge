@@ -17,8 +17,7 @@ use forge_workspace::{
 
 use crate::error::{ControlError, ControlErrorCode};
 
-/// Maximum number of catalog entries emitted by one control request.
-pub const MAX_WORKSPACE_CATALOG_ENTRIES: usize = 256;
+pub use forge_wire::{MAX_WORKSPACE_CATALOG_ENTRIES, ResolvedWorkspaceScope};
 
 /// Maximum Activity projections/reconciliation rows emitted by one request.
 pub const MAX_ACTIVITY_PROJECTION_RESULTS: usize = 256;
@@ -148,18 +147,6 @@ impl WorkspaceDiscoveryEntry {
     }
 }
 
-/// A durable Workspace authority identity bound to a fresh relative locator.
-///
-/// This is a scope token, not an effect capability.  Filesystem/process/
-/// network effects must still perform their own capability checks.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedWorkspaceScope {
-    workspace_id: WorkspaceId,
-    workspace_revision: WorkspaceRevision,
-    locator: WorkspaceLocator,
-}
-
 /// Bounded, transport/UI-neutral projection returned by the desktop refresh
 /// action.  The explicit scope is carried alongside the caller-time Activity
 /// projections so a stale UI refresh cannot be mistaken for another Workspace.
@@ -195,39 +182,6 @@ impl WorkspaceActivityProjection {
 
     pub fn activities(&self) -> &[ActivityProjection] {
         &self.activities
-    }
-}
-
-impl ResolvedWorkspaceScope {
-    /// Rebuild a previously committed scope observation for a fresh control
-    /// request. This value remains correlation data, not an effect capability;
-    /// every control operation re-resolves and revalidates it.
-    pub const fn from_observation(
-        workspace_id: WorkspaceId,
-        workspace_revision: WorkspaceRevision,
-        locator: WorkspaceLocator,
-    ) -> Self {
-        Self {
-            workspace_id,
-            workspace_revision,
-            locator,
-        }
-    }
-
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn workspace_revision(&self) -> WorkspaceRevision {
-        self.workspace_revision
-    }
-
-    pub const fn revision(&self) -> WorkspaceRevision {
-        self.workspace_revision()
-    }
-
-    pub const fn locator(&self) -> &WorkspaceLocator {
-        &self.locator
     }
 }
 
@@ -490,17 +444,23 @@ pub struct ForgeControl {
     pub(crate) locations: LocationService<GlobalRegistry>,
     pub(crate) session_authority: Box<dyn crate::AgentSessionAuthority>,
     pub(crate) node_worktrees_root: std::path::PathBuf,
-    pub(crate) swarm_worktrees_root: Option<std::path::PathBuf>,
+    pub(crate) dag_run_worktrees_root: Option<std::path::PathBuf>,
+    pub(crate) verification_timeouts: std::sync::Mutex<forge_execution::VerificationTimeoutPolicy>,
 }
 
 impl fmt::Debug for ForgeControl {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let tracked_windows = self
+            .verification_timeouts
+            .lock()
+            .map_or(0, |policy| policy.tracked_window_count());
         formatter
             .debug_struct("ForgeControl")
             .field("locations", &self.locations)
             .field("session_authority", &"<injected>")
             .field("node_worktrees_root", &self.node_worktrees_root)
-            .field("swarm_worktrees_root", &self.swarm_worktrees_root)
+            .field("dag_run_worktrees_root", &self.dag_run_worktrees_root)
+            .field("verification_timeout_windows", &tracked_windows)
             .finish()
     }
 }
@@ -523,15 +483,18 @@ impl ForgeControl {
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."));
         let node_worktrees_root = parent.join("node-worktrees");
-        let swarm_candidate = parent.join("swarm-worktrees");
-        let swarm_worktrees_root =
-            (!forge_workspace::is_forbidden_ssd_worktree_path(&swarm_candidate))
-                .then_some(swarm_candidate);
+        let dag_run_candidate = parent.join("dag-run-worktrees");
+        let dag_run_worktrees_root =
+            (!forge_workspace::is_forbidden_ssd_worktree_path(&dag_run_candidate))
+                .then_some(dag_run_candidate);
         Self {
             locations,
             session_authority: crate::agent_session::local_session_authority(session_catalog_path),
             node_worktrees_root,
-            swarm_worktrees_root,
+            dag_run_worktrees_root,
+            verification_timeouts: std::sync::Mutex::new(
+                forge_execution::VerificationTimeoutPolicy::new(),
+            ),
         }
     }
 
@@ -555,7 +518,10 @@ impl ForgeControl {
             locations,
             session_authority: authority,
             node_worktrees_root: std::env::temp_dir().join("heterarchy-forge-node-worktrees"),
-            swarm_worktrees_root: None,
+            dag_run_worktrees_root: None,
+            verification_timeouts: std::sync::Mutex::new(
+                forge_execution::VerificationTimeoutPolicy::new(),
+            ),
         }
     }
 
@@ -566,10 +532,10 @@ impl ForgeControl {
         self
     }
 
-    /// Override the external worktrees root used for Swarm member isolation.
+    /// Override the external worktrees root used for DAG run member isolation.
     #[must_use]
-    pub fn with_swarm_worktrees_root(mut self, root: std::path::PathBuf) -> Self {
-        self.swarm_worktrees_root = Some(root);
+    pub fn with_dag_run_worktrees_root(mut self, root: std::path::PathBuf) -> Self {
+        self.dag_run_worktrees_root = Some(root);
         self
     }
 
@@ -719,9 +685,9 @@ impl ForgeControl {
         F: FnOnce(),
     {
         let (fresh_scope, mut store) = self.open_resolved_workspace(
-            scope.locator.location_id(),
-            scope.locator.expected_revision(),
-            &scope.locator,
+            scope.locator().location_id(),
+            scope.locator().expected_revision(),
+            scope.locator(),
         )?;
         if fresh_scope != *scope {
             return Err(ControlError::new(
@@ -730,8 +696,8 @@ impl ForgeControl {
         }
         let command = BootstrapActivityCommand::new(
             caller_activity_id,
-            scope.workspace_id,
-            scope.workspace_revision,
+            scope.workspace_id(),
+            scope.workspace_revision(),
             runtime_instance_id,
             lease_until,
             observed_at,
@@ -827,11 +793,11 @@ impl ForgeControl {
             return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
         }
         Ok((
-            ResolvedWorkspaceScope {
-                workspace_id: workspace.id(),
-                workspace_revision: workspace.revision(),
-                locator: locator.clone(),
-            },
+            ResolvedWorkspaceScope::from_observation(
+                workspace.id(),
+                workspace.revision(),
+                locator.clone(),
+            ),
             layout,
             workspace,
         ))
@@ -889,11 +855,11 @@ impl ForgeControl {
         }
 
         Ok((
-            ResolvedWorkspaceScope {
-                workspace_id: workspace.id(),
-                workspace_revision: workspace.revision(),
-                locator: locator.clone(),
-            },
+            ResolvedWorkspaceScope::from_observation(
+                workspace.id(),
+                workspace.revision(),
+                locator.clone(),
+            ),
             layout,
             store,
         ))
@@ -907,12 +873,12 @@ impl ForgeControl {
         let Ok(workspace) = store.workspace() else {
             return false;
         };
-        let Ok(candidate) = self.locations.resolve_locator_current(&scope.locator) else {
+        let Ok(candidate) = self.locations.resolve_locator_current(scope.locator()) else {
             return false;
         };
         workspace.id() == scope.workspace_id()
             && workspace.revision() == scope.workspace_revision()
-            && workspace.location_id() == scope.locator.location_id()
+            && workspace.location_id() == scope.locator().location_id()
             && workspace.root().as_path() == candidate.absolute_root()
     }
 
@@ -959,9 +925,9 @@ impl ForgeControl {
     ) -> Result<ActivityLeaseOperation, ControlError> {
         validate_lease_batch_len(commands.len())?;
         let (fresh_scope, mut store) = self.open_resolved_workspace(
-            scope.locator.location_id(),
-            scope.locator.expected_revision(),
-            &scope.locator,
+            scope.locator().location_id(),
+            scope.locator().expected_revision(),
+            scope.locator(),
         )?;
         if fresh_scope != *scope {
             return Err(ControlError::new(
@@ -1022,9 +988,9 @@ impl ForgeControl {
     ) -> Result<ActivityLeaseOperation, ControlError> {
         validate_lease_batch_len(commands.len())?;
         let (fresh_scope, mut store) = self.open_resolved_workspace(
-            scope.locator.location_id(),
-            scope.locator.expected_revision(),
-            &scope.locator,
+            scope.locator().location_id(),
+            scope.locator().expected_revision(),
+            scope.locator(),
         )?;
         if fresh_scope != *scope {
             return Err(ControlError::new(
@@ -1102,9 +1068,9 @@ impl ForgeControl {
     ) -> Result<ActivityLeaseOperation, ControlError> {
         validate_lease_batch_len(commands.len())?;
         let (fresh_scope, mut store) = self.open_resolved_workspace(
-            scope.locator.location_id(),
-            scope.locator.expected_revision(),
-            &scope.locator,
+            scope.locator().location_id(),
+            scope.locator().expected_revision(),
+            scope.locator(),
         )?;
         if fresh_scope != *scope {
             return Err(ControlError::new(
@@ -1166,9 +1132,9 @@ impl ForgeControl {
     ) -> Result<Vec<RegisteredActivity>, ControlError> {
         validate_activity_observation_ids(activity_ids)?;
         let (fresh_scope, store) = self.open_resolved_workspace(
-            scope.locator.location_id(),
-            scope.locator.expected_revision(),
-            &scope.locator,
+            scope.locator().location_id(),
+            scope.locator().expected_revision(),
+            scope.locator(),
         )?;
         if fresh_scope != *scope {
             return Err(ControlError::new(
@@ -1194,9 +1160,9 @@ impl ForgeControl {
     ) -> Result<Vec<ActivityProjection>, ControlError> {
         validate_activity_limit(limit)?;
         let (fresh_scope, store) = self.open_resolved_workspace(
-            scope.locator.location_id(),
-            scope.locator.expected_revision(),
-            &scope.locator,
+            scope.locator().location_id(),
+            scope.locator().expected_revision(),
+            scope.locator(),
         )?;
         if fresh_scope != *scope {
             return Err(ControlError::new(

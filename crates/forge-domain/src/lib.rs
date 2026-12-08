@@ -11,6 +11,7 @@ mod approval;
 mod checkpoint;
 mod coordinator;
 mod dag;
+mod dag_run;
 mod diff;
 mod diff_retention;
 mod evaluation_evidence;
@@ -26,7 +27,6 @@ mod location;
 mod principal;
 mod recovery;
 mod runtime;
-mod swarm;
 mod verification;
 mod verification_input;
 mod workspace;
@@ -142,6 +142,7 @@ pub use dag::{
     DagStructureError, DagTextError, GoalNodeAttribution, GoalWorkAttribution,
     MAX_DAG_ACCEPTANCE_BYTES, MAX_DAG_EDGES, MAX_DAG_NODE_OBJECTIVE_BYTES,
     MAX_DAG_NODE_TITLE_BYTES, MAX_DAG_NODE_VERIFICATION_PATHS, MAX_DAG_NODES, RegisteredDagNode,
+    is_reserved_workspace_root_component, is_reserved_workspace_root_name,
 };
 pub use diff::{
     AbandonDiffEvidence, BeginDiffEvidence, CompleteDiffEvidence, DiffArtifactHealth,
@@ -284,12 +285,12 @@ pub use writer_lease::{
     WriterLeaseTransitionError,
 };
 
+pub use dag_run::{
+    DagRunId, DagRunIdParseError, DagRunMemberId, DagRunMemberIdParseError, DagRunWorkspaceMode,
+    DagRunWorkspaceModeParseError,
+};
 pub use goal_mutation::{
     GoalLifecycleAction, GoalMutationAction, GoalMutationCommand, GoalMutationDigest,
     GoalMutationError, GoalMutationKind, GoalMutationKindError, GoalMutationReceipt,
     GoalMutationReceiptData, GoalMutationRequestId,
-};
-pub use swarm::{
-    SwarmMemberId, SwarmMemberIdParseError, SwarmRunId, SwarmRunIdParseError,
-    SwarmSettlementTarget, SwarmWorkspaceMode, SwarmWorkspaceModeParseError,
 };

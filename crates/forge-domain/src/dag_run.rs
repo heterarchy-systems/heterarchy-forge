@@ -1,12 +1,10 @@
-//! Typed, deterministic Swarm run, member, workspace-mode, and settlement-target models.
+//! Typed, deterministic DAG run, member, and workspace-mode models.
 
 use std::fmt;
 use std::str::FromStr;
 
 use thiserror::Error;
 use uuid::Uuid;
-
-use crate::{DagNodeId, DagRevisionNumber, GoalId};
 
 macro_rules! uuid_identity {
     ($name:ident, $error:ident, $message:literal) => {
@@ -49,17 +47,17 @@ macro_rules! uuid_identity {
     };
 }
 
-uuid_identity!(SwarmRunId, SwarmRunIdParseError, "invalid Swarm run UUID");
+uuid_identity!(DagRunId, DagRunIdParseError, "invalid DAG run UUID");
 uuid_identity!(
-    SwarmMemberId,
-    SwarmMemberIdParseError,
-    "invalid Swarm member UUID"
+    DagRunMemberId,
+    DagRunMemberIdParseError,
+    "invalid DAG run member UUID"
 );
 
-/// Workspace isolation mode assigned to a Swarm member.
+/// Workspace isolation mode assigned to a DAG run member.
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum SwarmWorkspaceMode {
+pub enum DagRunWorkspaceMode {
     /// Read/verify-only view pinned to a baseline or converged candidate tree.
     Inherit,
     /// Isolated external worktree backed by `dag-store.git`.
@@ -68,7 +66,7 @@ pub enum SwarmWorkspaceMode {
     Branch,
 }
 
-impl SwarmWorkspaceMode {
+impl DagRunWorkspaceMode {
     /// Return the canonical lowercase storage/wire tag for this mode.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -79,46 +77,32 @@ impl SwarmWorkspaceMode {
     }
 }
 
-impl fmt::Display for SwarmWorkspaceMode {
+impl fmt::Display for DagRunWorkspaceMode {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
     }
 }
 
-impl FromStr for SwarmWorkspaceMode {
-    type Err = SwarmWorkspaceModeParseError;
+impl FromStr for DagRunWorkspaceMode {
+    type Err = DagRunWorkspaceModeParseError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "inherit" => Ok(Self::Inherit),
             "share" => Ok(Self::Share),
             "branch" => Ok(Self::Branch),
-            _ => Err(SwarmWorkspaceModeParseError {
+            _ => Err(DagRunWorkspaceModeParseError {
                 value: value.to_owned(),
             }),
         }
     }
 }
 
-/// Invalid Swarm workspace mode tag encountered while parsing.
+/// Invalid DAG run workspace mode tag encountered while parsing.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-#[error("invalid Swarm workspace mode {value:?}")]
-pub struct SwarmWorkspaceModeParseError {
+#[error("invalid DAG run workspace mode {value:?}")]
+pub struct DagRunWorkspaceModeParseError {
     value: String,
-}
-
-/// Target authority boundary for Swarm convergence settlement.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SwarmSettlementTarget {
-    /// Standalone Swarm settles directly into `<workspace_root>` under Preimage CAS.
-    StandaloneSwarm,
-    /// Hybrid micro-swarm materializes into the owning DAG node's external worktree without mutating `<workspace_root>`.
-    DagNodeHybrid {
-        goal_id: GoalId,
-        dag_revision: DagRevisionNumber,
-        node_id: DagNodeId,
-    },
 }
 
 #[cfg(test)]
@@ -128,13 +112,13 @@ mod tests {
     #[test]
     fn workspace_mode_round_trips_and_rejects_unknown_tags() {
         for mode in [
-            SwarmWorkspaceMode::Inherit,
-            SwarmWorkspaceMode::Share,
-            SwarmWorkspaceMode::Branch,
+            DagRunWorkspaceMode::Inherit,
+            DagRunWorkspaceMode::Share,
+            DagRunWorkspaceMode::Branch,
         ] {
-            assert_eq!(SwarmWorkspaceMode::from_str(mode.as_str()), Ok(mode));
+            assert_eq!(DagRunWorkspaceMode::from_str(mode.as_str()), Ok(mode));
             assert_eq!(mode.to_string(), mode.as_str());
         }
-        assert!(SwarmWorkspaceMode::from_str("unknown").is_err());
+        assert!(DagRunWorkspaceMode::from_str("unknown").is_err());
     }
 }

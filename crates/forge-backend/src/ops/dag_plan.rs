@@ -129,12 +129,19 @@ fn parse_verification_declaration(
         ));
     }
     let read_paths = parse_verification_paths(value.read_paths)?;
-    let write_paths = parse_verification_paths(value.write_paths)?;
+    let write_paths = parse_verification_write_paths(value.write_paths)?;
     let command_id = ExecutionCommandId::new(value.command_id)
         .map_err(|_| ForgeError::invalid_input("DAG node verification command ID is invalid"))?;
     let catalog_fingerprint = super::decode_catalog_fingerprint(&value.catalog_fingerprint)?;
     DagNodeVerificationDeclaration::new(read_paths, write_paths, command_id, catalog_fingerprint)
-        .map_err(|_| ForgeError::invalid_input("DAG node verification declaration is invalid"))
+        .map_err(|error| match error {
+            forge_domain::DagNodeVerificationDeclarationError::ReservedWriteRootPath => {
+                ForgeError::invalid_input(
+                    "DAG node verification write path targets a reserved workspace root entry",
+                )
+            }
+            _ => ForgeError::invalid_input("DAG node verification declaration is invalid"),
+        })
 }
 
 fn parse_verification_paths(paths: Vec<String>) -> Result<Vec<WorkspaceRelativePath>, ForgeError> {
@@ -148,6 +155,22 @@ fn parse_verification_paths(paths: Vec<String>) -> Result<Vec<WorkspaceRelativeP
             })
         })
         .collect()
+}
+
+fn parse_verification_write_paths(
+    paths: Vec<String>,
+) -> Result<Vec<WorkspaceRelativePath>, ForgeError> {
+    let parsed = parse_verification_paths(paths)?;
+    if parsed.iter().any(|path| {
+        path.components()
+            .next()
+            .is_some_and(forge_domain::is_reserved_workspace_root_component)
+    }) {
+        return Err(ForgeError::invalid_input(
+            "DAG node verification write path targets a reserved workspace root entry",
+        ));
+    }
+    Ok(parsed)
 }
 
 #[derive(Debug, Deserialize)]
@@ -580,7 +603,7 @@ mod tests {
         let declaration = json!({
             "version": 1,
             "read_paths": ["src/lib.rs"],
-            "write_paths": ["target"],
+            "write_paths": ["src/out.rs"],
             "command_id": "make:ci",
             "catalog_fingerprint": "a5".repeat(32),
         });
@@ -627,5 +650,45 @@ mod tests {
         });
         declaration["argv"] = json!(["--all"]);
         assert!(serde_json::from_value::<NodeDto>(node_value(Some(declaration))).is_err());
+    }
+
+    #[test]
+    fn verification_wire_rejects_reserved_root_write_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for reserved in [
+            "target",
+            "target/debug/app",
+            ".git",
+            ".git/HEAD",
+            ".heterarchy-forge",
+            ".heterarchy-forge/workspace.db",
+            ".heterarchy-forge.initialize.lock",
+            ".heterarchy-forge.init.9999",
+            ".heterarchy-forge.init.9999/staging",
+        ] {
+            let declaration = json!({
+                "version": 1,
+                "read_paths": ["src/lib.rs"],
+                "write_paths": [reserved],
+                "command_id": "make:ci",
+                "catalog_fingerprint": "a5".repeat(32),
+            });
+            let node: NodeDto = serde_json::from_value(node_value(Some(declaration)))?;
+            assert!(
+                parse_nodes(vec![node]).is_err(),
+                "expected reserved write path {reserved:?} to fail closed"
+            );
+        }
+
+        let non_root = json!({
+            "version": 1,
+            "read_paths": ["src/lib.rs"],
+            "write_paths": ["src/target/mod.rs"],
+            "command_id": "make:ci",
+            "catalog_fingerprint": "a5".repeat(32),
+        });
+        let node: NodeDto = serde_json::from_value(node_value(Some(non_root)))?;
+        assert!(parse_nodes(vec![node]).is_ok());
+        Ok(())
     }
 }

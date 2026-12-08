@@ -226,6 +226,7 @@ dependencies = [
  "forge-domain",
  "forge-execution",
  "forge-persistence",
+ "forge-wire",
  "forge-workspace",
  "futures-core",
  "http-body-util",
@@ -251,6 +252,7 @@ dependencies = [
  "forge-domain",
  "forge-execution",
  "forge-persistence",
+ "forge-wire",
  "forge-workspace",
  "getrandom",
  "heterarchy-orchestration-policy",
@@ -290,11 +292,29 @@ name = "forge-persistence"
 version = "0.1.0"
 dependencies = [
  "forge-domain",
+ "forge-wire",
  "forge-workspace",
  "heterarchy-orchestration-policy",
  "rusqlite",
  "sha2",
  "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "forge-wire"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "forge-domain",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
  "uuid",
 ]
 
@@ -305,6 +325,7 @@ dependencies = [
  "base64",
  "blake3",
  "forge-domain",
+ "forge-wire",
  "rustix",
  "similar",
  "thiserror",

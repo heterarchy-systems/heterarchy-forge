@@ -6,16 +6,10 @@
 //! fence, eliminating all per-kind child tables and `.fact` binary sidecars.
 
 use forge_domain::{
-    ActivityId, ActivityLeaseRevision, AgentAssignmentId, AgentInstanceId, AgentInstanceRevision,
-    AgentSessionId, ChangeSetId, ChangeSetRevision, ChangeSetState, DagNodeId, DagNodeRevision,
-    DagRevisionNumber, DiffEvidenceState, DiffId, DiffRevision, ExecutionId, ExecutionRevision,
-    ExecutionState, FileMutationFailureCode, GoalId, GoalRevision, RegisteredAgentAssignment,
-    RegisteredExecution, RuntimeInstanceId, TimestampMillis, VerificationInputFingerprint,
-    VerificationInputId, VerificationOutputFingerprint, VerificationOutputIntegrity,
-    VerificationRun, VerificationRunDisposition, WorkCreditBudget, WorkspaceId, WorkspaceRevision,
+    ActivityId, ExecutionId, ExecutionRevision, ExecutionState, RegisteredAgentAssignment,
+    RegisteredExecution, TimestampMillis, VerificationRun, WorkspaceId,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -43,7 +37,7 @@ pub(crate) const CHANGE_SET_TERMINAL_KIND: i64 = 1;
 pub(crate) const ASSIGNMENT_REVIEWED_KIND: i64 = 2;
 pub(crate) const ASSIGNMENT_OFFERED_KIND: i64 = 3;
 pub(crate) const ASSIGNMENT_SUBMITTED_KIND: i64 = 4;
-pub const DAG_SETTLED_KIND: i64 = 5;
+pub use forge_wire::DAG_SETTLED_KIND;
 
 pub(crate) const ENTRIES_SQL: &str = "CREATE TABLE effect_fact_outbox_entries (sequence INTEGER PRIMARY KEY NOT NULL CHECK(sequence >= 1), migration_id BLOB NOT NULL CHECK(length(migration_id) = 16 AND migration_id != zeroblob(16)), destination_id BLOB NOT NULL CHECK(length(destination_id) = 16 AND destination_id != zeroblob(16)), workspace_id BLOB NOT NULL REFERENCES workspace(workspace_id) CHECK(length(workspace_id) = 16 AND workspace_id != zeroblob(16)), fact_kind INTEGER NOT NULL CHECK(fact_kind BETWEEN 0 AND 6), entity_id BLOB NOT NULL CHECK(length(entity_id) = 16 AND entity_id != zeroblob(16)), payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 16384), UNIQUE(fact_kind, entity_id))";
 pub(crate) const WORKSPACE_SEQUENCE_INDEX_SQL: &str = "CREATE INDEX effect_fact_outbox_workspace_sequence_idx ON effect_fact_outbox_entries(workspace_id, sequence ASC)";
@@ -62,655 +56,40 @@ const SCHEMA_OBJECTS: [(&str, &str); 2] = [
     ("index", "effect_fact_outbox_workspace_sequence_idx"),
 ];
 
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EffectFactVerificationEvidence {
-    input_id: VerificationInputId,
-    input_fingerprint: VerificationInputFingerprint,
-    disposition: VerificationRunDisposition,
-    output_integrity: Option<VerificationOutputIntegrity>,
-    output_fingerprint: Option<VerificationOutputFingerprint>,
-}
+pub use forge_wire::{
+    AssignmentOfferedEffectFact, AssignmentReviewedEffectFact, AssignmentReviewedOutcome,
+    ChangeSetTerminalEffectFact, EffectFact, EffectFactOutboxEntry, EffectFactVerificationEvidence,
+    ExecutionTerminalEffectFact,
+};
 
-impl EffectFactVerificationEvidence {
-    pub(crate) const fn from_parts(
-        input_id: VerificationInputId,
-        input_fingerprint: VerificationInputFingerprint,
-        disposition: VerificationRunDisposition,
-        output_integrity: Option<VerificationOutputIntegrity>,
-        output_fingerprint: Option<VerificationOutputFingerprint>,
-    ) -> Self {
-        Self {
-            input_id,
-            input_fingerprint,
-            disposition,
-            output_integrity,
-            output_fingerprint,
-        }
-    }
-
-    fn from_run(run: &VerificationRun) -> Result<Self, EffectFactOutboxError> {
-        let status = run
-            .terminal_status()
-            .ok_or(EffectFactOutboxError::VerificationNotTerminal)?;
-        Ok(Self {
-            input_id: run.input_id(),
-            input_fingerprint: run.input_fingerprint(),
-            disposition: status.disposition(),
-            output_integrity: status.output_integrity(),
-            output_fingerprint: status.output_fingerprint(),
-        })
-    }
-
-    pub const fn input_id(self) -> VerificationInputId {
-        self.input_id
-    }
-
-    pub const fn input_fingerprint(self) -> VerificationInputFingerprint {
-        self.input_fingerprint
-    }
-
-    pub const fn disposition(self) -> VerificationRunDisposition {
-        self.disposition
-    }
-
-    pub const fn output_integrity(self) -> Option<VerificationOutputIntegrity> {
-        self.output_integrity
-    }
-
-    pub const fn output_fingerprint(self) -> Option<VerificationOutputFingerprint> {
-        self.output_fingerprint
-    }
-}
-
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ExecutionTerminalEffectFact {
-    execution_id: ExecutionId,
-    activity_id: ActivityId,
-    execution_revision: ExecutionRevision,
-    state: ExecutionState,
-    observed_at: TimestampMillis,
-    agent_id: AgentInstanceId,
-    agent_revision: AgentInstanceRevision,
-    session_id: Option<AgentSessionId>,
-    goal_id: GoalId,
-    goal_revision: GoalRevision,
-    dag_revision: DagRevisionNumber,
-    node_id: DagNodeId,
-    node_revision: DagNodeRevision,
-    verification: Option<EffectFactVerificationEvidence>,
-}
-
-impl ExecutionTerminalEffectFact {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) const fn from_parts(
-        execution_id: ExecutionId,
-        activity_id: ActivityId,
-        execution_revision: ExecutionRevision,
-        state: ExecutionState,
-        observed_at: TimestampMillis,
-        agent_id: AgentInstanceId,
-        agent_revision: AgentInstanceRevision,
-        session_id: Option<AgentSessionId>,
-        goal_id: GoalId,
-        goal_revision: GoalRevision,
-        dag_revision: DagRevisionNumber,
-        node_id: DagNodeId,
-        node_revision: DagNodeRevision,
-        verification: Option<EffectFactVerificationEvidence>,
-    ) -> Self {
-        Self {
-            execution_id,
-            activity_id,
-            execution_revision,
-            state,
-            observed_at,
-            agent_id,
-            agent_revision,
-            session_id,
-            goal_id,
-            goal_revision,
-            dag_revision,
-            node_id,
-            node_revision,
-            verification,
-        }
-    }
-
-    fn from_execution(
-        execution: &RegisteredExecution,
-        verification: Option<&VerificationRun>,
-    ) -> Result<Option<Self>, EffectFactOutboxError> {
-        if !execution.state().is_terminal() {
-            return Err(EffectFactOutboxError::ExecutionNotTerminal);
-        }
-        let Some(provenance) = execution.provenance() else {
-            return Ok(None);
-        };
-        if let Some(run) = verification
-            && (run.execution_id() != execution.id()
-                || run.workspace_id() != execution.workspace_id())
-        {
-            return Err(EffectFactOutboxError::VerificationIdentityConflict);
-        }
-        let attribution = provenance.attribution();
-        let verification = verification
-            .map(EffectFactVerificationEvidence::from_run)
-            .transpose()?;
-        Ok(Some(Self {
-            execution_id: execution.id(),
-            activity_id: execution.activity_id(),
-            execution_revision: execution.revision(),
-            state: execution.state(),
-            observed_at: execution.timestamps().updated_at(),
-            agent_id: provenance.agent_id(),
-            agent_revision: provenance.agent_revision(),
-            session_id: provenance.session_id(),
-            goal_id: attribution.goal_id(),
-            goal_revision: attribution.expected_goal_revision(),
-            dag_revision: attribution.dag_revision(),
-            node_id: attribution.node_id(),
-            node_revision: attribution.expected_node_revision(),
-            verification,
-        }))
-    }
-
-    pub const fn execution_id(self) -> ExecutionId {
-        self.execution_id
-    }
-
-    pub const fn activity_id(self) -> ActivityId {
-        self.activity_id
-    }
-
-    pub const fn execution_revision(self) -> ExecutionRevision {
-        self.execution_revision
-    }
-
-    pub const fn state(self) -> ExecutionState {
-        self.state
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
-    }
-
-    pub const fn agent_id(self) -> AgentInstanceId {
-        self.agent_id
-    }
-
-    pub const fn agent_revision(self) -> AgentInstanceRevision {
-        self.agent_revision
-    }
-
-    pub const fn session_id(self) -> Option<AgentSessionId> {
-        self.session_id
-    }
-
-    pub const fn goal_id(self) -> GoalId {
-        self.goal_id
-    }
-
-    pub const fn goal_revision(self) -> GoalRevision {
-        self.goal_revision
-    }
-
-    pub const fn dag_revision(self) -> DagRevisionNumber {
-        self.dag_revision
-    }
-
-    pub const fn node_id(self) -> DagNodeId {
-        self.node_id
-    }
-
-    pub const fn node_revision(self) -> DagNodeRevision {
-        self.node_revision
-    }
-
-    pub const fn verification(self) -> Option<EffectFactVerificationEvidence> {
-        self.verification
-    }
-}
-
-/// Durable terminal fact for one historical Activity-attributed `ChangeSet`.
-/// Kept for wire and readback compatibility with migrated legacy rows.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChangeSetTerminalEffectFact {
-    change_set_id: ChangeSetId,
-    workspace_id: WorkspaceId,
-    workspace_revision: WorkspaceRevision,
-    activity_id: ActivityId,
-    runtime_instance_id: RuntimeInstanceId,
-    activity_lease_revision: ActivityLeaseRevision,
-    change_set_revision: ChangeSetRevision,
-    state: ChangeSetState,
-    failure_code: Option<FileMutationFailureCode>,
-    diff_id: DiffId,
-    diff_state: DiffEvidenceState,
-    diff_revision: DiffRevision,
-    observed_at: TimestampMillis,
-    producer_agent_id: Option<AgentInstanceId>,
-    producer_session_id: Option<AgentSessionId>,
-}
-
-impl ChangeSetTerminalEffectFact {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) const fn from_parts(
-        change_set_id: ChangeSetId,
-        workspace_id: WorkspaceId,
-        workspace_revision: WorkspaceRevision,
-        activity_id: ActivityId,
-        runtime_instance_id: RuntimeInstanceId,
-        activity_lease_revision: ActivityLeaseRevision,
-        change_set_revision: ChangeSetRevision,
-        state: ChangeSetState,
-        failure_code: Option<FileMutationFailureCode>,
-        diff_id: DiffId,
-        diff_state: DiffEvidenceState,
-        diff_revision: DiffRevision,
-        observed_at: TimestampMillis,
-        producer_agent_id: Option<AgentInstanceId>,
-        producer_session_id: Option<AgentSessionId>,
-    ) -> Self {
-        Self {
-            change_set_id,
-            workspace_id,
-            workspace_revision,
-            activity_id,
-            runtime_instance_id,
-            activity_lease_revision,
-            change_set_revision,
-            state,
-            failure_code,
-            diff_id,
-            diff_state,
-            diff_revision,
-            observed_at,
-            producer_agent_id,
-            producer_session_id,
-        }
-    }
-
-    pub const fn change_set_id(self) -> ChangeSetId {
-        self.change_set_id
-    }
-
-    pub const fn workspace_id(self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn workspace_revision(self) -> WorkspaceRevision {
-        self.workspace_revision
-    }
-
-    pub const fn activity_id(self) -> ActivityId {
-        self.activity_id
-    }
-
-    pub const fn runtime_instance_id(self) -> RuntimeInstanceId {
-        self.runtime_instance_id
-    }
-
-    pub const fn activity_lease_revision(self) -> ActivityLeaseRevision {
-        self.activity_lease_revision
-    }
-
-    pub const fn change_set_revision(self) -> ChangeSetRevision {
-        self.change_set_revision
-    }
-
-    pub const fn state(self) -> ChangeSetState {
-        self.state
-    }
-
-    pub const fn failure_code(self) -> Option<FileMutationFailureCode> {
-        self.failure_code
-    }
-
-    pub const fn diff_id(self) -> DiffId {
-        self.diff_id
-    }
-
-    pub const fn diff_state(self) -> DiffEvidenceState {
-        self.diff_state
-    }
-
-    pub const fn diff_revision(self) -> DiffRevision {
-        self.diff_revision
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
-    }
-
-    pub const fn producer_agent_id(self) -> Option<AgentInstanceId> {
-        self.producer_agent_id
-    }
-
-    pub const fn producer_session_id(self) -> Option<AgentSessionId> {
-        self.producer_session_id
-    }
-}
-
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EffectFact {
-    ExecutionTerminal(Box<ExecutionTerminalEffectFact>),
-    ChangeSetTerminal(Box<ChangeSetTerminalEffectFact>),
-    AssignmentReviewed(Box<AssignmentReviewedEffectFact>),
-    AssignmentOffered(Box<AssignmentOfferedEffectFact>),
-    AssignmentSubmitted(Box<AssignmentSubmittedEffectFact>),
-    DagSettled(Box<DagSettledEffectFact>),
-    SwarmSettled(Box<crate::SwarmSettledEffectFact>),
-}
-
-/// Terminal Main review outcome recorded by one assignment-review fact.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AssignmentReviewedOutcome {
-    Accepted,
-    Rejected,
-}
-
-/// Durable terminal fact for one explicit Main assignment review.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct AssignmentReviewedEffectFact {
-    assignment_id: AgentAssignmentId,
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-    goal_id: GoalId,
-    node_id: DagNodeId,
-    target_agent_id: AgentInstanceId,
-    target_session_id: Option<AgentSessionId>,
-    outcome: AssignmentReviewedOutcome,
-    credit_budget: Option<WorkCreditBudget>,
-    reviewer_agent_id: AgentInstanceId,
-    reviewer_session_id: Option<AgentSessionId>,
-    result_digest: Option<[u8; DIGEST_BYTES]>,
-    observed_at: TimestampMillis,
-}
-
-impl AssignmentReviewedEffectFact {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) const fn from_parts(
-        assignment_id: AgentAssignmentId,
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-        goal_id: GoalId,
-        node_id: DagNodeId,
-        target_agent_id: AgentInstanceId,
-        target_session_id: Option<AgentSessionId>,
-        outcome: AssignmentReviewedOutcome,
-        credit_budget: Option<WorkCreditBudget>,
-        reviewer_agent_id: AgentInstanceId,
-        reviewer_session_id: Option<AgentSessionId>,
-        result_digest: Option<[u8; DIGEST_BYTES]>,
-        observed_at: TimestampMillis,
-    ) -> Self {
-        Self {
-            assignment_id,
-            workspace_id,
-            activity_id,
-            goal_id,
-            node_id,
-            target_agent_id,
-            target_session_id,
-            outcome,
-            credit_budget,
-            reviewer_agent_id,
-            reviewer_session_id,
-            result_digest,
-            observed_at,
-        }
-    }
-
-    fn from_assignment_review(
-        assignment: &RegisteredAgentAssignment,
-    ) -> Result<Self, EffectFactOutboxError> {
-        let outcome = match assignment.state() {
-            forge_domain::AgentAssignmentState::Accepted => AssignmentReviewedOutcome::Accepted,
-            forge_domain::AgentAssignmentState::Rejected => AssignmentReviewedOutcome::Rejected,
-            forge_domain::AgentAssignmentState::Offered
-            | forge_domain::AgentAssignmentState::Running
-            | forge_domain::AgentAssignmentState::Submitted
-            | forge_domain::AgentAssignmentState::Cancelled
-            | forge_domain::AgentAssignmentState::Interrupted => {
-                return Err(EffectFactOutboxError::AssignmentNotReviewed);
+impl From<forge_wire::EffectFactValidationError> for EffectFactOutboxError {
+    fn from(value: forge_wire::EffectFactValidationError) -> Self {
+        match value {
+            forge_wire::EffectFactValidationError::CorruptRecord(field) => {
+                Self::CorruptRecord(field)
             }
-        };
-        let review = assignment
-            .reviewed_by()
-            .ok_or(EffectFactOutboxError::CorruptRecord(
-                "effect_fact.assignment_reviewer",
-            ))?;
-        let result_digest = assignment
-            .result()
-            .map(|result| Sha256::digest(result.report().as_bytes()).into());
-        Ok(Self {
-            assignment_id: assignment.id(),
-            workspace_id: assignment.workspace_id(),
-            activity_id: assignment.activity_id(),
-            goal_id: assignment.goal_id(),
-            node_id: assignment.node_id(),
-            target_agent_id: assignment.target().agent_id(),
-            target_session_id: Some(assignment.target().session_id()),
-            outcome,
-            credit_budget: assignment.credit_budget(),
-            reviewer_agent_id: review.agent_id(),
-            reviewer_session_id: Some(review.session_id()),
-            result_digest,
-            observed_at: assignment.updated_at(),
-        })
-    }
-
-    pub const fn assignment_id(self) -> AgentAssignmentId {
-        self.assignment_id
-    }
-
-    pub const fn workspace_id(self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn activity_id(self) -> ActivityId {
-        self.activity_id
-    }
-
-    pub const fn goal_id(self) -> GoalId {
-        self.goal_id
-    }
-
-    pub const fn node_id(self) -> DagNodeId {
-        self.node_id
-    }
-
-    pub const fn target_agent_id(self) -> AgentInstanceId {
-        self.target_agent_id
-    }
-
-    pub const fn target_session_id(self) -> Option<AgentSessionId> {
-        self.target_session_id
-    }
-
-    pub const fn outcome(self) -> AssignmentReviewedOutcome {
-        self.outcome
-    }
-
-    pub const fn credit_budget(self) -> Option<WorkCreditBudget> {
-        self.credit_budget
-    }
-
-    pub const fn reviewer_agent_id(self) -> AgentInstanceId {
-        self.reviewer_agent_id
-    }
-
-    pub const fn reviewer_session_id(self) -> Option<AgentSessionId> {
-        self.reviewer_session_id
-    }
-
-    pub const fn result_digest(self) -> Option<[u8; DIGEST_BYTES]> {
-        self.result_digest
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
-    }
-}
-
-/// Durable first-work receipt for one assignment offer.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct AssignmentOfferedEffectFact {
-    assignment_id: AgentAssignmentId,
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-    goal_id: GoalId,
-    node_id: DagNodeId,
-    target_agent_id: AgentInstanceId,
-    target_session_id: Option<AgentSessionId>,
-    credit_budget: Option<WorkCreditBudget>,
-    offered_at: TimestampMillis,
-}
-
-impl AssignmentOfferedEffectFact {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) const fn from_parts(
-        assignment_id: AgentAssignmentId,
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-        goal_id: GoalId,
-        node_id: DagNodeId,
-        target_agent_id: AgentInstanceId,
-        target_session_id: Option<AgentSessionId>,
-        credit_budget: Option<WorkCreditBudget>,
-        offered_at: TimestampMillis,
-    ) -> Self {
-        Self {
-            assignment_id,
-            workspace_id,
-            activity_id,
-            goal_id,
-            node_id,
-            target_agent_id,
-            target_session_id,
-            credit_budget,
-            offered_at,
+            forge_wire::EffectFactValidationError::ExecutionNotTerminal => {
+                Self::ExecutionNotTerminal
+            }
+            forge_wire::EffectFactValidationError::VerificationIdentityConflict => {
+                Self::VerificationIdentityConflict
+            }
+            forge_wire::EffectFactValidationError::VerificationNotTerminal => {
+                Self::VerificationNotTerminal
+            }
+            forge_wire::EffectFactValidationError::AssignmentNotReviewed => {
+                Self::AssignmentNotReviewed
+            }
+            forge_wire::EffectFactValidationError::AssignmentNotOffered => {
+                Self::AssignmentNotOffered
+            }
+            forge_wire::EffectFactValidationError::AssignmentNotSubmitted => {
+                Self::AssignmentNotSubmitted
+            }
+            forge_wire::EffectFactValidationError::ContinuationAdmissionFactRequired => {
+                Self::ContinuationAdmissionFactRequired
+            }
         }
-    }
-
-    fn from_assignment_offer(
-        assignment: &RegisteredAgentAssignment,
-    ) -> Result<Self, EffectFactOutboxError> {
-        if assignment.origin() != forge_domain::AgentAssignmentOrigin::CoordinatorOffer {
-            return Err(EffectFactOutboxError::ContinuationAdmissionFactRequired);
-        }
-        if assignment.state() != forge_domain::AgentAssignmentState::Offered {
-            return Err(EffectFactOutboxError::AssignmentNotOffered);
-        }
-        Ok(Self {
-            assignment_id: assignment.id(),
-            workspace_id: assignment.workspace_id(),
-            activity_id: assignment.activity_id(),
-            goal_id: assignment.goal_id(),
-            node_id: assignment.node_id(),
-            target_agent_id: assignment.target().agent_id(),
-            target_session_id: Some(assignment.target().session_id()),
-            credit_budget: assignment.credit_budget(),
-            offered_at: assignment.updated_at(),
-        })
-    }
-
-    pub const fn assignment_id(self) -> AgentAssignmentId {
-        self.assignment_id
-    }
-
-    pub const fn workspace_id(self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn activity_id(self) -> ActivityId {
-        self.activity_id
-    }
-
-    pub const fn goal_id(self) -> GoalId {
-        self.goal_id
-    }
-
-    pub const fn node_id(self) -> DagNodeId {
-        self.node_id
-    }
-
-    pub const fn target_agent_id(self) -> AgentInstanceId {
-        self.target_agent_id
-    }
-
-    pub const fn target_session_id(self) -> Option<AgentSessionId> {
-        self.target_session_id
-    }
-
-    pub const fn credit_budget(self) -> Option<WorkCreditBudget> {
-        self.credit_budget
-    }
-
-    pub const fn offered_at(self) -> TimestampMillis {
-        self.offered_at
-    }
-}
-
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EffectFactOutboxEntry {
-    sequence: u64,
-    migration_id: Uuid,
-    destination_id: Uuid,
-    workspace_id: WorkspaceId,
-    fact: EffectFact,
-    submitted_source_refs: Option<Box<[AssignmentSubmittedSourceRef]>>,
-}
-
-impl EffectFactOutboxEntry {
-    pub(super) const fn from_parts(
-        sequence: u64,
-        migration_id: Uuid,
-        destination_id: Uuid,
-        workspace_id: WorkspaceId,
-        fact: EffectFact,
-        submitted_source_refs: Option<Box<[AssignmentSubmittedSourceRef]>>,
-    ) -> Self {
-        Self {
-            sequence,
-            migration_id,
-            destination_id,
-            workspace_id,
-            fact,
-            submitted_source_refs,
-        }
-    }
-
-    pub const fn sequence(&self) -> u64 {
-        self.sequence
-    }
-
-    pub const fn migration_id(&self) -> Uuid {
-        self.migration_id
-    }
-
-    pub const fn destination_id(&self) -> Uuid {
-        self.destination_id
-    }
-
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn fact(&self) -> &EffectFact {
-        &self.fact
-    }
-
-    pub fn submitted_source_refs(&self) -> Option<&[AssignmentSubmittedSourceRef]> {
-        self.submitted_source_refs.as_deref()
     }
 }
 
@@ -794,14 +173,14 @@ fn append_unique_entry(
             entity_id.as_bytes(),
             &payload,
         )?;
-        let expected = EffectFactOutboxEntry {
-            sequence: decode_sequence(sequence)?,
-            migration_id: delegation.migration_id(),
-            destination_id: delegation.destination_id(),
-            workspace_id: delegation.workspace_id(),
+        let expected = EffectFactOutboxEntry::from_persisted_parts(
+            decode_sequence(sequence)?,
+            delegation.migration_id(),
+            delegation.destination_id(),
+            delegation.workspace_id(),
             fact,
-            submitted_source_refs: None,
-        };
+            None,
+        );
         return if existing == expected {
             Ok(())
         } else {
@@ -1025,14 +404,14 @@ fn decode_entry_row(
     let entity_id = decode_uuid(raw_entity_id, "effect_fact.entity_id")?;
     let (fact, submitted_source_refs) =
         codec::decode_payload(payload, fact_kind, workspace_id, entity_id)?;
-    Ok(EffectFactOutboxEntry {
-        sequence: decode_sequence(sequence)?,
+    Ok(EffectFactOutboxEntry::from_persisted_parts(
+        decode_sequence(sequence)?,
         migration_id,
         destination_id,
         workspace_id,
         fact,
         submitted_source_refs,
-    })
+    ))
 }
 
 pub(crate) fn source_delegation(

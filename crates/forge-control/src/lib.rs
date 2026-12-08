@@ -29,6 +29,7 @@ mod dag;
 mod dag_node_candidate;
 mod dag_node_receipt_refs;
 mod dag_plan_readback;
+mod dag_run;
 mod diff;
 mod doctor;
 mod error;
@@ -47,7 +48,6 @@ mod recovery;
 mod retention;
 mod semantic_projection;
 mod service;
-mod swarm;
 mod worker;
 mod workspace_inventory;
 mod workspace_lifecycle;
@@ -171,15 +171,31 @@ pub use execution_coordinator::{
 pub use filesystem::FileActivityScope;
 pub use forge_domain::{ProjectCommandCatalogFingerprint, ProjectCommandClass};
 pub use forge_execution::{
-    RUST_CI_PINNED_VERSION, RUST_CI_SANDBOX_MARKER_ENV, RUST_CI_SANDBOX_MARKER_VALUE,
+    COLD_START_VERIFICATION_TIMEOUT_MS, DEFAULT_MAX_TRACKED_VERIFICATION_WINDOWS,
+    DEFAULT_VERIFICATION_LATENCY_WINDOW_CAPACITY, MAX_VERIFICATION_TIMEOUT_MS,
+    MIN_VERIFICATION_LATENCY_SAMPLES, MIN_VERIFICATION_TIMEOUT_MS, RUST_CI_PINNED_VERSION,
     RustCiDiscoveryInput, RustCiHostArchitecture, RustCiToolchainCapability,
+    VERIFICATION_TIMEOUT_P95_MULTIPLIER, VerificationLatencyWindow, VerificationTimeoutDecision,
+    VerificationTimeoutError, VerificationTimeoutKey, VerificationTimeoutPolicy,
+    VerificationTimeoutSource,
 };
-pub use forge_persistence::SwarmSettledOutboxEntry;
+pub use forge_wire::{RUST_CI_SANDBOX_MARKER_ENV, RUST_CI_SANDBOX_MARKER_VALUE};
+
+const _: () = {
+    assert!(
+        RUST_CI_SANDBOX_MARKER_ENV.len() == forge_execution::RUST_CI_SANDBOX_MARKER_ENV.len()
+            && RUST_CI_SANDBOX_MARKER_VALUE.len()
+                == forge_execution::RUST_CI_SANDBOX_MARKER_VALUE.len()
+    );
+};
+pub use forge_persistence::DagRunSettledOutboxEntry;
 pub use forge_workspace::{
-    DagSettlementJournalState, DagSettlementReceipt, NodeWorkspaceCompletedState,
-    NodeWorkspaceCompletionReceipt, NodeWorkspaceError, NodeWorkspaceReceipt,
-    SettlementJournalState, SwarmConvergenceOutcome, SwarmMemberOutputReceipt,
-    SwarmSettlementReceipt, SwarmWorkspaceError, SwarmWorkspaceReceipt,
+    CanonicalVerificationError, CanonicalVerificationWorktree, DagRunConvergenceOutcome,
+    DagRunMemberOutputReceipt, DagRunSettlementReceipt, DagRunWorkspaceError,
+    DagRunWorkspaceReceipt, DagSettlementJournalState, DagSettlementReceipt,
+    MAX_VERIFICATION_SLOT_FILE_BYTES, NodeWorkspaceCompletedState, NodeWorkspaceCompletionReceipt,
+    NodeWorkspaceError, NodeWorkspaceReceipt, SettlementJournalState, VerificationFileChange,
+    VerificationFileState, VerificationManifestEntry, VerificationPreimage,
 };
 pub use generated_artifact::{
     GeneratedArtifactAccessError, GeneratedArtifactInventory, GeneratedArtifactInventoryLimit,
@@ -267,9 +283,9 @@ pub type ActivitySupervisor = ForgeControlWorker;
 pub use dag_plan_readback::DagPlanReadbackRequest;
 pub use goal_mutation::{GoalMutationReadbackRequest, GoalMutationRequest};
 
-pub use swarm::{
-    MAX_SWARM_CONVERGENCE_CANDIDATES, SwarmConvergeRequest, SwarmConvergenceCandidate,
-    SwarmMaterializeHybridRequest, SwarmMemberCaptureRequest, SwarmPurgeRequest,
-    SwarmSettleOutcome, SwarmSettleRequest, SwarmSettlementGetRequest, SwarmSettlementView,
-    SwarmWorkspaceGetRequest, SwarmWorkspaceProvisionRequest,
+pub use dag_run::{
+    DagRunConvergeRequest, DagRunConvergenceCandidate, DagRunMemberCaptureRequest,
+    DagRunPurgeRequest, DagRunSettleOutcome, DagRunSettleRequest, DagRunSettlementGetRequest,
+    DagRunSettlementView, DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
+    MAX_DAG_RUN_CONVERGENCE_CANDIDATES,
 };

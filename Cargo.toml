@@ -2,6 +2,7 @@
 members = [
     "xtask",
     "crates/forge-domain",
+    "crates/forge-wire",
     "crates/forge-workspace",
     "crates/forge-execution",
     "crates/forge-persistence",

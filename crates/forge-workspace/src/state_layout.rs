@@ -198,6 +198,13 @@ impl WorkspaceStateLayout {
         self.state_root.join("state.sqlite3")
     }
 
+    /// Fixed per-workspace canonical verification worktree slot directory under
+    /// Forge-owned state. Keeping verification at one stable path per workspace
+    /// preserves Cargo/proc-macro path-sensitive build cache reuse across runs.
+    pub fn canonical_verification_worktree_dir(&self) -> PathBuf {
+        self.state_root.join("verification-worktree")
+    }
+
     /// Observe the canonical Workspace directory's stable device/inode identity.
     ///
     /// The fixed-width representation is built directly from Unix metadata
@@ -268,6 +275,13 @@ impl ExistingWorkspaceStateLayout {
 
     pub fn database_path(&self) -> PathBuf {
         self.state_root.join("state.sqlite3")
+    }
+
+    /// Fixed per-workspace canonical verification worktree slot directory under
+    /// Forge-owned state. Keeping verification at one stable path per workspace
+    /// preserves Cargo/proc-macro path-sensitive build cache reuse across runs.
+    pub fn canonical_verification_worktree_dir(&self) -> PathBuf {
+        self.state_root.join("verification-worktree")
     }
 
     pub fn diffs(&self) -> &Path {

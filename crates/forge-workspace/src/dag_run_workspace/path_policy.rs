@@ -1,4 +1,4 @@
-//! External Swarm worktree path confinement, `/Volumes/256.SSD/RustBuild` forbidden-root
+//! External DAG run worktree path confinement, `/Volumes/256.SSD/RustBuild` forbidden-root
 //! enforcement (lexical, normalized, and symlink-traversal), and `<workspace_root>`
 //! non-nesting validation.
 
@@ -6,21 +6,21 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use forge_domain::{SwarmMemberId, SwarmRunId, WorkspaceId};
+use forge_domain::{DagRunId, DagRunMemberId, WorkspaceId};
 
-use super::SwarmWorkspaceError;
+use super::DagRunWorkspaceError;
 use crate::ExistingWorkspaceStateLayout;
 use crate::dag_git_store::{WORKTREE_DIR_NAME, resolve_workspace_scope_segment};
 
-const DEFAULT_SWARM_WORKTREES_SUBDIR: &str = "heterarchy-forge-swarm-worktrees";
+const DEFAULT_DAG_RUN_WORKTREES_SUBDIR: &str = "heterarchy-forge-dag-run-worktrees";
 const FORBIDDEN_SSD_COMPONENTS: [&str; 3] = ["Volumes", "256.SSD", "RustBuild"];
 const MAX_SYMLINK_HOPS: usize = 40;
 
-pub(super) fn resolve_swarm_scope_dir(
+pub(super) fn resolve_dag_run_scope_dir(
     layout: &ExistingWorkspaceStateLayout,
     external_worktrees_root: Option<&Path>,
     workspace_id: Option<WorkspaceId>,
-) -> Result<PathBuf, SwarmWorkspaceError> {
+) -> Result<PathBuf, DagRunWorkspaceError> {
     let base_root = if let Some(root) = external_worktrees_root {
         validate_external_worktree_root(root, layout.workspace_root())?;
         root.to_path_buf()
@@ -31,7 +31,7 @@ pub(super) fn resolve_swarm_scope_dir(
         } else {
             ambient_tmp
         };
-        let candidate = safe_base.join(DEFAULT_SWARM_WORKTREES_SUBDIR);
+        let candidate = safe_base.join(DEFAULT_DAG_RUN_WORKTREES_SUBDIR);
         validate_external_worktree_root(&candidate, layout.workspace_root())?;
         candidate
     };
@@ -41,16 +41,16 @@ pub(super) fn resolve_swarm_scope_dir(
     Ok(scope_dir)
 }
 
-pub(super) fn resolve_swarm_external_worktree_path(
+pub(super) fn resolve_dag_run_external_worktree_path(
     layout: &ExistingWorkspaceStateLayout,
     external_worktrees_root: Option<&Path>,
     workspace_id: Option<WorkspaceId>,
-    swarm_run_id: SwarmRunId,
-    member_id: SwarmMemberId,
-) -> Result<PathBuf, SwarmWorkspaceError> {
-    let scope_dir = resolve_swarm_scope_dir(layout, external_worktrees_root, workspace_id)?;
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+) -> Result<PathBuf, DagRunWorkspaceError> {
+    let scope_dir = resolve_dag_run_scope_dir(layout, external_worktrees_root, workspace_id)?;
     let worktree_path = scope_dir
-        .join(swarm_run_id.to_string())
+        .join(dag_run_id.to_string())
         .join(member_id.to_string())
         .join(WORKTREE_DIR_NAME);
     validate_external_worktree_path(&worktree_path, layout.workspace_root())?;
@@ -60,15 +60,15 @@ pub(super) fn resolve_swarm_external_worktree_path(
 pub(super) fn validate_external_worktree_root(
     root: &Path,
     workspace_root: &Path,
-) -> Result<(), SwarmWorkspaceError> {
+) -> Result<(), DagRunWorkspaceError> {
     if !root.is_absolute() {
-        return Err(SwarmWorkspaceError::InvalidExternalWorktreeRoot {
+        return Err(DagRunWorkspaceError::InvalidExternalWorktreeRoot {
             path: root.to_path_buf(),
             reason: "external worktrees root must be an absolute path",
         });
     }
     if root.as_os_str().is_empty() {
-        return Err(SwarmWorkspaceError::InvalidExternalWorktreeRoot {
+        return Err(DagRunWorkspaceError::InvalidExternalWorktreeRoot {
             path: root.to_path_buf(),
             reason: "external worktrees root must not be empty",
         });
@@ -78,7 +78,7 @@ pub(super) fn validate_external_worktree_root(
     reject_forbidden_ssd_path(&canonical_root)?;
     let canonical_ws = resolve_path_with_existing_prefix(workspace_root)?;
     if is_same_or_child(root, workspace_root) || is_same_or_child(&canonical_root, &canonical_ws) {
-        return Err(SwarmWorkspaceError::WorktreeInsideWorkspaceRoot {
+        return Err(DagRunWorkspaceError::WorktreeInsideWorkspaceRoot {
             path: root.to_path_buf(),
             workspace_root: workspace_root.to_path_buf(),
         });
@@ -89,9 +89,9 @@ pub(super) fn validate_external_worktree_root(
 pub(super) fn validate_external_worktree_path(
     path: &Path,
     workspace_root: &Path,
-) -> Result<(), SwarmWorkspaceError> {
+) -> Result<(), DagRunWorkspaceError> {
     if !path.is_absolute() {
-        return Err(SwarmWorkspaceError::InvalidExternalWorktreeRoot {
+        return Err(DagRunWorkspaceError::InvalidExternalWorktreeRoot {
             path: path.to_path_buf(),
             reason: "worktree path must be absolute",
         });
@@ -105,7 +105,7 @@ pub(super) fn validate_external_worktree_path(
         || is_same_or_child(workspace_root, path)
         || is_same_or_child(&canonical_ws, &canonical_path)
     {
-        return Err(SwarmWorkspaceError::WorktreeInsideWorkspaceRoot {
+        return Err(DagRunWorkspaceError::WorktreeInsideWorkspaceRoot {
             path: path.to_path_buf(),
             workspace_root: workspace_root.to_path_buf(),
         });
@@ -122,9 +122,9 @@ fn is_same_or_child(candidate: &Path, parent: &Path) -> bool {
     }
 }
 
-fn reject_forbidden_ssd_path(path: &Path) -> Result<(), SwarmWorkspaceError> {
+fn reject_forbidden_ssd_path(path: &Path) -> Result<(), DagRunWorkspaceError> {
     if is_forbidden_ssd_path(path) {
-        return Err(SwarmWorkspaceError::ForbiddenSsdWorktreeRoot {
+        return Err(DagRunWorkspaceError::ForbiddenSsdWorktreeRoot {
             path: path.to_path_buf(),
         });
     }
@@ -203,7 +203,7 @@ fn normalize_lexical_absolute(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-fn resolve_path_with_existing_prefix(path: &Path) -> Result<PathBuf, SwarmWorkspaceError> {
+fn resolve_path_with_existing_prefix(path: &Path) -> Result<PathBuf, DagRunWorkspaceError> {
     let normalized = normalize_lexical_absolute(path).unwrap_or_else(|| path.to_path_buf());
     let mut suffix = Vec::new();
     let mut cursor = normalized.as_path();
@@ -226,8 +226,8 @@ fn resolve_path_with_existing_prefix(path: &Path) -> Result<PathBuf, SwarmWorksp
                 cursor = parent;
             }
             Err(source) => {
-                return Err(SwarmWorkspaceError::Io {
-                    context: "canonicalizing swarm external worktree path",
+                return Err(DagRunWorkspaceError::Io {
+                    context: "canonicalizing DAG run external worktree path",
                     source,
                 });
             }

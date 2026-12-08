@@ -1,5 +1,5 @@
 //! Roll-forward migration from legacy v40..=v77 multi-table `effect_fact_outbox_*`
-//! plus `.fact` binary sidecar files (`dag-settled-outbox/`, `swarm-settled-outbox/`)
+//! plus `.fact` binary sidecar files (`dag-settled-outbox/`, `dag-run-settled-outbox/`)
 //! into the single transactional v78 `effect_fact_outbox_entries` table.
 //!
 //! Filesystem reads of legacy `.fact` sidecars happen strictly BEFORE the SQLite
@@ -18,10 +18,10 @@ use std::path::{Path, PathBuf};
 use forge_domain::{
     ActivityId, ActivityLeaseRevision, AgentAssignmentId, AgentInstanceId, AgentInstanceRevision,
     AgentSessionId, ApprovalRequestId, ChangeSetId, ChangeSetRevision, ChangeSetState,
-    CheckpointId, DagNodeId, DagNodeRevision, DagRevisionNumber, DiffEvidenceState, DiffId,
-    DiffRevision, ExecutionId, ExecutionRevision, ExecutionState, FileMutationFailureCode,
+    CheckpointId, DagNodeId, DagNodeRevision, DagRevisionNumber, DagRunId, DiffEvidenceState,
+    DiffId, DiffRevision, ExecutionId, ExecutionRevision, ExecutionState, FileMutationFailureCode,
     GoalEvidenceRef, GoalId, GoalRevision, MAX_AGENT_ASSIGNMENT_SOURCES, RuntimeInstanceId,
-    SwarmRunId, TimestampMillis, VerificationInputFingerprint, VerificationInputId,
+    TimestampMillis, VerificationInputFingerprint, VerificationInputId,
     VerificationOutputFingerprint, VerificationOutputIntegrity, VerificationRunDisposition,
     WorkCreditBudget, WorkspaceId, WorkspaceRevision,
 };
@@ -43,16 +43,16 @@ use super::{
     EffectFactVerificationEvidence, ExecutionTerminalEffectFact, UUID_BYTES,
     WORKSPACE_SEQUENCE_INDEX_SQL, decode_uuid,
 };
-use crate::swarm_settled::{
-    SWARM_SETTLED_KIND, SwarmSettledEffectFact, SwarmSettledEffectFactParts,
+use crate::dag_run_settled::{
+    DAG_RUN_SETTLED_KIND, DagRunSettledEffectFact, DagRunSettledEffectFactParts,
 };
 
 const DAG_SETTLED_SUBDIR: &str = "dag-settled-outbox";
-const SWARM_SETTLED_SUBDIR: &str = "swarm-settled-outbox";
+const DAG_RUN_SETTLED_SUBDIR: &str = "dag-run-settled-outbox";
 const DAG_SETTLED_MAGIC: [u8; 8] = *b"FGDSFCT1";
-const SWARM_SETTLED_MAGIC: [u8; 8] = *b"FGSWFCT1";
+const DAG_RUN_SETTLED_MAGIC: [u8; 8] = *b"FGDRFCT1";
 const DAG_SETTLED_RECORD_LEN: usize = 209 + DIGEST_BYTES;
-const SWARM_SETTLED_RECORD_LEN: usize = 226 + DIGEST_BYTES;
+const DAG_RUN_SETTLED_RECORD_LEN: usize = 226 + DIGEST_BYTES;
 
 const LEGACY_CHILD_TABLES: [&str; 6] = [
     "effect_fact_outbox_assignment_submitted_source_ref",
@@ -200,7 +200,7 @@ fn entries_has_payload_column(connection: &Connection) -> Result<bool, EffectFac
 }
 
 /// Inspect a pre-v78 database BEFORE opening a write transaction and preload
-/// any existing `DAG_SETTLED_KIND=5` / `SWARM_SETTLED_KIND=6` `.fact` sidecar
+/// any existing `DAG_SETTLED_KIND=5` / `DAG_RUN_SETTLED_KIND=6` `.fact` sidecar
 /// files from disk so migration never performs filesystem I/O inside a SQLite
 /// write transaction.
 pub(crate) fn preload_legacy_settled_sidecars(
@@ -214,11 +214,11 @@ pub(crate) fn preload_legacy_settled_sidecars(
 
     if let Some(dir) = &state_dir {
         let dag_dir = dir.join(DAG_SETTLED_SUBDIR);
-        let swarm_dir = dir.join(SWARM_SETTLED_SUBDIR);
+        let dag_run_dir = dir.join(DAG_RUN_SETTLED_SUBDIR);
         ensure_confined_sidecar_dir_if_present(&dag_dir, "effect_fact.dag_settled_read")?;
-        ensure_confined_sidecar_dir_if_present(&swarm_dir, "effect_fact.swarm_settled_read")?;
+        ensure_confined_sidecar_dir_if_present(&dag_run_dir, "effect_fact.dag_run_settled_read")?;
         result.sidecar_dirs.push(dag_dir);
-        result.sidecar_dirs.push(swarm_dir);
+        result.sidecar_dirs.push(dag_run_dir);
     }
 
     if !table_exists(connection, "effect_fact_outbox_entries")?
@@ -249,12 +249,12 @@ pub(crate) fn preload_legacy_settled_sidecars(
                 "effect_fact.dag_settled_read",
                 "effect_fact.dag_settled_length",
             ),
-            SWARM_SETTLED_KIND => (
-                SWARM_SETTLED_SUBDIR,
-                SWARM_SETTLED_RECORD_LEN,
-                "effect_fact.swarm_settled_missing",
-                "effect_fact.swarm_settled_read",
-                "effect_fact.swarm_settled_length",
+            DAG_RUN_SETTLED_KIND => (
+                DAG_RUN_SETTLED_SUBDIR,
+                DAG_RUN_SETTLED_RECORD_LEN,
+                "effect_fact.dag_run_settled_missing",
+                "effect_fact.dag_run_settled_read",
+                "effect_fact.dag_run_settled_length",
             ),
             _ => continue,
         };
@@ -381,21 +381,21 @@ pub(crate) fn migrate_to_v78(
                 )?;
                 (EffectFact::DagSettled(Box::new(fact)), None)
             }
-            SWARM_SETTLED_KIND => {
+            DAG_RUN_SETTLED_KIND => {
                 let bytes = preloaded
                     .records
-                    .get(&(SWARM_SETTLED_KIND, sequence))
+                    .get(&(DAG_RUN_SETTLED_KIND, sequence))
                     .ok_or(EffectFactOutboxError::CorruptRecord(
-                        "effect_fact.swarm_settled_missing",
+                        "effect_fact.dag_run_settled_missing",
                     ))?;
-                let fact = decode_legacy_swarm_settled_sidecar(
+                let fact = decode_legacy_dag_run_settled_sidecar(
                     bytes,
                     sequence,
                     migration_id,
                     destination_id,
                     workspace_id,
                 )?;
-                (EffectFact::SwarmSettled(Box::new(fact)), None)
+                (EffectFact::DagRunSettled(Box::new(fact)), None)
             }
             _ => {
                 return Err(EffectFactOutboxError::CorruptRecord(
@@ -478,7 +478,7 @@ fn load_legacy_execution_terminal(
             ));
         }
     };
-    Ok(ExecutionTerminalEffectFact::from_parts(
+    Ok(ExecutionTerminalEffectFact::from_persisted_parts(
         ExecutionId::from_uuid(decode_uuid(&raw.0, "effect_fact.execution_id")?),
         ActivityId::from_uuid(decode_uuid(&raw.1, "effect_fact.activity_id")?),
         ExecutionRevision::new(raw.2)
@@ -571,7 +571,7 @@ fn decode_legacy_verification(
             "effect_fact.verification",
         ));
     }
-    Ok(Some(EffectFactVerificationEvidence::from_parts(
+    Ok(Some(EffectFactVerificationEvidence::from_persisted_parts(
         VerificationInputId::from_uuid(decode_uuid(
             &input_id,
             "effect_fact.verification_input_id",
@@ -679,7 +679,7 @@ fn load_legacy_change_set_terminal(
             ));
         }
     };
-    Ok(ChangeSetTerminalEffectFact::from_parts(
+    Ok(ChangeSetTerminalEffectFact::from_persisted_parts(
         ChangeSetId::from_uuid(decode_uuid(&raw.0, "effect_fact.change_set_id")?),
         workspace_id,
         WorkspaceRevision::new(raw.9)
@@ -748,7 +748,7 @@ fn load_legacy_assignment_offered(
             "effect_fact.workspace_id",
         ));
     }
-    Ok(AssignmentOfferedEffectFact::from_parts(
+    Ok(AssignmentOfferedEffectFact::from_persisted_parts(
         AgentAssignmentId::from_uuid(decode_uuid(&raw.0, "effect_fact.assignment_id")?),
         workspace_id,
         ActivityId::from_uuid(decode_uuid(&raw.2, "effect_fact.activity_id")?),
@@ -812,7 +812,7 @@ fn load_legacy_assignment_reviewed(
             Ok::<_, EffectFactOutboxError>(bytes)
         })
         .transpose()?;
-    Ok(AssignmentReviewedEffectFact::from_parts(
+    Ok(AssignmentReviewedEffectFact::from_persisted_parts(
         AgentAssignmentId::from_uuid(decode_uuid(&raw.0, "effect_fact.assignment_id")?),
         workspace_id,
         ActivityId::from_uuid(decode_uuid(&raw.2, "effect_fact.activity_id")?),
@@ -911,7 +911,7 @@ fn load_legacy_assignment_submitted(
             Ok::<_, EffectFactOutboxError>(bytes)
         })
         .transpose()?;
-    let fact = AssignmentSubmittedEffectFact::from_parts(
+    let fact = AssignmentSubmittedEffectFact::from_persisted_parts(
         AgentAssignmentId::from_uuid(decode_uuid(&raw.0, "effect_fact.assignment_id")?),
         workspace_id,
         ActivityId::from_uuid(decode_uuid(&raw.2, "effect_fact.activity_id")?),
@@ -1100,50 +1100,52 @@ fn decode_legacy_dag_settled_sidecar(
     let settled_at = TimestampMillis::new(reader.read_i64("effect_fact.settled_at")?)
         .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.settled_at"))?;
     reader.ensure_exhausted("effect_fact.dag_settled_trailing_bytes")?;
-    DagSettledEffectFact::from_parts(DagSettledEffectFactParts {
-        settlement_id,
-        workspace_id: expected_workspace_id,
-        activity_id,
-        goal_id,
-        goal_revision,
-        dag_revision,
-        settled_file_count,
-        settled_tree_digest,
-        coordinator_agent_id,
-        coordinator_session_id,
-        settled_at,
-    })
+    Ok(DagSettledEffectFact::from_parts(
+        DagSettledEffectFactParts {
+            settlement_id,
+            workspace_id: expected_workspace_id,
+            activity_id,
+            goal_id,
+            goal_revision,
+            dag_revision,
+            settled_file_count,
+            settled_tree_digest,
+            coordinator_agent_id,
+            coordinator_session_id,
+            settled_at,
+        },
+    )?)
 }
 
-fn decode_legacy_swarm_settled_sidecar(
+fn decode_legacy_dag_run_settled_sidecar(
     bytes: &[u8],
     expected_sequence: i64,
     expected_migration_id: Uuid,
     expected_destination_id: Uuid,
     expected_workspace_id: WorkspaceId,
-) -> Result<SwarmSettledEffectFact, EffectFactOutboxError> {
+) -> Result<DagRunSettledEffectFact, EffectFactOutboxError> {
     let mut reader = verify_legacy_sidecar_envelope(
         bytes,
         &LegacySidecarEnvelope {
-            expected_len: SWARM_SETTLED_RECORD_LEN,
-            magic: SWARM_SETTLED_MAGIC,
+            expected_len: DAG_RUN_SETTLED_RECORD_LEN,
+            magic: DAG_RUN_SETTLED_MAGIC,
             expected_sequence,
             expected_migration_id,
             expected_destination_id,
             expected_workspace_id,
-            checksum_err: "effect_fact.swarm_settled_checksum",
-            magic_err: "effect_fact.swarm_settled_magic",
-            envelope_err: "effect_fact.swarm_settled_envelope",
+            checksum_err: "effect_fact.dag_run_settled_checksum",
+            magic_err: "effect_fact.dag_run_settled_magic",
+            envelope_err: "effect_fact.dag_run_settled_envelope",
         },
     )?;
-    let settlement_id = reader.read_uuid("effect_fact.swarm_settlement_id")?;
+    let settlement_id = reader.read_uuid("effect_fact.dag_run_settlement_id")?;
     let activity_id = read_fixed_optional_uuid(
         &mut reader,
         "effect_fact.activity_flag",
         "effect_fact.activity_id",
     )?
     .map(ActivityId::from_uuid);
-    let swarm_run_id = SwarmRunId::from_uuid(reader.read_uuid("effect_fact.swarm_run_id")?);
+    let dag_run_id = DagRunId::from_uuid(reader.read_uuid("effect_fact.dag_run_id")?);
     let settled_file_count = reader.read_u64("effect_fact.settled_file_count")?;
     let settled_tree_digest = reader.read_digest("effect_fact.settled_tree_digest")?;
     let converged_diff_digest = reader.read_digest("effect_fact.converged_diff_digest")?;
@@ -1157,17 +1159,19 @@ fn decode_legacy_swarm_settled_sidecar(
     .map(AgentSessionId::from_uuid);
     let settled_at = TimestampMillis::new(reader.read_i64("effect_fact.settled_at")?)
         .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.settled_at"))?;
-    reader.ensure_exhausted("effect_fact.swarm_settled_trailing_bytes")?;
-    SwarmSettledEffectFact::from_parts(SwarmSettledEffectFactParts {
-        settlement_id,
-        workspace_id: expected_workspace_id,
-        activity_id,
-        swarm_run_id,
-        settled_file_count,
-        settled_tree_digest,
-        converged_diff_digest,
-        coordinator_agent_id,
-        coordinator_session_id,
-        settled_at,
-    })
+    reader.ensure_exhausted("effect_fact.dag_run_settled_trailing_bytes")?;
+    Ok(DagRunSettledEffectFact::from_parts(
+        DagRunSettledEffectFactParts {
+            settlement_id,
+            workspace_id: expected_workspace_id,
+            activity_id,
+            dag_run_id,
+            settled_file_count,
+            settled_tree_digest,
+            converged_diff_digest,
+            coordinator_agent_id,
+            coordinator_session_id,
+            settled_at,
+        },
+    )?)
 }

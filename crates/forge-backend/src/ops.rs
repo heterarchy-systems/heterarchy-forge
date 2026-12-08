@@ -6,7 +6,7 @@
 //! parsed transport DTO to exactly one existing forge-control capability and
 //! projects the typed result into a bounded JSON readback.
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -19,7 +19,7 @@ use forge_control::{
 use forge_domain::{
     ActivityId, DagNodeId, DagNodeRevision, DagRevisionNumber, ExecutionGrantRevision, ExecutionId,
     ExecutionRequestDigest, ForgeBackendId, GoalId, GoalRevision, OrchestrationIssuerId,
-    RuntimeInstanceId, TimestampMillis, WorkspaceId,
+    RuntimeInstanceId, TimestampMillis,
 };
 
 use crate::error::ForgeError;
@@ -37,6 +37,7 @@ mod binding_rejection;
 mod dag_node_receipt;
 mod dag_node_receipt_refs;
 mod dag_plan;
+pub mod dag_run;
 mod diff_inventory;
 pub mod effect_facts;
 pub mod evaluation_evidence;
@@ -56,316 +57,16 @@ pub mod queue_observation;
 pub mod queue_preference;
 pub mod recovery_leases;
 mod recovery_maintenance;
-pub mod swarm;
 
 #[cfg(test)]
 mod authority_metadata_tests;
 mod registry;
 
-/// One source for the closed operation names, parser and capability ordering.
-macro_rules! define_command_ops {
-    ($( $variant:ident => $name:literal, )+) => {
-        /// Closed operation set over existing Forge control capabilities.
-        #[must_use]
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        pub enum CommandOp {
-            $( $variant, )+
-        }
-
-        impl CommandOp {
-            /// Canonical operation string in the envelope and capability document.
-            pub const fn as_str(self) -> &'static str {
-                match self {
-                    $( Self::$variant => $name, )+
-                }
-            }
-
-            pub fn parse(value: &str) -> Option<Self> {
-                match value {
-                    $( $name => Some(Self::$variant), )+
-                    _ => None,
-                }
-            }
-
-            /// All supported operations in capability-document order.
-            pub const ALL: [Self; [$( stringify!($variant), )+].len()] = [
-                $( Self::$variant, )+
-            ];
-        }
-    };
-}
-
-define_command_ops! {
-    LocationRemovalProbe => "location.removal_probe",
-    LocationRemove => "location.remove",
-    RecoveryLeaseGet => "recovery.lease.get",
-    RecoveryMaintenanceRun => "recovery.maintenance.run",
-    RecoveryMaintenanceGet => "recovery.maintenance.get",
-    HomeTransferSourcePrepare => "home_transfer.source_prepare",
-    HomeTransferSourceAbortUnstarted => "home_transfer.source_abort_unstarted",
-    HomeTransferSourceGet => "home_transfer.source_get",
-    EvaluationManifestSeal => "evaluation.manifest.seal",
-    EvaluationManifestGet => "evaluation.manifest.get",
-    EvaluationT1Close => "evaluation.t1.close",
-    EvaluationT1Get => "evaluation.t1.get",
-    EvaluationReviewCutCreate => "evaluation.review_cut.create",
-    EvaluationReviewCutGet => "evaluation.review_cut.get",
-    EvaluationSubmissionReceiptGet => "evaluation.submission_receipt.get",
-    EvaluationReviewReceiptGet => "evaluation.review_receipt.get",
-    RecoveryLeaseClaim => "recovery.lease.claim",
-    RecoveryLeaseRenew => "recovery.lease.renew",
-    RecoveryLeaseRelease => "recovery.lease.release",
-    ActivityLeaseRenew => "activity.lease.renew",
-    ActivityLeaseRelease => "activity.lease.release",
-    ActivityLeaseRenewBatch => "activity.lease.renew_batch",
-    ActivityLeaseReleaseBatch => "activity.lease.release_batch",
-    AgentOperationsDelegate => "agent.operations.delegate",
-    AgentOperationsDelegationGet => "agent.operations.delegation_get",
-    AgentOperationsFreeze => "agent.operations.freeze",
-    AgentOperationsFreezeGet => "agent.operations.freeze_get",
-    AgentOperationsExport => "agent.operations.export",
-    AgentOperationsFreezeRelease => "agent.operations.freeze_release",
-    AgentBindingReserve => "agent.binding.reserve",
-    AgentBindingReservationGet => "agent.binding.reservation_get",
-    AgentBindingActivate => "agent.binding.activate",
-    AgentBindingActivationGet => "agent.binding.activation_get",
-    AgentBindingReject => "agent.binding.reject",
-    AgentBindingRejectionGet => "agent.binding.rejection_get",
-    AgentDepartureReconcile => "agent.departure.reconcile",
-    AgentDepartureReconciliationGet => "agent.departure.reconciliation_get",
-    ActivityGet => "activity.get",
-    ActivityClose => "activity.close",
-    QueueStatus => "queue.status",
-    WorkspaceQueueStatus => "workspace.queue.status",
-    WorkspaceQueueSettings => "workspace.queue.settings",
-    WorkspaceQueueSettingsReplace => "workspace.queue.settings.replace",
-    GoalList => "goal.list",
-    GoalDelete => "goal.delete",
-    GoalDeletePending => "goal.delete_pending",
-    EffectFactOutbox => "effect_fact.outbox",
-    LocationList => "location.list",
-    WorkspaceList => "workspace.list",
-    WorkspaceDiscover => "workspace.discover",
-    WorkspaceResolve => "workspace.resolve",
-    WorkspaceRegister => "workspace.register",
-    WorkspaceRegistrationProbe => "workspace.registration_probe",
-    WorkspaceInventory => "workspace.inventory",
-    ActivityList => "activity.list",
-    GoalRead => "goal.read",
-    DagReadCurrent => "dag.read_current",
-    NodeAssignmentRead => "node.assignment_read",
-    AgentAssignmentOfferSeal => "agent.assignment_offer_seal",
-    AgentAssignmentOfferSealGet => "agent.assignment_offer_seal_get",
-    NodeStart => "node.start",
-    NodeSealCandidate => "node.seal_candidate",
-    NodeComplete => "node.complete",
-    NodeWorkspace => "node.workspace",
-    DagNodeReceiptGet => "dag.node_receipt.get",
-    DagNodeReceiptRefsListCurrent => "dag.node_receipt_refs.list_current",
-    DagSettle => "dag.settle",
-    SwarmWorkspaceProvision => "swarm.workspace_provision",
-    SwarmWorkspaceGet => "swarm.workspace_get",
-    SwarmMemberCapture => "swarm.member_capture",
-    SwarmConverge => "swarm.converge",
-    SwarmSettle => "swarm.settle",
-    SwarmMaterializeHybrid => "swarm.materialize_hybrid",
-    SwarmSettlementGet => "swarm.settlement_get",
-    SwarmPurge => "swarm.purge",
-    CommandList => "command.list",
-    ExecutionBegin => "execution.begin",
-    ExecutionCancel => "execution.cancel",
-    ExecutionRead => "execution.read",
-    ExecutionOutput => "execution.output",
-    ExecutionWait => "execution.wait",
-    ExecutionGet => "execution.get",
-    DiffRead => "diff.read",
-    WriterLeaseAcquire => "writer_lease.acquire",
-    WriterLeaseRenew => "writer_lease.renew",
-    WriterLeaseRelease => "writer_lease.release",
-    WriterLeaseGet => "writer_lease.get",
-    WriterLeaseList => "writer_lease.list",
-    GoalCreate => "goal.create",
-    GoalRevise => "goal.revise",
-    GoalTransition => "goal.transition",
-    GoalComplete => "goal.complete",
-    GoalMutationReadback => "goal.mutation_readback",
-    GoalReview => "goal.review",
-    DagPlanCommit => "dag.plan_commit",
-    DagPlanReadback => "dag.plan_readback",
-    LocationRegister => "location.register",
-    LocationState => "location.state",
-    WorkspaceDoctor => "workspace.doctor",
-    VerificationProjection => "verification.projection",
-    ExecutionInventory => "execution.inventory",
-    ExecutionObserve => "execution.observe",
-    ActivityBootstrap => "activity.bootstrap",
-    ApprovalGet => "approval.get",
-    ApprovalApproveOnce => "approval.approve_once",
-    ApprovalReject => "approval.reject",
-    ApprovalPending => "approval.pending",
-    DiffList => "diff.list",
-    DiffInventory => "diff.inventory",
-    DiffDoctor => "diff.doctor",
-    DiffRetentionPlan => "diff.retention_plan",
-    DiffArtifactDoctor => "diff.artifact_doctor",
-    WriterLeaseRecoveryRelease => "writer_lease.recovery_release",
-    ActivitySuccessorCreate => "activity.successor_create",
-    ActivitySuccessorGet => "activity.successor_get",
-    ActivityCoordinatorGet => "activity.coordinator_get",
-    ActivityCoordinatorActorGet => "activity.coordinator_actor_get",
-    ActivityCoordinatorClaim => "activity.coordinator_claim",
-    AgentList => "agent.list",
-    AgentGetContext => "agent.get_context",
-    AgentCoordinationGet => "agent.coordination_get",
-    AgentInboxList => "agent.inbox_list",
-    AgentSetFocus => "agent.set_focus",
-    AgentPublishWork => "agent.publish_work",
-    AgentAssignmentMutate => "agent.assignment.mutate",
-    AgentAssignmentGet => "agent.assignment.get",
-    AgentAssignmentList => "agent.assignment.list",
-    CommandSubmit => "command.submit",
-}
-
-impl CommandOp {
-    /// Session-bound commands carry an Orchestration session identity and
-    /// require the Forge control session authority.
-    pub const fn requires_session_authority(self) -> bool {
-        matches!(
-            self,
-            Self::GoalDelete
-                | Self::AgentBindingReserve
-                | Self::AgentBindingReservationGet
-                | Self::AgentBindingActivate
-                | Self::AgentBindingActivationGet
-                | Self::AgentBindingReject
-                | Self::AgentBindingRejectionGet
-                | Self::AgentDepartureReconcile
-                | Self::AgentDepartureReconciliationGet
-                | Self::AgentAssignmentOfferSeal
-                | Self::AgentAssignmentOfferSealGet
-                | Self::NodeStart
-                | Self::NodeSealCandidate
-                | Self::NodeComplete
-                | Self::DagSettle
-                | Self::SwarmWorkspaceProvision
-                | Self::SwarmMemberCapture
-                | Self::SwarmConverge
-                | Self::SwarmSettle
-                | Self::SwarmMaterializeHybrid
-                | Self::SwarmPurge
-                | Self::ExecutionBegin
-                | Self::WriterLeaseAcquire
-                | Self::WriterLeaseRenew
-                | Self::WriterLeaseRelease
-                | Self::GoalCreate
-                | Self::GoalRevise
-                | Self::GoalTransition
-                | Self::GoalComplete
-                | Self::DagPlanCommit
-                | Self::ExecutionCancel
-                | Self::ExecutionRead
-                | Self::ExecutionGet
-                | Self::ExecutionWait
-                | Self::ExecutionOutput
-                | Self::ActivitySuccessorCreate
-                | Self::ActivityCoordinatorClaim
-                | Self::AgentInboxList
-                | Self::AgentSetFocus
-                | Self::AgentPublishWork
-                | Self::AgentAssignmentMutate
-                | Self::AgentAssignmentGet
-                | Self::AgentAssignmentList
-                | Self::CommandSubmit
-        )
-    }
-}
-
-/// Shared Workspace scope DTO. The scope is correlation data revalidated by
-/// forge-control; the adapter only decodes it.
-#[must_use]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ScopeDto {
-    pub workspace_id: Uuid,
-    pub workspace_revision: i64,
-    pub locator: LocatorDto,
-}
-
-/// Shared Activity attribution DTO.
-#[must_use]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ActivityDto {
-    pub activity_id: Uuid,
-    pub runtime_instance_id: Uuid,
-    pub observed_at_ms: i64,
-}
-
-#[must_use]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct LocatorDto {
-    pub location_id: Uuid,
-    pub expected_revision: i64,
-    pub relative_root: String,
-}
-
-/// Stable authenticated principal identity carried by command payloads.
-/// Raw bearer/access-token material never crosses this boundary; token and
-/// OAuth variants contain only their durable identity UUID. The flat object
-/// shape preserves borrowed `serde_json::Value` decoding without cloning the
-/// complete command payload.
-#[must_use]
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct PrincipalDto {
-    kind: PrincipalKindDto,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    token_id: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    grant_id: Option<Uuid>,
-}
-
-impl PrincipalDto {
-    pub(crate) fn from_domain(value: forge_domain::AuthenticatedPrincipal) -> Self {
-        match value {
-            forge_domain::AuthenticatedPrincipal::TrustedStdio => Self {
-                kind: PrincipalKindDto::TrustedStdio,
-                token_id: None,
-                grant_id: None,
-            },
-            forge_domain::AuthenticatedPrincipal::DirectToken(id) => Self {
-                kind: PrincipalKindDto::DirectToken,
-                token_id: Some(id.into_uuid()),
-                grant_id: None,
-            },
-            forge_domain::AuthenticatedPrincipal::OAuthGrant(id) => Self {
-                kind: PrincipalKindDto::OAuthGrant,
-                token_id: None,
-                grant_id: Some(id.into_uuid()),
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum PrincipalKindDto {
-    TrustedStdio,
-    DirectToken,
-    #[serde(rename = "oauth_grant")]
-    OAuthGrant,
-}
-
-/// Session actor identity inside session-bound payloads.
-#[must_use]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct SessionActorDto {
-    pub session_id: Uuid,
-    pub principal: PrincipalDto,
-    pub workspace_id: Uuid,
-}
+pub use forge_wire::ops::{
+    ActivityDto, CommandOp, LocatorDto, PrincipalDto, ScopeDto, SessionActorDto, encode_hex,
+    encode_principal, encode_principal_json,
+};
+pub use forge_wire::parse_agent_assignment_mutate_payload;
 
 /// One typed command ready for the bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -525,9 +226,9 @@ pub enum Command {
         request_id: Uuid,
         request: DagSettleRequest,
     },
-    Swarm {
+    DagRun {
         request_id: Uuid,
-        request: Box<swarm::SwarmCommand>,
+        request: Box<dag_run::DagRunCommand>,
     },
     CommandList {
         request_id: Uuid,
@@ -814,7 +515,7 @@ impl Command {
             | Self::DagNodeReceiptGet { request_id, .. }
             | Self::DagNodeReceiptRefsListCurrent { request_id, .. }
             | Self::DagSettle { request_id, .. }
-            | Self::Swarm { request_id, .. }
+            | Self::DagRun { request_id, .. }
             | Self::CommandList { request_id, .. }
             | Self::ExecutionBegin { request_id, .. }
             | Self::ExecutionCancel { request_id, .. }
@@ -961,8 +662,8 @@ impl Command {
         if let Self::GoalDelete { request, .. } = self {
             return Some(crate::error::ReadbackHint::goal_deletion(request.request));
         }
-        if let Self::Swarm { request, .. } = self {
-            return swarm::readback_hint(request);
+        if let Self::DagRun { request, .. } = self {
+            return dag_run::readback_hint(request);
         }
         if let Self::GoalMutation { request, .. } = self {
             let command = &request.command;
@@ -1059,7 +760,7 @@ impl Command {
             Self::DagNodeReceiptGet { .. } => CommandOp::DagNodeReceiptGet,
             Self::DagNodeReceiptRefsListCurrent { .. } => CommandOp::DagNodeReceiptRefsListCurrent,
             Self::DagSettle { .. } => CommandOp::DagSettle,
-            Self::Swarm { request, .. } => request.op(),
+            Self::DagRun { request, .. } => request.op(),
             Self::CommandList { .. } => CommandOp::CommandList,
             Self::ExecutionBegin { .. } => CommandOp::ExecutionBegin,
             Self::ExecutionCancel { .. } => CommandOp::ExecutionCancel,
@@ -1282,16 +983,15 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
             request: dag_node_receipt_refs::parse(request_id, payload)?,
         }),
         CommandOp::DagSettle => parse_dag_settle(request_id, payload),
-        CommandOp::SwarmWorkspaceProvision
-        | CommandOp::SwarmWorkspaceGet
-        | CommandOp::SwarmMemberCapture
-        | CommandOp::SwarmConverge
-        | CommandOp::SwarmSettle
-        | CommandOp::SwarmMaterializeHybrid
-        | CommandOp::SwarmSettlementGet
-        | CommandOp::SwarmPurge => Ok(Command::Swarm {
+        CommandOp::DagRunWorkspaceProvision
+        | CommandOp::DagRunWorkspaceGet
+        | CommandOp::DagRunMemberCapture
+        | CommandOp::DagRunConverge
+        | CommandOp::DagRunSettle
+        | CommandOp::DagRunSettlementGet
+        | CommandOp::DagRunPurge => Ok(Command::DagRun {
             request_id,
-            request: Box::new(swarm::parse(op, payload)?),
+            request: Box::new(dag_run::parse(op, payload)?),
         }),
         CommandOp::CommandList => parse_command_list(request_id, payload),
         CommandOp::ExecutionBegin
@@ -2116,7 +1816,7 @@ fn execute_on_bridge_inner(
             dag_node_receipt_refs::execute(client, request)
         }
         Command::DagSettle { request, .. } => execute_dag_settle(client, request),
-        Command::Swarm { request, .. } => swarm::execute(client, request),
+        Command::DagRun { request, .. } => dag_run::execute(client, request),
         Command::CommandList { request, .. } => execute_command_list(client, request),
         Command::ExecutionBegin { request, .. } => {
             execution::execute_begin(client, approval, backend_id, issuer, request)
@@ -2946,19 +2646,7 @@ pub(super) fn forge_error_of_client(error: &forge_control::ControlClientError) -
 }
 
 pub(crate) fn decode_scope(scope: &ScopeDto) -> Result<ResolvedWorkspaceScope, ForgeError> {
-    let locator = forge_control::WorkspaceLocator::new(
-        forge_domain::LocationId::from_uuid(scope.locator.location_id),
-        forge_domain::LocationRevision::new(scope.locator.expected_revision)
-            .map_err(|_| ForgeError::invalid_input("scope location revision is invalid"))?,
-        std::path::Path::new(scope.locator.relative_root.as_str()),
-    )
-    .map_err(|_| ForgeError::invalid_input("scope locator is invalid"))?;
-    Ok(ResolvedWorkspaceScope::from_observation(
-        WorkspaceId::from_uuid(scope.workspace_id),
-        forge_domain::WorkspaceRevision::new(scope.workspace_revision)
-            .map_err(|_| ForgeError::invalid_input("scope revision is invalid"))?,
-        locator,
-    ))
+    forge_wire::ops::decode_scope(scope).map_err(|error| ForgeError::invalid_input(error.message()))
 }
 
 pub(crate) fn scope_json(scope: &ResolvedWorkspaceScope) -> Result<serde_json::Value, ForgeError> {
@@ -3049,24 +2737,8 @@ fn decode_approval_activity(
 pub(super) fn decode_principal(
     principal: &PrincipalDto,
 ) -> Result<forge_domain::AuthenticatedPrincipal, ForgeError> {
-    match (principal.kind, principal.token_id, principal.grant_id) {
-        (PrincipalKindDto::TrustedStdio, None, None) => {
-            Ok(forge_domain::AuthenticatedPrincipal::TrustedStdio)
-        }
-        (PrincipalKindDto::DirectToken, Some(token_id), None) if !token_id.is_nil() => {
-            Ok(forge_domain::AuthenticatedPrincipal::DirectToken(
-                forge_domain::DirectTokenId::from_uuid(token_id),
-            ))
-        }
-        (PrincipalKindDto::OAuthGrant, None, Some(grant_id)) if !grant_id.is_nil() => {
-            Ok(forge_domain::AuthenticatedPrincipal::OAuthGrant(
-                forge_domain::OAuthGrantId::from_uuid(grant_id),
-            ))
-        }
-        _ => Err(ForgeError::invalid_input(
-            "principal identity fields do not match principal kind",
-        )),
-    }
+    forge_wire::ops::decode_principal(principal)
+        .map_err(|error| ForgeError::invalid_input(error.message()))
 }
 
 fn decode_location_revision(value: i64) -> Result<forge_domain::LocationRevision, ForgeError> {
@@ -3075,7 +2747,8 @@ fn decode_location_revision(value: i64) -> Result<forge_domain::LocationRevision
 }
 
 pub(super) fn decode_goal_revision(value: i64) -> Result<GoalRevision, ForgeError> {
-    GoalRevision::new(value).map_err(|_| ForgeError::invalid_input("goal revision is invalid"))
+    forge_wire::ops::decode_goal_revision(value)
+        .map_err(|error| ForgeError::invalid_input(error.message()))
 }
 
 fn decode_grant_revision(value: i64) -> Result<ExecutionGrantRevision, ForgeError> {
@@ -3084,7 +2757,8 @@ fn decode_grant_revision(value: i64) -> Result<ExecutionGrantRevision, ForgeErro
 }
 
 pub(super) fn decode_dag_revision(value: i64) -> Result<DagRevisionNumber, ForgeError> {
-    DagRevisionNumber::new(value).map_err(|_| ForgeError::invalid_input("dag revision is invalid"))
+    forge_wire::ops::decode_dag_revision(value)
+        .map_err(|error| ForgeError::invalid_input(error.message()))
 }
 
 fn decode_node_revision(value: i64) -> Result<DagNodeRevision, ForgeError> {
@@ -3092,7 +2766,8 @@ fn decode_node_revision(value: i64) -> Result<DagNodeRevision, ForgeError> {
 }
 
 pub(super) fn decode_timestamp(value: i64) -> Result<TimestampMillis, ForgeError> {
-    TimestampMillis::new(value).map_err(|_| ForgeError::invalid_input("timestamp is invalid"))
+    forge_wire::ops::decode_timestamp(value)
+        .map_err(|error| ForgeError::invalid_input(error.message()))
 }
 
 fn decode_sequence(value: u64) -> Result<forge_domain::ExecutionOutputSequence, ForgeError> {
@@ -3125,42 +2800,6 @@ fn decode_catalog_fingerprint(
     ))
 }
 
-pub(crate) fn encode_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(HEX[usize::from(byte >> 4)] as char);
-        encoded.push(HEX[usize::from(byte & 0x0f)] as char);
-    }
-    encoded
-}
-
 pub(crate) fn decode_hex(value: &str) -> Result<Vec<u8>, ForgeError> {
-    let bytes = value.as_bytes();
-    let (pairs, remainder) = bytes.as_chunks::<2>();
-    if !remainder.is_empty() {
-        return Err(ForgeError::invalid_input(
-            "hex encoding must have even length",
-        ));
-    }
-    let mut decoded = Vec::with_capacity(pairs.len());
-    for pair in pairs {
-        let Some(high) = hex_nibble(pair[0]) else {
-            return Err(ForgeError::invalid_input("hex encoding is invalid"));
-        };
-        let Some(low) = hex_nibble(pair[1]) else {
-            return Err(ForgeError::invalid_input("hex encoding is invalid"));
-        };
-        decoded.push((high << 4) | low);
-    }
-    Ok(decoded)
-}
-
-const fn hex_nibble(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
+    forge_wire::ops::decode_hex(value).map_err(|error| ForgeError::invalid_input(error.message()))
 }

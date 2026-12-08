@@ -1,5 +1,5 @@
 //! Compile-time validated static SQL definitions for single-table `effect_fact_outbox_entries`
-//! settlement queries (`DAG_SETTLED_KIND = 5` and `SWARM_SETTLED_KIND = 6`).
+//! settlement queries (`DAG_SETTLED_KIND = 5` and `DAG_RUN_SETTLED_KIND = 6`).
 
 /// Zero-cost compile-time validated static SQL wrapper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

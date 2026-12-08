@@ -1,8 +1,8 @@
 //! Durable persistence adapters for Heterarchy Forge.
 
 mod agent_session_catalog;
+mod dag_run_settled;
 mod global_registry;
-mod swarm_settled;
 mod workspace_activity_successors;
 mod workspace_admission_envelopes;
 mod workspace_agent_assignments;
@@ -65,14 +65,14 @@ pub use agent_session_catalog::{
     AGENT_SESSION_APPLICATION_ID, AGENT_SESSION_SCHEMA_VERSION, AgentSessionCatalog,
     AgentSessionCatalogError,
 };
+pub use dag_run_settled::{
+    DAG_RUN_SETTLED_KIND, DagRunSettledEffectFact, DagRunSettledEffectFactParts,
+    DagRunSettledOutboxEntry, MAX_DAG_RUN_SETTLED_QUERY_LIMIT, enqueue_dag_run_settled,
+    query_dag_run_settled,
+};
 pub use forge_domain::AuthorizedExecutionRead;
 pub use forge_domain::{AgentBindingRejectionReceipt, AgentBindingRejectionRequest};
 pub use global_registry::{GlobalRegistry, RegistryError, RegistryHealth};
-pub use swarm_settled::{
-    MAX_SWARM_SETTLED_QUERY_LIMIT, SWARM_SETTLED_KIND, SwarmSettledEffectFact,
-    SwarmSettledEffectFactParts, SwarmSettledOutboxEntry, enqueue_swarm_settled,
-    query_swarm_settled,
-};
 pub use workspace_activity_successors::ActivitySuccessorStoreError;
 pub use workspace_admission_envelopes::{
     AdmissionConsumeOutcome, AdmissionEnvelopeConsumption, AdmissionEnvelopeError,

@@ -1,29 +1,27 @@
-//! Isolated Swarm member workspace provisioning (`Inherit`, `Share`, `Branch`),
-//! deterministic 3-way merge convergence, and crash-safe canonical/hybrid
-//! settlement (`StandaloneSwarm` vs `DagNodeHybrid`).
+//! Isolated DAG run member workspace provisioning (`Inherit`, `Share`, `Branch`),
+//! deterministic 3-way merge convergence, and crash-safe Preimage-CAS workspace
+//! settlement.
 //!
 //! Architecture & Isolation Boundaries:
 //! - **Bare Git Store (`dag-store.git`)**:
 //!   Reuses `<workspace_root>/.heterarchy-forge/artifacts/node-workspaces/dag-store.git`
-//!   with Swarm-scoped refs `refs/forge/swarm/<swarm_run_id>/base`,
-//!   `refs/forge/swarm/<swarm_run_id>/member/<member_id>`, and
-//!   `refs/forge/swarm/<swarm_run_id>/converged`.
+//!   with DAG-run-scoped refs `refs/forge/dag-run/<dag_run_id>/base`,
+//!   `refs/forge/dag-run/<dag_run_id>/member/<member_id>`, and
+//!   `refs/forge/dag-run/<dag_run_id>/converged`.
 //! - **External Runtime Worktrees**:
 //!   Always materialized outside `<workspace_root>` and strictly forbidden under
 //!   `/Volumes/256.SSD/RustBuild` (checked lexically, normalized, and across symlinks).
 //! - **Modes**:
 //!   - `Inherit`: read/verify-only view pinned to a baseline or candidate tree; refuses
-//!     `capture_member_output` if any file mutated and never emits divergent output commits.
+//!     `capture_dag_run_member_output` if any file mutated and never emits divergent output commits.
 //!   - `Share`: isolated external worktree backed by `dag-store.git` member ref.
 //!   - `Branch`: isolated standalone Git clone with independent `.git` metadata outside
 //!     `<workspace_root>`, importing the resulting tree into `dag-store.git` on capture.
 //! - **Settlement**:
-//!   - `StandaloneSwarm`: enforces `Preimage CAS` against `baseline_tree_blake3`, writes
-//!     crash-safe `Prepared -> Applied` journal at
-//!     `.heterarchy-forge/recovery/swarm-settlements/<swarm_run_id>/settlement.journal`,
-//!     and atomically applies the converged tree to `<workspace_root>`.
-//!   - `DagNodeHybrid`: materializes into the owning DAG node's isolated worktree
-//!     without mutating `<workspace_root>` directly.
+//!   Enforces `Preimage CAS` against `baseline_tree_blake3`, writes a crash-safe
+//!   `Prepared -> Applied` journal at
+//!   `.heterarchy-forge/recovery/dag-run-settlements/<dag_run_id>/settlement.journal`,
+//!   and atomically applies the converged tree to `<workspace_root>`.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -32,8 +30,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use forge_domain::{DagNodeId, DagRevisionNumber, GoalId, TimestampMillis, WorkspaceId};
-pub use forge_domain::{SwarmMemberId, SwarmRunId, SwarmSettlementTarget, SwarmWorkspaceMode};
+pub use forge_domain::{DagRunId, DagRunMemberId, DagRunWorkspaceMode};
+use forge_domain::{TimestampMillis, WorkspaceId};
 use thiserror::Error;
 
 pub use crate::dag_git_store::SettlementJournalState;
@@ -42,14 +40,12 @@ use crate::dag_git_store::{
     apply_candidate_to_dir, checkout_commit_to_dir, commit_manifest_from_dir,
     commit_manifest_store_path, compute_manifest_delta, create_git_commit, dag_git_store_dir,
     delete_git_ref, diff_manifest_paths, encode_tree_manifest_file, ensure_dag_git_store,
-    find_drifted_paths, next_staging_nonce, parse_tree_manifest_file, run_git_in_workdir,
-    run_git_merge_base_all, run_git_merge_tree, scan_tree_entries, three_way_merge_manifests,
-    update_git_ref, write_atomic_file,
+    find_drifted_paths, next_staging_nonce, parse_tree_manifest_file,
+    reject_external_worktree_scratch_target, run_git_in_workdir, run_git_merge_base_all,
+    run_git_merge_tree, scan_tree_entries, three_way_merge_manifests, update_git_ref,
+    write_atomic_file,
 };
-use crate::{
-    ExistingWorkspaceStateLayout, FORGE_GIT_PROGRAM, NodeWorkspaceError, StateLayoutError,
-    inspect_node_workspace,
-};
+use crate::{ExistingWorkspaceStateLayout, FORGE_GIT_PROGRAM, StateLayoutError};
 
 mod manifests;
 mod path_policy;
@@ -59,47 +55,43 @@ mod tests;
 
 use manifests::{
     COMPLETED_MANIFEST_NAME, HANDOFF_MANIFEST_NAME, baseline_manifest_path,
-    compute_transition_diff_digest_for_paths, encode_baseline_manifest, encode_completed_manifest,
-    encode_handoff_manifest, encode_settlement_journal, member_metadata_dir,
-    parse_baseline_manifest, parse_completed_manifest, parse_handoff_manifest,
-    parse_settlement_journal, swarm_base_ref, swarm_converged_ref, swarm_member_ref,
-    swarm_run_metadata_dir, swarm_settlement_dir,
+    compute_transition_diff_digest_for_paths, dag_run_base_ref, dag_run_converged_ref,
+    dag_run_member_ref, dag_run_metadata_dir, dag_run_settlement_dir, encode_baseline_manifest,
+    encode_completed_manifest, encode_handoff_manifest, encode_settlement_journal,
+    member_metadata_dir, parse_baseline_manifest, parse_completed_manifest, parse_handoff_manifest,
+    parse_settlement_journal,
 };
 use path_policy::{
-    resolve_swarm_external_worktree_path, resolve_swarm_scope_dir, validate_external_worktree_path,
+    resolve_dag_run_external_worktree_path, resolve_dag_run_scope_dir,
+    validate_external_worktree_path,
 };
 
-/// Durable receipt describing a provisioned isolated workspace for one Swarm member.
+/// Durable receipt describing a provisioned isolated workspace for one DAG run member.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SwarmWorkspaceReceipt {
-    swarm_run_id: SwarmRunId,
-    member_id: SwarmMemberId,
-    mode: SwarmWorkspaceMode,
-    target: SwarmSettlementTarget,
+pub struct DagRunWorkspaceReceipt {
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+    mode: DagRunWorkspaceMode,
     worktree_path: PathBuf,
     provisioned_at: TimestampMillis,
     initial_tree_blake3: String,
     initial_file_count: u64,
     input_commit_oid: String,
-    completed: Option<SwarmMemberOutputReceipt>,
+    completed: Option<DagRunMemberOutputReceipt>,
 }
 
-impl SwarmWorkspaceReceipt {
-    pub const fn swarm_run_id(&self) -> SwarmRunId {
-        self.swarm_run_id
+impl DagRunWorkspaceReceipt {
+    pub const fn dag_run_id(&self) -> DagRunId {
+        self.dag_run_id
     }
 
-    pub const fn member_id(&self) -> SwarmMemberId {
+    pub const fn member_id(&self) -> DagRunMemberId {
         self.member_id
     }
 
-    pub const fn mode(&self) -> SwarmWorkspaceMode {
+    pub const fn mode(&self) -> DagRunWorkspaceMode {
         self.mode
-    }
-
-    pub const fn target(&self) -> SwarmSettlementTarget {
-        self.target
     }
 
     pub fn worktree_path(&self) -> &Path {
@@ -122,18 +114,18 @@ impl SwarmWorkspaceReceipt {
         &self.input_commit_oid
     }
 
-    pub const fn completed(&self) -> Option<&SwarmMemberOutputReceipt> {
+    pub const fn completed(&self) -> Option<&DagRunMemberOutputReceipt> {
         self.completed.as_ref()
     }
 }
 
-/// Sealed capture receipt for one Swarm member's isolated workspace output.
+/// Sealed capture receipt for one DAG run member's isolated workspace output.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SwarmMemberOutputReceipt {
-    swarm_run_id: SwarmRunId,
-    member_id: SwarmMemberId,
-    mode: SwarmWorkspaceMode,
+pub struct DagRunMemberOutputReceipt {
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+    mode: DagRunWorkspaceMode,
     input_commit_oid: String,
     output_commit_oid: String,
     initial_tree_blake3: String,
@@ -144,16 +136,16 @@ pub struct SwarmMemberOutputReceipt {
     captured_at: TimestampMillis,
 }
 
-impl SwarmMemberOutputReceipt {
-    pub const fn swarm_run_id(&self) -> SwarmRunId {
-        self.swarm_run_id
+impl DagRunMemberOutputReceipt {
+    pub const fn dag_run_id(&self) -> DagRunId {
+        self.dag_run_id
     }
 
-    pub const fn member_id(&self) -> SwarmMemberId {
+    pub const fn member_id(&self) -> DagRunMemberId {
         self.member_id
     }
 
-    pub const fn mode(&self) -> SwarmWorkspaceMode {
+    pub const fn mode(&self) -> DagRunWorkspaceMode {
         self.mode
     }
 
@@ -190,10 +182,10 @@ impl SwarmMemberOutputReceipt {
     }
 }
 
-/// Typed outcome of deterministic 3-way merge convergence across Swarm member outputs.
+/// Typed outcome of deterministic 3-way merge convergence across DAG run member outputs.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SwarmConvergenceOutcome {
+pub enum DagRunConvergenceOutcome {
     Converged {
         converged_commit_oid: String,
         converged_tree_blake3: String,
@@ -201,7 +193,7 @@ pub enum SwarmConvergenceOutcome {
         changed_files: Vec<String>,
     },
     Conflict {
-        conflicting_member_id: SwarmMemberId,
+        conflicting_member_id: DagRunMemberId,
         details: Vec<String>,
     },
 }
@@ -211,14 +203,12 @@ pub fn is_forbidden_ssd_worktree_path(path: &Path) -> bool {
     path_policy::is_forbidden_ssd_path(path)
 }
 
-/// Receipt emitted by `settle_standalone_swarm_workspace` or
-/// `materialize_dag_node_hybrid_swarm_workspace` and read back by `inspect_swarm_settlement`.
+/// Receipt emitted by `settle_dag_run_workspace` and read back by `inspect_dag_run_settlement`.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SwarmSettlementReceipt {
+pub struct DagRunSettlementReceipt {
     settlement_id: String,
-    swarm_run_id: SwarmRunId,
-    target: SwarmSettlementTarget,
+    dag_run_id: DagRunId,
     state: SettlementJournalState,
     settled_at: TimestampMillis,
     baseline_commit_oid: String,
@@ -231,17 +221,13 @@ pub struct SwarmSettlementReceipt {
     deleted_paths: Vec<String>,
 }
 
-impl SwarmSettlementReceipt {
+impl DagRunSettlementReceipt {
     pub fn settlement_id(&self) -> &str {
         &self.settlement_id
     }
 
-    pub const fn swarm_run_id(&self) -> SwarmRunId {
-        self.swarm_run_id
-    }
-
-    pub const fn target(&self) -> SwarmSettlementTarget {
-        self.target
+    pub const fn dag_run_id(&self) -> DagRunId {
+        self.dag_run_id
     }
 
     pub const fn state(&self) -> SettlementJournalState {
@@ -285,32 +271,32 @@ impl SwarmSettlementReceipt {
     }
 }
 
-/// Typed failure modes for Swarm workspace isolation, capture, convergence, and settlement.
+/// Typed failure modes for DAG run workspace isolation, capture, convergence, and settlement.
 #[derive(Debug, Error)]
-pub enum SwarmWorkspaceError {
-    #[error("swarm workspace I/O failed during {context}: {source}")]
+pub enum DagRunWorkspaceError {
+    #[error("DAG run workspace I/O failed during {context}: {source}")]
     Io {
         context: &'static str,
         #[source]
         source: io::Error,
     },
-    #[error("swarm workspace Git operation failed during {context}: {detail}")]
+    #[error("DAG run workspace Git operation failed during {context}: {detail}")]
     GitCommandFailed {
         context: &'static str,
         detail: String,
     },
-    #[error("swarm workspace manifest at {} is corrupt: {reason}", path.display())]
+    #[error("DAG run workspace manifest at {} is corrupt: {reason}", path.display())]
     CorruptManifest { path: PathBuf, reason: &'static str },
-    #[error("swarm workspace relative path {path:?} is invalid")]
+    #[error("DAG run workspace relative path {path:?} is invalid")]
     InvalidRelativePath { path: String },
     #[error(
-        "unsupported filesystem entry {path:?} in swarm workspace tree (symlinks and special files are forbidden)"
+        "unsupported filesystem entry {path:?} in DAG run workspace tree (symlinks, hardlinks, cross-device, oversized, reserved, and special entries are forbidden)"
     )]
     UnsupportedWorkspaceEntry { path: String },
-    #[error("swarm runtime worktree root {} is forbidden under /Volumes/256.SSD/RustBuild", path.display())]
+    #[error("DAG run runtime worktree root {} is forbidden under /Volumes/256.SSD/RustBuild", path.display())]
     ForbiddenSsdWorktreeRoot { path: PathBuf },
     #[error(
-        "swarm runtime worktree path {} must remain outside workspace root {}",
+        "DAG run runtime worktree path {} must remain outside workspace root {}",
         path.display(),
         workspace_root.display()
     )]
@@ -318,102 +304,78 @@ pub enum SwarmWorkspaceError {
         path: PathBuf,
         workspace_root: PathBuf,
     },
-    #[error("swarm external worktree root {} is invalid: {reason}", path.display())]
+    #[error("DAG run external worktree root {} is invalid: {reason}", path.display())]
     InvalidExternalWorktreeRoot { path: PathBuf, reason: &'static str },
-    #[error("swarm run {swarm_run_id} has no pinned baseline")]
-    BaselineNotPinned { swarm_run_id: SwarmRunId },
-    #[error("swarm run {swarm_run_id} settlement target does not match pinned baseline")]
-    TargetMismatch { swarm_run_id: SwarmRunId },
-    #[error("swarm member {member_id} for run {swarm_run_id} was not provisioned")]
+    #[error("DAG run {dag_run_id} has no pinned baseline")]
+    BaselineNotPinned { dag_run_id: DagRunId },
+    #[error("DAG run member {member_id} for run {dag_run_id} was not provisioned")]
     MemberWorkspaceNotProvisioned {
-        swarm_run_id: SwarmRunId,
-        member_id: SwarmMemberId,
+        dag_run_id: DagRunId,
+        member_id: DagRunMemberId,
     },
     #[error(
-        "swarm member {member_id} for run {swarm_run_id} was provisioned as {expected}, cannot re-provision as {actual}"
+        "DAG run member {member_id} for run {dag_run_id} was provisioned as {expected}, cannot re-provision as {actual}"
     )]
     MemberModeMismatch {
-        swarm_run_id: SwarmRunId,
-        member_id: SwarmMemberId,
-        expected: SwarmWorkspaceMode,
-        actual: SwarmWorkspaceMode,
+        dag_run_id: DagRunId,
+        member_id: DagRunMemberId,
+        expected: DagRunWorkspaceMode,
+        actual: DagRunWorkspaceMode,
     },
     #[error(
-        "swarm Inherit member {member_id} for run {swarm_run_id} mutated read-only view on paths {changed_paths:?}"
+        "DAG run Inherit member {member_id} for run {dag_run_id} mutated read-only view on paths {changed_paths:?}"
     )]
     InheritWorkspaceMutated {
-        swarm_run_id: SwarmRunId,
-        member_id: SwarmMemberId,
+        dag_run_id: DagRunId,
+        member_id: DagRunMemberId,
         changed_paths: Vec<String>,
     },
     #[error(
-        "swarm Inherit member {member_id} for run {swarm_run_id} cannot contribute candidate commits to convergence"
+        "DAG run Inherit member {member_id} for run {dag_run_id} cannot contribute candidate commits to convergence"
     )]
     InheritCannotContributeCandidate {
-        swarm_run_id: SwarmRunId,
-        member_id: SwarmMemberId,
+        dag_run_id: DagRunId,
+        member_id: DagRunMemberId,
     },
     #[error(
-        "swarm convergence for run {swarm_run_id} requires at least one Share or Branch candidate"
+        "DAG run convergence for run {dag_run_id} requires at least one Share or Branch candidate"
     )]
-    EmptyConvergenceCandidates { swarm_run_id: SwarmRunId },
+    EmptyConvergenceCandidates { dag_run_id: DagRunId },
     #[error(
-        "swarm convergence for run {swarm_run_id} received duplicate candidate member {member_id}"
+        "DAG run convergence for run {dag_run_id} received duplicate candidate member {member_id}"
     )]
     DuplicateConvergenceMember {
-        swarm_run_id: SwarmRunId,
-        member_id: SwarmMemberId,
+        dag_run_id: DagRunId,
+        member_id: DagRunMemberId,
     },
-    #[error("swarm convergence candidate {member_id} for run {swarm_run_id} is invalid: {reason}")]
+    #[error("DAG run convergence candidate {member_id} for run {dag_run_id} is invalid: {reason}")]
     ConvergenceCandidateMismatch {
-        swarm_run_id: SwarmRunId,
-        member_id: SwarmMemberId,
+        dag_run_id: DagRunId,
+        member_id: DagRunMemberId,
         reason: &'static str,
     },
+    #[error("DAG run settlement for run {dag_run_id} failed converged diff digest verification")]
+    SettlementDiffDigestMismatch { dag_run_id: DagRunId },
     #[error(
-        "hybrid swarm run {swarm_run_id} target DAG node {goal_id} rev {} node {node_id} is not provisioned",
-        dag_revision.get()
-    )]
-    HybridTargetNodeNotProvisioned {
-        swarm_run_id: SwarmRunId,
-        goal_id: GoalId,
-        dag_revision: DagRevisionNumber,
-        node_id: DagNodeId,
-    },
-    #[error(
-        "hybrid swarm run {swarm_run_id} target DAG node {goal_id} rev {} node {node_id} is already completed/sealed",
-        dag_revision.get()
-    )]
-    HybridTargetNodeAlreadySealed {
-        swarm_run_id: SwarmRunId,
-        goal_id: GoalId,
-        dag_revision: DagRevisionNumber,
-        node_id: DagNodeId,
-    },
-    #[error("swarm settlement for run {swarm_run_id} failed converged diff digest verification")]
-    SettlementDiffDigestMismatch { swarm_run_id: SwarmRunId },
-    #[error(
-        "swarm settlement target drifted from pinned baseline for run {swarm_run_id} on paths {modified_paths:?}"
+        "DAG run settlement target drifted from pinned baseline for run {dag_run_id} on paths {modified_paths:?}"
     )]
     SettlementBaselineConflict {
-        swarm_run_id: SwarmRunId,
+        dag_run_id: DagRunId,
         modified_paths: Vec<String>,
     },
     #[error(
-        "swarm settlement {settlement_id} for run {swarm_run_id} requires recovery due to drifted paths {drifted_paths:?}"
+        "DAG run settlement {settlement_id} for run {dag_run_id} requires recovery due to drifted paths {drifted_paths:?}"
     )]
     SettlementRecoveryRequired {
-        swarm_run_id: SwarmRunId,
+        dag_run_id: DagRunId,
         settlement_id: String,
         drifted_paths: Vec<String>,
     },
     #[error(transparent)]
     StateLayout(#[from] StateLayoutError),
-    #[error(transparent)]
-    NodeWorkspace(#[from] NodeWorkspaceError),
 }
 
-impl From<GitTreeStoreError> for SwarmWorkspaceError {
+impl From<GitTreeStoreError> for DagRunWorkspaceError {
     fn from(error: GitTreeStoreError) -> Self {
         match error {
             GitTreeStoreError::Io { context, source } => Self::Io { context, source },
@@ -432,12 +394,6 @@ impl From<GitTreeStoreError> for SwarmWorkspaceError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SwarmPinnedBaseline {
-    pub(super) target: SwarmSettlementTarget,
-    pub(super) baseline: PinnedBaseline,
-}
-
 struct TempDirGuard(Option<PathBuf>);
 
 impl TempDirGuard {
@@ -454,81 +410,69 @@ impl Drop for TempDirGuard {
     }
 }
 
-/// Provision an isolated Swarm member workspace using the default non-SSD external worktree root.
-#[allow(clippy::too_many_arguments)]
-pub fn provision_swarm_member_workspace(
+/// Provision an isolated DAG run member workspace using the default non-SSD external worktree root.
+pub fn provision_dag_run_member_workspace(
     layout: &ExistingWorkspaceStateLayout,
-    swarm_run_id: SwarmRunId,
-    member_id: SwarmMemberId,
-    mode: SwarmWorkspaceMode,
-    target: SwarmSettlementTarget,
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+    mode: DagRunWorkspaceMode,
     candidate_commit_oid: Option<&str>,
     observed_at: TimestampMillis,
-) -> Result<SwarmWorkspaceReceipt, SwarmWorkspaceError> {
-    provision_swarm_member_workspace_in(
+) -> Result<DagRunWorkspaceReceipt, DagRunWorkspaceError> {
+    provision_dag_run_member_workspace_in(
         layout,
         None,
         None,
-        swarm_run_id,
+        dag_run_id,
         member_id,
         mode,
-        target,
         candidate_commit_oid,
         observed_at,
     )
 }
 
-/// Provision an isolated Swarm member workspace under an explicit external worktrees root.
+/// Provision an isolated DAG run member workspace under an explicit external worktrees root.
 ///
 /// Rejects any path resolving inside `/Volumes/256.SSD/RustBuild` or inside `<workspace_root>`.
 #[allow(clippy::too_many_arguments)]
-pub fn provision_swarm_member_workspace_in(
+pub fn provision_dag_run_member_workspace_in(
     layout: &ExistingWorkspaceStateLayout,
     external_worktrees_root: Option<&Path>,
     workspace_id: Option<WorkspaceId>,
-    swarm_run_id: SwarmRunId,
-    member_id: SwarmMemberId,
-    mode: SwarmWorkspaceMode,
-    target: SwarmSettlementTarget,
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+    mode: DagRunWorkspaceMode,
     candidate_commit_oid: Option<&str>,
     observed_at: TimestampMillis,
-) -> Result<SwarmWorkspaceReceipt, SwarmWorkspaceError> {
-    let worktree_dir = resolve_swarm_external_worktree_path(
+) -> Result<DagRunWorkspaceReceipt, DagRunWorkspaceError> {
+    let worktree_dir = resolve_dag_run_external_worktree_path(
         layout,
         external_worktrees_root,
         workspace_id,
-        swarm_run_id,
+        dag_run_id,
         member_id,
     )?;
 
     ensure_dag_git_store(layout)?;
-    let pinned = pin_or_load_swarm_baseline(layout, swarm_run_id, target, observed_at)?;
-    if pinned.target != target {
-        return Err(SwarmWorkspaceError::TargetMismatch { swarm_run_id });
-    }
+    let pinned = pin_or_load_dag_run_baseline(layout, dag_run_id, observed_at)?;
 
     let (input_commit_oid, input_manifest) = match candidate_commit_oid {
         Some(oid) => {
             let manifest = parse_tree_manifest_file(&commit_manifest_store_path(layout, oid))?;
             (oid.to_owned(), manifest)
         }
-        None => (pinned.baseline.base_commit_oid, pinned.baseline.manifest),
+        None => (pinned.base_commit_oid, pinned.manifest),
     };
 
-    if let Some(existing) = reuse_existing_member_workspace(
-        layout,
-        swarm_run_id,
-        member_id,
-        mode,
-        target,
-        &input_commit_oid,
-    )? {
+    if let Some(existing) =
+        reuse_existing_member_workspace(layout, dag_run_id, member_id, mode, &input_commit_oid)?
+    {
         return Ok(existing);
     }
 
     materialize_member_worktree(
         layout,
-        swarm_run_id,
+        dag_run_id,
         member_id,
         mode,
         &input_commit_oid,
@@ -537,24 +481,26 @@ pub fn provision_swarm_member_workspace_in(
         observed_at,
     )?;
 
-    if matches!(mode, SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch) {
+    if matches!(
+        mode,
+        DagRunWorkspaceMode::Share | DagRunWorkspaceMode::Branch
+    ) {
         let git_dir = dag_git_store_dir(layout);
-        let member_ref = swarm_member_ref(swarm_run_id, member_id);
+        let member_ref = dag_run_member_ref(dag_run_id, member_id);
         update_git_ref(&git_dir, &member_ref, &input_commit_oid, observed_at)?;
     }
 
-    let member_meta_dir = member_metadata_dir(layout, swarm_run_id, member_id);
-    fs::create_dir_all(&member_meta_dir).map_err(|source| SwarmWorkspaceError::Io {
-        context: "creating swarm member metadata directory",
+    let member_meta_dir = member_metadata_dir(layout, dag_run_id, member_id);
+    fs::create_dir_all(&member_meta_dir).map_err(|source| DagRunWorkspaceError::Io {
+        context: "creating DAG run member metadata directory",
         source,
     })?;
 
     let initial_file_count = u64::try_from(input_manifest.entries.len()).unwrap_or(u64::MAX);
-    let receipt = SwarmWorkspaceReceipt {
-        swarm_run_id,
+    let receipt = DagRunWorkspaceReceipt {
+        dag_run_id,
         member_id,
         mode,
-        target,
         worktree_path: worktree_dir,
         provisioned_at: observed_at,
         initial_tree_blake3: input_manifest.tree_blake3.clone(),
@@ -573,29 +519,25 @@ pub fn provision_swarm_member_workspace_in(
 
 fn reuse_existing_member_workspace(
     layout: &ExistingWorkspaceStateLayout,
-    swarm_run_id: SwarmRunId,
-    member_id: SwarmMemberId,
-    mode: SwarmWorkspaceMode,
-    target: SwarmSettlementTarget,
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+    mode: DagRunWorkspaceMode,
     input_commit_oid: &str,
-) -> Result<Option<SwarmWorkspaceReceipt>, SwarmWorkspaceError> {
-    let Some(existing) = inspect_swarm_member_workspace(layout, swarm_run_id, member_id)? else {
+) -> Result<Option<DagRunWorkspaceReceipt>, DagRunWorkspaceError> {
+    let Some(existing) = inspect_dag_run_member_workspace(layout, dag_run_id, member_id)? else {
         return Ok(None);
     };
     if existing.mode != mode {
-        return Err(SwarmWorkspaceError::MemberModeMismatch {
-            swarm_run_id,
+        return Err(DagRunWorkspaceError::MemberModeMismatch {
+            dag_run_id,
             member_id,
             expected: existing.mode,
             actual: mode,
         });
     }
-    if existing.target != target {
-        return Err(SwarmWorkspaceError::TargetMismatch { swarm_run_id });
-    }
     if existing.input_commit_oid != input_commit_oid {
-        return Err(SwarmWorkspaceError::CorruptManifest {
-            path: member_metadata_dir(layout, swarm_run_id, member_id).join(HANDOFF_MANIFEST_NAME),
+        return Err(DagRunWorkspaceError::CorruptManifest {
+            path: member_metadata_dir(layout, dag_run_id, member_id).join(HANDOFF_MANIFEST_NAME),
             reason: "member input commit OID differs from existing handoff receipt",
         });
     }
@@ -609,52 +551,52 @@ fn reuse_existing_member_workspace(
 #[allow(clippy::too_many_arguments)]
 fn materialize_member_worktree(
     layout: &ExistingWorkspaceStateLayout,
-    swarm_run_id: SwarmRunId,
-    member_id: SwarmMemberId,
-    mode: SwarmWorkspaceMode,
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+    mode: DagRunWorkspaceMode,
     input_commit_oid: &str,
     input_manifest: &TreeManifest,
     worktree_dir: &Path,
     observed_at: TimestampMillis,
-) -> Result<(), SwarmWorkspaceError> {
+) -> Result<(), DagRunWorkspaceError> {
     let worktree_parent =
         worktree_dir
             .parent()
-            .ok_or_else(|| SwarmWorkspaceError::CorruptManifest {
+            .ok_or_else(|| DagRunWorkspaceError::CorruptManifest {
                 path: worktree_dir.to_path_buf(),
                 reason: "worktree path has no parent directory",
             })?;
-    fs::create_dir_all(worktree_parent).map_err(|source| SwarmWorkspaceError::Io {
-        context: "creating external swarm worktree parent directory",
+    fs::create_dir_all(worktree_parent).map_err(|source| DagRunWorkspaceError::Io {
+        context: "creating external DAG run worktree parent directory",
         source,
     })?;
 
     let nonce = next_staging_nonce();
     let staging_dir = worktree_parent.join(format!(
-        ".swarm-worktree.staging.{}.{nonce}",
+        ".dag-run-worktree.staging.{}.{nonce}",
         std::process::id()
     ));
     if staging_dir.exists() {
-        fs::remove_dir_all(&staging_dir).map_err(|source| SwarmWorkspaceError::Io {
-            context: "cleaning stale swarm staging worktree",
+        fs::remove_dir_all(&staging_dir).map_err(|source| DagRunWorkspaceError::Io {
+            context: "cleaning stale DAG run staging worktree",
             source,
         })?;
     }
-    fs::create_dir_all(&staging_dir).map_err(|source| SwarmWorkspaceError::Io {
-        context: "creating swarm staging worktree directory",
+    fs::create_dir_all(&staging_dir).map_err(|source| DagRunWorkspaceError::Io {
+        context: "creating DAG run staging worktree directory",
         source,
     })?;
     let mut staging_guard = TempDirGuard(Some(staging_dir.clone()));
 
     match mode {
-        SwarmWorkspaceMode::Inherit | SwarmWorkspaceMode::Share => {
+        DagRunWorkspaceMode::Inherit | DagRunWorkspaceMode::Share => {
             if !input_manifest.entries.is_empty() {
                 checkout_commit_to_dir(layout, input_commit_oid, &staging_dir)?;
             }
         }
-        SwarmWorkspaceMode::Branch => initialize_standalone_branch_clone(
+        DagRunWorkspaceMode::Branch => initialize_standalone_branch_clone(
             layout,
-            swarm_run_id,
+            dag_run_id,
             member_id,
             input_commit_oid,
             &staging_dir,
@@ -664,54 +606,54 @@ fn materialize_member_worktree(
 
     let materialized_manifest = scan_tree_entries(&staging_dir)?;
     if materialized_manifest.tree_blake3 != input_manifest.tree_blake3 {
-        return Err(SwarmWorkspaceError::CorruptManifest {
+        return Err(DagRunWorkspaceError::CorruptManifest {
             path: staging_dir,
-            reason: "materialized swarm worktree digest did not match input commit manifest",
+            reason: "materialized DAG run worktree digest did not match input commit manifest",
         });
     }
 
     if worktree_dir.exists() {
-        fs::remove_dir_all(worktree_dir).map_err(|source| SwarmWorkspaceError::Io {
-            context: "replacing partial swarm worktree directory",
+        fs::remove_dir_all(worktree_dir).map_err(|source| DagRunWorkspaceError::Io {
+            context: "replacing partial DAG run worktree directory",
             source,
         })?;
     }
-    fs::rename(&staging_dir, worktree_dir).map_err(|source| SwarmWorkspaceError::Io {
-        context: "promoting swarm staging worktree directory",
+    fs::rename(&staging_dir, worktree_dir).map_err(|source| DagRunWorkspaceError::Io {
+        context: "promoting DAG run staging worktree directory",
         source,
     })?;
     staging_guard.disarm();
     Ok(())
 }
 
-/// Inspect the durable receipt for one Swarm member workspace.
-pub fn inspect_swarm_member_workspace(
+/// Inspect the durable receipt for one DAG run member workspace.
+pub fn inspect_dag_run_member_workspace(
     layout: &ExistingWorkspaceStateLayout,
-    swarm_run_id: SwarmRunId,
-    member_id: SwarmMemberId,
-) -> Result<Option<SwarmWorkspaceReceipt>, SwarmWorkspaceError> {
-    let member_meta_dir = member_metadata_dir(layout, swarm_run_id, member_id);
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+) -> Result<Option<DagRunWorkspaceReceipt>, DagRunWorkspaceError> {
+    let member_meta_dir = member_metadata_dir(layout, dag_run_id, member_id);
     let handoff_path = member_meta_dir.join(HANDOFF_MANIFEST_NAME);
     if !handoff_path.exists() {
         return Ok(None);
     }
     let (mut receipt, _) = parse_handoff_manifest(&handoff_path)?;
-    if receipt.swarm_run_id != swarm_run_id || receipt.member_id != member_id {
-        return Err(SwarmWorkspaceError::CorruptManifest {
+    if receipt.dag_run_id != dag_run_id || receipt.member_id != member_id {
+        return Err(DagRunWorkspaceError::CorruptManifest {
             path: handoff_path,
-            reason: "swarm member handoff identity does not match directory path",
+            reason: "DAG run member handoff identity does not match directory path",
         });
     }
     let completed_path = member_meta_dir.join(COMPLETED_MANIFEST_NAME);
     if completed_path.exists() {
         let completed = parse_completed_manifest(&completed_path)?;
-        if completed.swarm_run_id != swarm_run_id
+        if completed.dag_run_id != dag_run_id
             || completed.member_id != member_id
             || completed.mode != receipt.mode
         {
-            return Err(SwarmWorkspaceError::CorruptManifest {
+            return Err(DagRunWorkspaceError::CorruptManifest {
                 path: completed_path,
-                reason: "swarm member completed receipt does not match handoff identity",
+                reason: "DAG run member completed receipt does not match handoff identity",
             });
         }
         receipt.completed = Some(completed);
@@ -719,27 +661,31 @@ pub fn inspect_swarm_member_workspace(
     Ok(Some(receipt))
 }
 
-/// Capture and seal the output state of a Swarm member's external workspace.
+/// Capture and seal the output state of a DAG run member's external workspace.
 ///
 /// - `Inherit`: refuses capture with `InheritWorkspaceMutated` if any file was added,
 ///   modified, or deleted, and never creates a divergent commit or `member/<id>` ref.
 /// - `Share`: commits resulting tree into `dag-store.git` under
-///   `refs/forge/swarm/<swarm_run_id>/member/<member_id>` and computes canonical `diff_digest`.
+///   `refs/forge/dag-run/<dag_run_id>/member/<member_id>` and computes canonical `diff_digest`.
 /// - `Branch`: imports the standalone clone's working tree back into `dag-store.git` under
-///   `refs/forge/swarm/<swarm_run_id>/member/<member_id>`.
-pub fn capture_member_output(
+///   `refs/forge/dag-run/<dag_run_id>/member/<member_id>`.
+pub fn capture_dag_run_member_output(
     layout: &ExistingWorkspaceStateLayout,
-    swarm_run_id: SwarmRunId,
-    member_id: SwarmMemberId,
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
     captured_at: TimestampMillis,
-) -> Result<SwarmMemberOutputReceipt, SwarmWorkspaceError> {
-    let active_receipt = inspect_swarm_member_workspace(layout, swarm_run_id, member_id)?.ok_or(
-        SwarmWorkspaceError::MemberWorkspaceNotProvisioned {
-            swarm_run_id,
+) -> Result<DagRunMemberOutputReceipt, DagRunWorkspaceError> {
+    let active_receipt = inspect_dag_run_member_workspace(layout, dag_run_id, member_id)?.ok_or(
+        DagRunWorkspaceError::MemberWorkspaceNotProvisioned {
+            dag_run_id,
             member_id,
         },
     )?;
     validate_external_worktree_path(&active_receipt.worktree_path, layout.workspace_root())?;
+    reject_external_worktree_scratch_target(
+        &active_receipt.worktree_path,
+        layout.workspace_root(),
+    )?;
     ensure_dag_git_store(layout)?;
 
     let input_manifest = parse_tree_manifest_file(&commit_manifest_store_path(
@@ -752,20 +698,20 @@ pub fn capture_member_output(
         compute_transition_diff_digest_for_paths(&input_manifest, &final_manifest, &changed_paths);
 
     let output_commit_oid = match active_receipt.mode {
-        SwarmWorkspaceMode::Inherit => {
+        DagRunWorkspaceMode::Inherit => {
             if !changed_paths.is_empty()
                 || final_manifest.tree_blake3 != active_receipt.initial_tree_blake3
             {
-                return Err(SwarmWorkspaceError::InheritWorkspaceMutated {
-                    swarm_run_id,
+                return Err(DagRunWorkspaceError::InheritWorkspaceMutated {
+                    dag_run_id,
                     member_id,
                     changed_paths,
                 });
             }
             active_receipt.input_commit_oid.clone()
         }
-        SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch => {
-            let member_ref = swarm_member_ref(swarm_run_id, member_id);
+        DagRunWorkspaceMode::Share | DagRunWorkspaceMode::Branch => {
+            let member_ref = dag_run_member_ref(dag_run_id, member_id);
             if changed_paths.is_empty()
                 && final_manifest.tree_blake3 == active_receipt.initial_tree_blake3
             {
@@ -784,15 +730,15 @@ pub fn capture_member_output(
                     &final_manifest,
                     std::slice::from_ref(&active_receipt.input_commit_oid),
                     Some(&member_ref),
-                    &format!("forge swarm {swarm_run_id} member {member_id} output"),
+                    &format!("forge dag-run {dag_run_id} member {member_id} output"),
                     captured_at,
                 )?
             }
         }
     };
 
-    let output_receipt = SwarmMemberOutputReceipt {
-        swarm_run_id,
+    let output_receipt = DagRunMemberOutputReceipt {
+        dag_run_id,
         member_id,
         mode: active_receipt.mode,
         input_commit_oid: active_receipt.input_commit_oid,
@@ -806,7 +752,7 @@ pub fn capture_member_output(
     };
 
     let completed_path =
-        member_metadata_dir(layout, swarm_run_id, member_id).join(COMPLETED_MANIFEST_NAME);
+        member_metadata_dir(layout, dag_run_id, member_id).join(COMPLETED_MANIFEST_NAME);
     write_atomic_file(&completed_path, &encode_completed_manifest(&output_receipt))?;
     Ok(output_receipt)
 }
@@ -815,24 +761,24 @@ pub fn capture_member_output(
 /// in `dag-store.git` starting from `baseline_commit_oid`.
 ///
 /// Rejects any `Inherit` candidate, empty candidate list, duplicate member IDs, or
-/// cross-run receipts. Returns `SwarmConvergenceOutcome::Conflict` on merge conflict.
-pub fn converge_swarm_candidates(
+/// cross-run receipts. Returns `DagRunConvergenceOutcome::Conflict` on merge conflict.
+pub fn converge_dag_run_candidates(
     layout: &ExistingWorkspaceStateLayout,
-    swarm_run_id: SwarmRunId,
-    candidates: &[SwarmMemberOutputReceipt],
+    dag_run_id: DagRunId,
+    candidates: &[DagRunMemberOutputReceipt],
     observed_at: TimestampMillis,
-) -> Result<SwarmConvergenceOutcome, SwarmWorkspaceError> {
+) -> Result<DagRunConvergenceOutcome, DagRunWorkspaceError> {
     if candidates.is_empty() {
-        return Err(SwarmWorkspaceError::EmptyConvergenceCandidates { swarm_run_id });
+        return Err(DagRunWorkspaceError::EmptyConvergenceCandidates { dag_run_id });
     }
     ensure_dag_git_store(layout)?;
-    let pinned = load_swarm_baseline(layout, swarm_run_id)?;
-    let verified_candidates = validate_convergence_candidates(layout, swarm_run_id, candidates)?;
+    let pinned = load_dag_run_baseline(layout, dag_run_id)?;
+    let verified_candidates = validate_convergence_candidates(layout, dag_run_id, candidates)?;
 
     let git_dir = dag_git_store_dir(layout);
-    let base_oid = pinned.baseline.base_commit_oid.as_str();
+    let base_oid = pinned.base_commit_oid.as_str();
     let mut acc_commit_oid = base_oid.to_owned();
-    let mut acc_manifest: Cow<'_, TreeManifest> = Cow::Borrowed(&pinned.baseline.manifest);
+    let mut acc_manifest: Cow<'_, TreeManifest> = Cow::Borrowed(&pinned.manifest);
 
     for (candidate, right_manifest) in verified_candidates {
         if candidate.output_commit_oid == acc_commit_oid || candidate.output_commit_oid == base_oid
@@ -847,7 +793,7 @@ pub fn converge_swarm_candidates(
         match merge_candidate_into_accumulator(
             layout,
             &git_dir,
-            swarm_run_id,
+            dag_run_id,
             &acc_commit_oid,
             acc_manifest.as_ref(),
             candidate,
@@ -862,7 +808,7 @@ pub fn converge_swarm_candidates(
                 acc_manifest = Cow::Owned(manifest);
             }
             CandidateMergeStep::Conflict(details) => {
-                return Ok(SwarmConvergenceOutcome::Conflict {
+                return Ok(DagRunConvergenceOutcome::Conflict {
                     conflicting_member_id: candidate.member_id,
                     details,
                 });
@@ -870,12 +816,12 @@ pub fn converge_swarm_candidates(
         }
     }
 
-    let converged_ref = swarm_converged_ref(swarm_run_id);
+    let converged_ref = dag_run_converged_ref(dag_run_id);
     update_git_ref(&git_dir, &converged_ref, &acc_commit_oid, observed_at)?;
 
-    let changed_files = diff_manifest_paths(&pinned.baseline.manifest, acc_manifest.as_ref());
+    let changed_files = diff_manifest_paths(&pinned.manifest, acc_manifest.as_ref());
     let converged_diff_digest = compute_transition_diff_digest_for_paths(
-        &pinned.baseline.manifest,
+        &pinned.manifest,
         acc_manifest.as_ref(),
         &changed_files,
     );
@@ -884,7 +830,7 @@ pub fn converge_swarm_candidates(
         Cow::Owned(manifest) => manifest.tree_blake3,
     };
 
-    Ok(SwarmConvergenceOutcome::Converged {
+    Ok(DagRunConvergenceOutcome::Converged {
         converged_commit_oid: acc_commit_oid,
         converged_tree_blake3,
         converged_diff_digest,
@@ -894,28 +840,28 @@ pub fn converge_swarm_candidates(
 
 fn validate_convergence_candidates<'a>(
     layout: &ExistingWorkspaceStateLayout,
-    swarm_run_id: SwarmRunId,
-    candidates: &'a [SwarmMemberOutputReceipt],
-) -> Result<Vec<(&'a SwarmMemberOutputReceipt, TreeManifest)>, SwarmWorkspaceError> {
+    dag_run_id: DagRunId,
+    candidates: &'a [DagRunMemberOutputReceipt],
+) -> Result<Vec<(&'a DagRunMemberOutputReceipt, TreeManifest)>, DagRunWorkspaceError> {
     let mut seen_members = BTreeSet::new();
     let mut verified = Vec::with_capacity(candidates.len());
     for candidate in candidates {
-        if candidate.swarm_run_id != swarm_run_id {
-            return Err(SwarmWorkspaceError::ConvergenceCandidateMismatch {
-                swarm_run_id,
+        if candidate.dag_run_id != dag_run_id {
+            return Err(DagRunWorkspaceError::ConvergenceCandidateMismatch {
+                dag_run_id,
                 member_id: candidate.member_id,
-                reason: "candidate belongs to a different swarm run",
+                reason: "candidate belongs to a different DAG run",
             });
         }
         if !seen_members.insert(candidate.member_id) {
-            return Err(SwarmWorkspaceError::DuplicateConvergenceMember {
-                swarm_run_id,
+            return Err(DagRunWorkspaceError::DuplicateConvergenceMember {
+                dag_run_id,
                 member_id: candidate.member_id,
             });
         }
-        if candidate.mode == SwarmWorkspaceMode::Inherit {
-            return Err(SwarmWorkspaceError::InheritCannotContributeCandidate {
-                swarm_run_id,
+        if candidate.mode == DagRunWorkspaceMode::Inherit {
+            return Err(DagRunWorkspaceError::InheritCannotContributeCandidate {
+                dag_run_id,
                 member_id: candidate.member_id,
             });
         }
@@ -924,8 +870,8 @@ fn validate_convergence_candidates<'a>(
             &candidate.output_commit_oid,
         ))?;
         if manifest.tree_blake3 != candidate.final_tree_blake3 {
-            return Err(SwarmWorkspaceError::ConvergenceCandidateMismatch {
-                swarm_run_id,
+            return Err(DagRunWorkspaceError::ConvergenceCandidateMismatch {
+                dag_run_id,
                 member_id: candidate.member_id,
                 reason: "candidate commit manifest digest does not match output receipt",
             });
@@ -947,13 +893,13 @@ enum CandidateMergeStep {
 fn merge_candidate_into_accumulator(
     layout: &ExistingWorkspaceStateLayout,
     git_dir: &Path,
-    swarm_run_id: SwarmRunId,
+    dag_run_id: DagRunId,
     acc_commit_oid: &str,
     acc_manifest: &TreeManifest,
-    candidate: &SwarmMemberOutputReceipt,
+    candidate: &DagRunMemberOutputReceipt,
     right_manifest: &TreeManifest,
     observed_at: TimestampMillis,
-) -> Result<CandidateMergeStep, SwarmWorkspaceError> {
+) -> Result<CandidateMergeStep, DagRunWorkspaceError> {
     let merge_bases = run_git_merge_base_all(
         git_dir,
         acc_commit_oid,
@@ -991,7 +937,7 @@ fn merge_candidate_into_accumulator(
         &merged_tree_oid,
         &parents,
         &format!(
-            "forge swarm {swarm_run_id} 3-way merge member {}",
+            "forge dag-run {dag_run_id} 3-way merge member {}",
             candidate.member_id
         ),
         observed_at,
@@ -1006,26 +952,23 @@ fn merge_candidate_into_accumulator(
     })
 }
 
-/// Settle a `StandaloneSwarm` converged tree into `<workspace_root>` with strict `Preimage CAS`
+/// Settle a DAG run converged tree into `<workspace_root>` with strict `Preimage CAS`
 /// and a crash-safe `Prepared -> Applied` settlement journal under
-/// `.heterarchy-forge/recovery/swarm-settlements/<swarm_run_id>/settlement.journal`.
-pub fn settle_standalone_swarm_workspace(
+/// `.heterarchy-forge/recovery/dag-run-settlements/<dag_run_id>/settlement.journal`.
+pub fn settle_dag_run_workspace(
     layout: &ExistingWorkspaceStateLayout,
     settlement_id: &str,
-    swarm_run_id: SwarmRunId,
+    dag_run_id: DagRunId,
     converged_commit_oid: &str,
     expected_diff_digest: Option<[u8; 32]>,
     settled_at: TimestampMillis,
-) -> Result<SwarmSettlementReceipt, SwarmWorkspaceError> {
-    let pinned = load_swarm_baseline(layout, swarm_run_id)?;
-    if pinned.target != SwarmSettlementTarget::StandaloneSwarm {
-        return Err(SwarmWorkspaceError::TargetMismatch { swarm_run_id });
-    }
-    settle_swarm_to_directory(
+) -> Result<DagRunSettlementReceipt, DagRunWorkspaceError> {
+    let pinned = load_dag_run_baseline(layout, dag_run_id)?;
+    settle_dag_run_to_directory(
         layout,
         &pinned,
         settlement_id,
-        swarm_run_id,
+        dag_run_id,
         layout.workspace_root(),
         converged_commit_oid,
         expected_diff_digest,
@@ -1033,101 +976,50 @@ pub fn settle_standalone_swarm_workspace(
     )
 }
 
-/// Materialize a `DagNodeHybrid` micro-swarm's converged tree into the owning DAG node's
-/// isolated external worktree without mutating `<workspace_root>` directly.
-#[allow(clippy::too_many_arguments)]
-pub fn materialize_dag_node_hybrid_swarm_workspace(
+/// Inspect the durable settlement receipt for `dag_run_id`, if present.
+pub fn inspect_dag_run_settlement(
     layout: &ExistingWorkspaceStateLayout,
-    settlement_id: &str,
-    swarm_run_id: SwarmRunId,
-    goal_id: GoalId,
-    dag_revision: DagRevisionNumber,
-    node_id: DagNodeId,
-    converged_commit_oid: &str,
-    expected_diff_digest: Option<[u8; 32]>,
-    settled_at: TimestampMillis,
-) -> Result<SwarmSettlementReceipt, SwarmWorkspaceError> {
-    let expected_target = SwarmSettlementTarget::DagNodeHybrid {
-        goal_id,
-        dag_revision,
-        node_id,
-    };
-    let pinned = load_swarm_baseline(layout, swarm_run_id)?;
-    if pinned.target != expected_target {
-        return Err(SwarmWorkspaceError::TargetMismatch { swarm_run_id });
-    }
-    let node_receipt = inspect_node_workspace(layout, goal_id, dag_revision, node_id)?.ok_or(
-        SwarmWorkspaceError::HybridTargetNodeNotProvisioned {
-            swarm_run_id,
-            goal_id,
-            dag_revision,
-            node_id,
-        },
-    )?;
-    if node_receipt.completed().is_some() {
-        return Err(SwarmWorkspaceError::HybridTargetNodeAlreadySealed {
-            swarm_run_id,
-            goal_id,
-            dag_revision,
-            node_id,
-        });
-    }
-    validate_external_worktree_path(node_receipt.worktree_path(), layout.workspace_root())?;
-    settle_swarm_to_directory(
-        layout,
-        &pinned,
-        settlement_id,
-        swarm_run_id,
-        node_receipt.worktree_path(),
-        converged_commit_oid,
-        expected_diff_digest,
-        settled_at,
-    )
-}
-
-/// Inspect the durable settlement receipt for `swarm_run_id`, if present.
-pub fn inspect_swarm_settlement(
-    layout: &ExistingWorkspaceStateLayout,
-    swarm_run_id: SwarmRunId,
-) -> Result<Option<SwarmSettlementReceipt>, SwarmWorkspaceError> {
-    let journal_path = swarm_settlement_dir(layout, swarm_run_id).join(SETTLEMENT_JOURNAL_NAME);
+    dag_run_id: DagRunId,
+) -> Result<Option<DagRunSettlementReceipt>, DagRunWorkspaceError> {
+    let journal_path = dag_run_settlement_dir(layout, dag_run_id).join(SETTLEMENT_JOURNAL_NAME);
     if !journal_path.exists() {
         return Ok(None);
     }
     parse_settlement_journal(&journal_path).map(Some)
 }
 
-/// Remove all Swarm workspace manifests, baselines, settlement journals, git refs,
-/// and external worktrees for `swarm_run_id`.
-pub fn purge_swarm_workspaces(
+/// Remove all DAG run workspace manifests, baselines, settlement journals, git refs,
+/// and external worktrees for `dag_run_id`.
+pub fn purge_dag_run_workspaces(
     layout: &ExistingWorkspaceStateLayout,
     external_worktrees_root: Option<&Path>,
     workspace_id: Option<WorkspaceId>,
-    swarm_run_id: SwarmRunId,
-) -> Result<(), SwarmWorkspaceError> {
-    let run_meta_dir = swarm_run_metadata_dir(layout, swarm_run_id);
+    dag_run_id: DagRunId,
+) -> Result<(), DagRunWorkspaceError> {
+    let run_meta_dir = dag_run_metadata_dir(layout, dag_run_id);
     if run_meta_dir.exists() {
-        fs::remove_dir_all(&run_meta_dir).map_err(|source| SwarmWorkspaceError::Io {
-            context: "removing swarm run workspace metadata",
+        fs::remove_dir_all(&run_meta_dir).map_err(|source| DagRunWorkspaceError::Io {
+            context: "removing DAG run workspace metadata",
             source,
         })?;
     }
-    let settlement_dir = swarm_settlement_dir(layout, swarm_run_id);
+    let settlement_dir = dag_run_settlement_dir(layout, dag_run_id);
     if settlement_dir.exists() {
-        fs::remove_dir_all(&settlement_dir).map_err(|source| SwarmWorkspaceError::Io {
-            context: "removing swarm settlement journal",
+        fs::remove_dir_all(&settlement_dir).map_err(|source| DagRunWorkspaceError::Io {
+            context: "removing DAG run settlement journal",
             source,
         })?;
     }
-    if let Ok(scope_root) = resolve_swarm_scope_dir(layout, external_worktrees_root, workspace_id) {
-        let external_run_dir = scope_root.join(swarm_run_id.to_string());
+    if let Ok(scope_root) = resolve_dag_run_scope_dir(layout, external_worktrees_root, workspace_id)
+    {
+        let external_run_dir = scope_root.join(dag_run_id.to_string());
         if external_run_dir.exists() {
             let _ = fs::remove_dir_all(&external_run_dir);
         }
     }
     let git_dir = dag_git_store_dir(layout);
     if git_dir.join("HEAD").exists() {
-        let prefix = format!("refs/forge/swarm/{swarm_run_id}/");
+        let prefix = format!("refs/forge/dag-run/{dag_run_id}/");
         if let Ok(dummy_ts) = TimestampMillis::new(1)
             && let Ok(refs_raw) = run_git_in_workdir(
                 &git_dir,
@@ -1144,36 +1036,36 @@ pub fn purge_swarm_workspaces(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn settle_swarm_to_directory(
+fn settle_dag_run_to_directory(
     layout: &ExistingWorkspaceStateLayout,
-    pinned: &SwarmPinnedBaseline,
+    pinned: &PinnedBaseline,
     settlement_id: &str,
-    swarm_run_id: SwarmRunId,
+    dag_run_id: DagRunId,
     target_dir: &Path,
     converged_commit_oid: &str,
     expected_diff_digest: Option<[u8; 32]>,
     settled_at: TimestampMillis,
-) -> Result<SwarmSettlementReceipt, SwarmWorkspaceError> {
+) -> Result<DagRunSettlementReceipt, DagRunWorkspaceError> {
     ensure_dag_git_store(layout)?;
     let candidate_manifest =
         parse_tree_manifest_file(&commit_manifest_store_path(layout, converged_commit_oid))?;
-    let changed_paths = diff_manifest_paths(&pinned.baseline.manifest, &candidate_manifest);
+    let changed_paths = diff_manifest_paths(&pinned.manifest, &candidate_manifest);
     let converged_diff_digest = compute_transition_diff_digest_for_paths(
-        &pinned.baseline.manifest,
+        &pinned.manifest,
         &candidate_manifest,
         &changed_paths,
     );
     if let Some(expected) = expected_diff_digest
         && expected != converged_diff_digest
     {
-        return Err(SwarmWorkspaceError::SettlementDiffDigestMismatch { swarm_run_id });
+        return Err(DagRunWorkspaceError::SettlementDiffDigestMismatch { dag_run_id });
     }
 
     let (upserted_paths, deleted_paths) =
-        compute_manifest_delta(&pinned.baseline.manifest, &candidate_manifest);
-    let settlement_dir = swarm_settlement_dir(layout, swarm_run_id);
-    fs::create_dir_all(&settlement_dir).map_err(|source| SwarmWorkspaceError::Io {
-        context: "creating swarm settlement recovery directory",
+        compute_manifest_delta(&pinned.manifest, &candidate_manifest);
+    let settlement_dir = dag_run_settlement_dir(layout, dag_run_id);
+    fs::create_dir_all(&settlement_dir).map_err(|source| DagRunWorkspaceError::Io {
+        context: "creating DAG run settlement recovery directory",
         source,
     })?;
     let journal_path = settlement_dir.join(SETTLEMENT_JOURNAL_NAME);
@@ -1182,22 +1074,21 @@ fn settle_swarm_to_directory(
         &journal_path,
         pinned,
         &candidate_manifest,
-        swarm_run_id,
+        dag_run_id,
         target_dir,
         converged_commit_oid,
     )? {
         return Ok(applied);
     }
 
-    let prepared_receipt = SwarmSettlementReceipt {
+    let prepared_receipt = DagRunSettlementReceipt {
         settlement_id: settlement_id.to_owned(),
-        swarm_run_id,
-        target: pinned.target,
+        dag_run_id,
         state: SettlementJournalState::Prepared,
         settled_at,
-        baseline_commit_oid: pinned.baseline.base_commit_oid.clone(),
+        baseline_commit_oid: pinned.base_commit_oid.clone(),
         converged_commit_oid: converged_commit_oid.to_owned(),
-        baseline_tree_blake3: pinned.baseline.manifest.tree_blake3.clone(),
+        baseline_tree_blake3: pinned.manifest.tree_blake3.clone(),
         settled_tree_blake3: candidate_manifest.tree_blake3.clone(),
         converged_diff_digest,
         settled_file_count: u64::try_from(candidate_manifest.entries.len()).unwrap_or(u64::MAX),
@@ -1219,19 +1110,19 @@ fn settle_swarm_to_directory(
     let post_tree = scan_tree_entries(target_dir)?;
     if post_tree.tree_blake3 != candidate_manifest.tree_blake3 {
         let drifted_paths = diff_manifest_paths(&candidate_manifest, &post_tree);
-        let recovery_receipt = SwarmSettlementReceipt {
+        let recovery_receipt = DagRunSettlementReceipt {
             state: SettlementJournalState::RecoveryRequired,
             ..prepared_receipt
         };
         let _ = write_atomic_file(&journal_path, &encode_settlement_journal(&recovery_receipt));
-        return Err(SwarmWorkspaceError::SettlementRecoveryRequired {
-            swarm_run_id,
+        return Err(DagRunWorkspaceError::SettlementRecoveryRequired {
+            dag_run_id,
             settlement_id: recovery_receipt.settlement_id,
             drifted_paths,
         });
     }
 
-    let applied_receipt = SwarmSettlementReceipt {
+    let applied_receipt = DagRunSettlementReceipt {
         state: SettlementJournalState::Applied,
         ..prepared_receipt
     };
@@ -1241,18 +1132,18 @@ fn settle_swarm_to_directory(
 
 fn verify_settlement_journal_or_preimage(
     journal_path: &Path,
-    pinned: &SwarmPinnedBaseline,
+    pinned: &PinnedBaseline,
     candidate_manifest: &TreeManifest,
-    swarm_run_id: SwarmRunId,
+    dag_run_id: DagRunId,
     target_dir: &Path,
     converged_commit_oid: &str,
-) -> Result<Option<SwarmSettlementReceipt>, SwarmWorkspaceError> {
+) -> Result<Option<DagRunSettlementReceipt>, DagRunWorkspaceError> {
     let current_tree = scan_tree_entries(target_dir)?;
     if !journal_path.exists() {
-        if current_tree.tree_blake3 != pinned.baseline.manifest.tree_blake3 {
-            let modified_paths = diff_manifest_paths(&pinned.baseline.manifest, &current_tree);
-            return Err(SwarmWorkspaceError::SettlementBaselineConflict {
-                swarm_run_id,
+        if current_tree.tree_blake3 != pinned.manifest.tree_blake3 {
+            let modified_paths = diff_manifest_paths(&pinned.manifest, &current_tree);
+            return Err(DagRunWorkspaceError::SettlementBaselineConflict {
+                dag_run_id,
                 modified_paths,
             });
         }
@@ -1260,47 +1151,44 @@ fn verify_settlement_journal_or_preimage(
     }
 
     let existing = parse_settlement_journal(journal_path)?;
-    if existing.target != pinned.target {
-        return Err(SwarmWorkspaceError::TargetMismatch { swarm_run_id });
-    }
     match existing.state {
         SettlementJournalState::Applied => {
             if current_tree.tree_blake3 != existing.settled_tree_blake3 {
                 let modified_paths = diff_manifest_paths(candidate_manifest, &current_tree);
-                return Err(SwarmWorkspaceError::SettlementBaselineConflict {
-                    swarm_run_id,
+                return Err(DagRunWorkspaceError::SettlementBaselineConflict {
+                    dag_run_id,
                     modified_paths,
                 });
             }
             if existing.converged_commit_oid != converged_commit_oid {
-                return Err(SwarmWorkspaceError::SettlementDiffDigestMismatch { swarm_run_id });
+                return Err(DagRunWorkspaceError::SettlementDiffDigestMismatch { dag_run_id });
             }
             Ok(Some(existing))
         }
         SettlementJournalState::RecoveryRequired => {
             let drifted_paths =
-                find_drifted_paths(&pinned.baseline.manifest, candidate_manifest, &current_tree);
-            Err(SwarmWorkspaceError::SettlementRecoveryRequired {
-                swarm_run_id,
+                find_drifted_paths(&pinned.manifest, candidate_manifest, &current_tree);
+            Err(DagRunWorkspaceError::SettlementRecoveryRequired {
+                dag_run_id,
                 settlement_id: existing.settlement_id,
                 drifted_paths,
             })
         }
         SettlementJournalState::Prepared => {
             if existing.converged_commit_oid != converged_commit_oid {
-                return Err(SwarmWorkspaceError::SettlementDiffDigestMismatch { swarm_run_id });
+                return Err(DagRunWorkspaceError::SettlementDiffDigestMismatch { dag_run_id });
             }
             let drifted_paths =
-                find_drifted_paths(&pinned.baseline.manifest, candidate_manifest, &current_tree);
+                find_drifted_paths(&pinned.manifest, candidate_manifest, &current_tree);
             if !drifted_paths.is_empty() {
-                let recovery_receipt = SwarmSettlementReceipt {
+                let recovery_receipt = DagRunSettlementReceipt {
                     state: SettlementJournalState::RecoveryRequired,
                     ..existing
                 };
                 let _ =
                     write_atomic_file(journal_path, &encode_settlement_journal(&recovery_receipt));
-                return Err(SwarmWorkspaceError::SettlementRecoveryRequired {
-                    swarm_run_id,
+                return Err(DagRunWorkspaceError::SettlementRecoveryRequired {
+                    dag_run_id,
                     settlement_id: recovery_receipt.settlement_id,
                     drifted_paths,
                 });
@@ -1312,17 +1200,17 @@ fn verify_settlement_journal_or_preimage(
 
 fn initialize_standalone_branch_clone(
     layout: &ExistingWorkspaceStateLayout,
-    swarm_run_id: SwarmRunId,
-    member_id: SwarmMemberId,
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
     input_commit_oid: &str,
     staging_dir: &Path,
     observed_at: TimestampMillis,
-) -> Result<(), SwarmWorkspaceError> {
+) -> Result<(), DagRunWorkspaceError> {
     let git_dir = dag_git_store_dir(layout);
     let staging_arg =
         staging_dir
             .to_str()
-            .ok_or_else(|| SwarmWorkspaceError::InvalidExternalWorktreeRoot {
+            .ok_or_else(|| DagRunWorkspaceError::InvalidExternalWorktreeRoot {
                 path: staging_dir.to_path_buf(),
                 reason: "staging path is not valid UTF-8",
             })?;
@@ -1330,19 +1218,19 @@ fn initialize_standalone_branch_clone(
         .args([
             "init",
             "--quiet",
-            "--initial-branch=swarm-member",
+            "--initial-branch=dag-run-member",
             staging_arg,
         ])
         .env_clear()
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
-        .map_err(|source| SwarmWorkspaceError::Io {
-            context: "spawning git init for swarm Branch clone",
+        .map_err(|source| DagRunWorkspaceError::Io {
+            context: "spawning git init for DAG run Branch clone",
             source,
         })?;
     if !init_out.status.success() {
-        return Err(SwarmWorkspaceError::GitCommandFailed {
+        return Err(DagRunWorkspaceError::GitCommandFailed {
             context: "git init branch clone",
             detail: String::from_utf8_lossy(&init_out.stderr).trim().to_owned(),
         });
@@ -1355,12 +1243,12 @@ fn initialize_standalone_branch_clone(
         observed_at,
     )?;
 
-    let input_ref = format!("refs/forge/swarm/{swarm_run_id}/member-input/{member_id}");
+    let input_ref = format!("refs/forge/dag-run/{dag_run_id}/member-input/{member_id}");
     update_git_ref(&git_dir, &input_ref, input_commit_oid, observed_at)?;
     let git_dir_str =
         git_dir
             .to_str()
-            .ok_or_else(|| SwarmWorkspaceError::InvalidExternalWorktreeRoot {
+            .ok_or_else(|| DagRunWorkspaceError::InvalidExternalWorktreeRoot {
                 path: git_dir.clone(),
                 reason: "dag-store.git path is not valid UTF-8",
             })?;
@@ -1379,7 +1267,7 @@ fn initialize_standalone_branch_clone(
             "checkout",
             "--quiet",
             "-B",
-            "swarm-member",
+            "dag-run-member",
             "refs/remotes/forge/member-input",
         ],
         observed_at,
@@ -1392,80 +1280,50 @@ fn initialize_standalone_branch_clone(
     Ok(())
 }
 
-fn pin_or_load_swarm_baseline(
+fn pin_or_load_dag_run_baseline(
     layout: &ExistingWorkspaceStateLayout,
-    swarm_run_id: SwarmRunId,
-    target: SwarmSettlementTarget,
+    dag_run_id: DagRunId,
     observed_at: TimestampMillis,
-) -> Result<SwarmPinnedBaseline, SwarmWorkspaceError> {
-    let path = baseline_manifest_path(layout, swarm_run_id);
+) -> Result<PinnedBaseline, DagRunWorkspaceError> {
+    let path = baseline_manifest_path(layout, dag_run_id);
     if path.exists() {
         return parse_baseline_manifest(&path);
     }
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|source| SwarmWorkspaceError::Io {
-            context: "creating swarm baseline manifest directory",
+        fs::create_dir_all(parent).map_err(|source| DagRunWorkspaceError::Io {
+            context: "creating DAG run baseline manifest directory",
             source,
         })?;
     }
 
-    let source_dir = match target {
-        SwarmSettlementTarget::StandaloneSwarm => layout.workspace_root().to_path_buf(),
-        SwarmSettlementTarget::DagNodeHybrid {
-            goal_id,
-            dag_revision,
-            node_id,
-        } => {
-            let node_receipt = inspect_node_workspace(layout, goal_id, dag_revision, node_id)?
-                .ok_or(SwarmWorkspaceError::HybridTargetNodeNotProvisioned {
-                    swarm_run_id,
-                    goal_id,
-                    dag_revision,
-                    node_id,
-                })?;
-            if node_receipt.completed().is_some() {
-                return Err(SwarmWorkspaceError::HybridTargetNodeAlreadySealed {
-                    swarm_run_id,
-                    goal_id,
-                    dag_revision,
-                    node_id,
-                });
-            }
-            validate_external_worktree_path(node_receipt.worktree_path(), layout.workspace_root())?;
-            node_receipt.worktree_path().to_path_buf()
-        }
-    };
-
-    let manifest = scan_tree_entries(&source_dir)?;
-    let base_ref = swarm_base_ref(swarm_run_id);
+    let source_dir = layout.workspace_root();
+    let manifest = scan_tree_entries(source_dir)?;
+    let base_ref = dag_run_base_ref(dag_run_id);
     let base_commit_oid = commit_manifest_from_dir(
         layout,
-        &source_dir,
+        source_dir,
         &manifest,
         &[],
         Some(&base_ref),
-        &format!("forge swarm baseline {swarm_run_id}"),
+        &format!("forge dag-run baseline {dag_run_id}"),
         observed_at,
     )?;
-    let pinned = SwarmPinnedBaseline {
-        target,
-        baseline: PinnedBaseline {
-            base_commit_oid,
-            manifest,
-        },
+    let pinned = PinnedBaseline {
+        base_commit_oid,
+        manifest,
     };
-    let bytes = encode_baseline_manifest(swarm_run_id, observed_at, &pinned);
+    let bytes = encode_baseline_manifest(dag_run_id, observed_at, &pinned);
     write_atomic_file(&path, &bytes)?;
     Ok(pinned)
 }
 
-fn load_swarm_baseline(
+fn load_dag_run_baseline(
     layout: &ExistingWorkspaceStateLayout,
-    swarm_run_id: SwarmRunId,
-) -> Result<SwarmPinnedBaseline, SwarmWorkspaceError> {
-    let path = baseline_manifest_path(layout, swarm_run_id);
+    dag_run_id: DagRunId,
+) -> Result<PinnedBaseline, DagRunWorkspaceError> {
+    let path = baseline_manifest_path(layout, dag_run_id);
     if !path.exists() {
-        return Err(SwarmWorkspaceError::BaselineNotPinned { swarm_run_id });
+        return Err(DagRunWorkspaceError::BaselineNotPinned { dag_run_id });
     }
     parse_baseline_manifest(&path)
 }

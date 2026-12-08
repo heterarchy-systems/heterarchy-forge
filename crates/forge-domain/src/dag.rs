@@ -239,6 +239,27 @@ bounded_text!(DagNodeTitle, MAX_DAG_NODE_TITLE_BYTES);
 bounded_text!(DagNodeObjective, MAX_DAG_NODE_OBJECTIVE_BYTES);
 bounded_text!(DagAcceptanceCriterion, MAX_DAG_ACCEPTANCE_BYTES);
 
+/// Returns `true` when `name` is a reserved workspace root entry skipped during
+/// tree scans (`target`, `.git`, `.heterarchy-forge`, `.heterarchy-forge.initialize.lock`,
+/// or `.heterarchy-forge.init.*`).
+pub fn is_reserved_workspace_root_name(name: &str) -> bool {
+    name == "target"
+        || name == ".git"
+        || name == ".heterarchy-forge"
+        || name == ".heterarchy-forge.initialize.lock"
+        || name.starts_with(".heterarchy-forge.init.")
+}
+
+/// Returns `true` when `component` is a reserved workspace root path component.
+pub fn is_reserved_workspace_root_component(component: &std::ffi::OsStr) -> bool {
+    let bytes = component.as_encoded_bytes();
+    bytes == b"target"
+        || bytes == b".git"
+        || bytes == b".heterarchy-forge"
+        || bytes == b".heterarchy-forge.initialize.lock"
+        || bytes.starts_with(b".heterarchy-forge.init.")
+}
+
 /// Versioned, opt-in declaration for one isolated verification DAG node.
 ///
 /// The command ID names a server-approved `ProjectCommand` selected by the
@@ -264,6 +285,15 @@ impl DagNodeVerificationDeclaration {
     ) -> Result<Self, DagNodeVerificationDeclarationError> {
         if read_paths.is_empty() && write_paths.is_empty() {
             return Err(DagNodeVerificationDeclarationError::NoDeclaredPaths);
+        }
+        for path in &write_paths {
+            if path
+                .components()
+                .next()
+                .is_some_and(is_reserved_workspace_root_component)
+            {
+                return Err(DagNodeVerificationDeclarationError::ReservedWriteRootPath);
+            }
         }
         for (kind, paths) in [("read", &mut read_paths), ("write", &mut write_paths)] {
             if paths.len() > MAX_DAG_NODE_VERIFICATION_PATHS {
@@ -315,6 +345,8 @@ pub enum DagNodeVerificationDeclarationError {
         actual: usize,
         maximum: usize,
     },
+    #[error("verification declaration write path uses a reserved workspace root component")]
+    ReservedWriteRootPath,
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -1392,5 +1424,51 @@ mod tests {
             .complete(active.revision(), ts(2))
             .unwrap_or_else(|_| unreachable!());
         assert!(completed.lifecycle().is_terminal());
+    }
+
+    #[test]
+    fn verification_declaration_rejects_reserved_workspace_root_write_paths() {
+        let command_id =
+            ExecutionCommandId::new("make:ci".to_owned()).unwrap_or_else(|_| unreachable!());
+        let fingerprint = ProjectCommandCatalogFingerprint::from_hash(
+            crate::FileContentHash::from_bytes([0xA5; 32]),
+        );
+        for reserved in [
+            "target",
+            "target/debug/app",
+            ".git",
+            ".git/config",
+            ".heterarchy-forge",
+            ".heterarchy-forge/workspace.db",
+            ".heterarchy-forge.initialize.lock",
+            ".heterarchy-forge.init.1234",
+            ".heterarchy-forge.init.abc/tmp",
+        ] {
+            let write_path =
+                WorkspaceRelativePath::new(reserved.into()).unwrap_or_else(|_| unreachable!());
+            assert_eq!(
+                DagNodeVerificationDeclaration::new(
+                    Vec::new(),
+                    vec![write_path],
+                    command_id.clone(),
+                    fingerprint,
+                ),
+                Err(DagNodeVerificationDeclarationError::ReservedWriteRootPath),
+                "expected reserved root write path {reserved:?} to be rejected"
+            );
+        }
+
+        // Non-root `target` component remains allowed.
+        let non_root = WorkspaceRelativePath::new("src/target/mod.rs".into())
+            .unwrap_or_else(|_| unreachable!());
+        assert!(
+            DagNodeVerificationDeclaration::new(
+                Vec::new(),
+                vec![non_root],
+                command_id,
+                fingerprint,
+            )
+            .is_ok()
+        );
     }
 }

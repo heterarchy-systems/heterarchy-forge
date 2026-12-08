@@ -10,10 +10,10 @@
 use forge_domain::{
     ActivityId, ActivityLeaseRevision, AgentAssignmentId, AgentInstanceId, AgentInstanceRevision,
     AgentSessionId, ApprovalRequestId, ChangeSetId, ChangeSetRevision, ChangeSetState,
-    CheckpointId, DagNodeId, DagNodeRevision, DagRevisionNumber, DiffEvidenceState, DiffId,
-    DiffRevision, ExecutionId, ExecutionRevision, ExecutionState, FileMutationFailureCode,
+    CheckpointId, DagNodeId, DagNodeRevision, DagRevisionNumber, DagRunId, DiffEvidenceState,
+    DiffId, DiffRevision, ExecutionId, ExecutionRevision, ExecutionState, FileMutationFailureCode,
     GoalEvidenceRef, GoalId, GoalRevision, MAX_AGENT_ASSIGNMENT_SOURCES, RuntimeInstanceId,
-    SwarmRunId, TimestampMillis, VerificationInputFingerprint, VerificationInputId,
+    TimestampMillis, VerificationInputFingerprint, VerificationInputId,
     VerificationOutputFingerprint, VerificationOutputIntegrity, VerificationRunDisposition,
     WorkCreditBudget, WorkspaceId, WorkspaceRevision,
 };
@@ -32,8 +32,8 @@ use super::{
     EXECUTION_TERMINAL_KIND, EffectFact, EffectFactOutboxError, EffectFactVerificationEvidence,
     ExecutionTerminalEffectFact, UUID_BYTES,
 };
-use crate::swarm_settled::{
-    SWARM_SETTLED_KIND, SwarmSettledEffectFact, SwarmSettledEffectFactParts,
+use crate::dag_run_settled::{
+    DAG_RUN_SETTLED_KIND, DagRunSettledEffectFact, DagRunSettledEffectFactParts,
 };
 
 const PAYLOAD_MAGIC: &[u8; 8] = b"FGEFO1\0\0";
@@ -49,7 +49,7 @@ pub(crate) fn entity_id_for_fact(fact: &EffectFact) -> Uuid {
         EffectFact::AssignmentOffered(fact) => fact.assignment_id().into_uuid(),
         EffectFact::AssignmentSubmitted(fact) => fact.assignment_id().into_uuid(),
         EffectFact::DagSettled(fact) => fact.settlement_id(),
-        EffectFact::SwarmSettled(fact) => fact.settlement_id(),
+        EffectFact::DagRunSettled(fact) => fact.settlement_id(),
     }
 }
 
@@ -61,7 +61,7 @@ pub(crate) fn fact_kind_for_fact(fact: &EffectFact) -> i64 {
         EffectFact::AssignmentOffered(_) => ASSIGNMENT_OFFERED_KIND,
         EffectFact::AssignmentSubmitted(_) => ASSIGNMENT_SUBMITTED_KIND,
         EffectFact::DagSettled(_) => DAG_SETTLED_KIND,
-        EffectFact::SwarmSettled(_) => SWARM_SETTLED_KIND,
+        EffectFact::DagRunSettled(_) => DAG_RUN_SETTLED_KIND,
     }
 }
 
@@ -83,7 +83,7 @@ pub(crate) fn encode_payload(
             encode_assignment_submitted(&mut writer, fact, submitted_source_refs)?;
         }
         EffectFact::DagSettled(fact) => encode_dag_settled(&mut writer, fact),
-        EffectFact::SwarmSettled(fact) => encode_swarm_settled(&mut writer, fact),
+        EffectFact::DagRunSettled(fact) => encode_dag_run_settled(&mut writer, fact),
     }
     let checksum: [u8; DIGEST_BYTES] = Sha256::digest(&writer.buf).into();
     writer.push(&checksum);
@@ -148,9 +148,9 @@ pub(crate) fn decode_payload(
             let fact = decode_dag_settled(&mut reader, expected_workspace_id)?;
             (EffectFact::DagSettled(Box::new(fact)), None)
         }
-        SWARM_SETTLED_KIND => {
-            let fact = decode_swarm_settled(&mut reader, expected_workspace_id)?;
-            (EffectFact::SwarmSettled(Box::new(fact)), None)
+        DAG_RUN_SETTLED_KIND => {
+            let fact = decode_dag_run_settled(&mut reader, expected_workspace_id)?;
+            (EffectFact::DagRunSettled(Box::new(fact)), None)
         }
         _ => {
             return Err(EffectFactOutboxError::CorruptRecord(
@@ -261,7 +261,7 @@ fn decode_execution_terminal(
                 "effect_fact.verification",
             ));
         }
-        Some(EffectFactVerificationEvidence::from_parts(
+        Some(EffectFactVerificationEvidence::from_persisted_parts(
             input_id,
             input_fingerprint,
             disposition,
@@ -271,7 +271,7 @@ fn decode_execution_terminal(
     } else {
         None
     };
-    Ok(ExecutionTerminalEffectFact::from_parts(
+    Ok(ExecutionTerminalEffectFact::from_persisted_parts(
         execution_id,
         activity_id,
         execution_revision,
@@ -374,7 +374,7 @@ fn decode_change_set_terminal(
             "effect_fact.producer_session_id",
         )?
         .map(AgentSessionId::from_uuid);
-    Ok(ChangeSetTerminalEffectFact::from_parts(
+    Ok(ChangeSetTerminalEffectFact::from_persisted_parts(
         change_set_id,
         workspace_id,
         workspace_revision,
@@ -466,7 +466,7 @@ fn decode_assignment_reviewed(
     )?;
     let observed_at = TimestampMillis::new(reader.read_i64("effect_fact.observed_at")?)
         .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.observed_at"))?;
-    Ok(AssignmentReviewedEffectFact::from_parts(
+    Ok(AssignmentReviewedEffectFact::from_persisted_parts(
         assignment_id,
         workspace_id,
         activity_id,
@@ -528,7 +528,7 @@ fn decode_assignment_offered(
         .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.credit_budget"))?;
     let offered_at = TimestampMillis::new(reader.read_i64("effect_fact.offered_at")?)
         .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.offered_at"))?;
-    Ok(AssignmentOfferedEffectFact::from_parts(
+    Ok(AssignmentOfferedEffectFact::from_persisted_parts(
         assignment_id,
         workspace_id,
         activity_id,
@@ -631,7 +631,7 @@ fn decode_assignment_submitted(
     )?;
     let submitted_at = TimestampMillis::new(reader.read_i64("effect_fact.submitted_at")?)
         .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.submitted_at"))?;
-    let fact = AssignmentSubmittedEffectFact::from_parts(
+    let fact = AssignmentSubmittedEffectFact::from_persisted_parts(
         assignment_id,
         workspace_id,
         activity_id,
@@ -717,25 +717,27 @@ fn decode_dag_settled(
         .map(AgentSessionId::from_uuid);
     let settled_at = TimestampMillis::new(reader.read_i64("effect_fact.settled_at")?)
         .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.settled_at"))?;
-    DagSettledEffectFact::from_parts(DagSettledEffectFactParts {
-        settlement_id,
-        workspace_id: expected_workspace_id,
-        activity_id,
-        goal_id,
-        goal_revision,
-        dag_revision,
-        settled_file_count,
-        settled_tree_digest,
-        coordinator_agent_id,
-        coordinator_session_id,
-        settled_at,
-    })
+    Ok(DagSettledEffectFact::from_parts(
+        DagSettledEffectFactParts {
+            settlement_id,
+            workspace_id: expected_workspace_id,
+            activity_id,
+            goal_id,
+            goal_revision,
+            dag_revision,
+            settled_file_count,
+            settled_tree_digest,
+            coordinator_agent_id,
+            coordinator_session_id,
+            settled_at,
+        },
+    )?)
 }
 
-fn encode_swarm_settled(writer: &mut VecWriter, fact: &SwarmSettledEffectFact) {
+fn encode_dag_run_settled(writer: &mut VecWriter, fact: &DagRunSettledEffectFact) {
     writer.push_uuid(fact.settlement_id());
     writer.push_optional_uuid(fact.activity_id().map(ActivityId::into_uuid));
-    writer.push_uuid(fact.swarm_run_id().into_uuid());
+    writer.push_uuid(fact.dag_run_id().into_uuid());
     writer.push_u64(fact.settled_file_count());
     writer.push(&fact.settled_tree_digest());
     writer.push(&fact.converged_diff_digest());
@@ -744,15 +746,15 @@ fn encode_swarm_settled(writer: &mut VecWriter, fact: &SwarmSettledEffectFact) {
     writer.push_i64(fact.settled_at().get());
 }
 
-fn decode_swarm_settled(
+fn decode_dag_run_settled(
     reader: &mut SliceReader<'_>,
     expected_workspace_id: WorkspaceId,
-) -> Result<SwarmSettledEffectFact, EffectFactOutboxError> {
-    let settlement_id = reader.read_uuid("effect_fact.swarm_settlement_id")?;
+) -> Result<DagRunSettledEffectFact, EffectFactOutboxError> {
+    let settlement_id = reader.read_uuid("effect_fact.dag_run_settlement_id")?;
     let activity_id = reader
         .read_optional_uuid("effect_fact.activity_flag", "effect_fact.activity_id")?
         .map(ActivityId::from_uuid);
-    let swarm_run_id = SwarmRunId::from_uuid(reader.read_uuid("effect_fact.swarm_run_id")?);
+    let dag_run_id = DagRunId::from_uuid(reader.read_uuid("effect_fact.dag_run_id")?);
     let settled_file_count = reader.read_u64("effect_fact.settled_file_count")?;
     let settled_tree_digest = reader.read_digest("effect_fact.settled_tree_digest")?;
     let converged_diff_digest = reader.read_digest("effect_fact.converged_diff_digest")?;
@@ -766,18 +768,20 @@ fn decode_swarm_settled(
         .map(AgentSessionId::from_uuid);
     let settled_at = TimestampMillis::new(reader.read_i64("effect_fact.settled_at")?)
         .map_err(|_| EffectFactOutboxError::CorruptRecord("effect_fact.settled_at"))?;
-    SwarmSettledEffectFact::from_parts(SwarmSettledEffectFactParts {
-        settlement_id,
-        workspace_id: expected_workspace_id,
-        activity_id,
-        swarm_run_id,
-        settled_file_count,
-        settled_tree_digest,
-        converged_diff_digest,
-        coordinator_agent_id,
-        coordinator_session_id,
-        settled_at,
-    })
+    Ok(DagRunSettledEffectFact::from_parts(
+        DagRunSettledEffectFactParts {
+            settlement_id,
+            workspace_id: expected_workspace_id,
+            activity_id,
+            dag_run_id,
+            settled_file_count,
+            settled_tree_digest,
+            converged_diff_digest,
+            coordinator_agent_id,
+            coordinator_session_id,
+            settled_at,
+        },
+    )?)
 }
 
 fn encode_execution_state_byte(state: ExecutionState) -> Result<u8, EffectFactOutboxError> {

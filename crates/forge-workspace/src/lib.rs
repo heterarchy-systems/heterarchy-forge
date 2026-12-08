@@ -1,7 +1,9 @@
 //! Owner-approved Location discovery and explicit Workspace resolution.
 
+mod canonical_verification;
 mod confinement;
 mod dag_git_store;
+mod dag_run_workspace;
 mod diff_artifact;
 mod discovery;
 mod git_safety;
@@ -9,8 +11,11 @@ mod node_workspace;
 mod service;
 mod state_gate;
 mod state_layout;
-mod swarm_workspace;
 
+pub use canonical_verification::{
+    CanonicalVerificationError, CanonicalVerificationWorktree, MAX_VERIFICATION_SLOT_FILE_BYTES,
+    VerificationFileChange, VerificationFileState, VerificationManifestEntry, VerificationPreimage,
+};
 pub use confinement::{
     CapturedDiffSource, ConfinedFileRead, ConfinedFilesystemError, ConfinedWorkspace,
     ConfinedWorkspaceWriteGuard, FilesystemOperation, HarnessDirectoryObservation,
@@ -23,6 +28,14 @@ pub use confinement::{
     WorkspaceHarnessObservation, WorkspaceHarnessObservationError, WorkspaceHarnessTree,
     WorkspaceHarnessTreeEntry, WorkspaceStateRemoval, inspect_workspace_harness_directories,
     inspect_workspace_harness_tree,
+};
+pub use dag_run_workspace::{
+    DagRunConvergenceOutcome, DagRunId, DagRunMemberId, DagRunMemberOutputReceipt,
+    DagRunSettlementReceipt, DagRunWorkspaceError, DagRunWorkspaceMode, DagRunWorkspaceReceipt,
+    SettlementJournalState, capture_dag_run_member_output, converge_dag_run_candidates,
+    inspect_dag_run_member_workspace, inspect_dag_run_settlement, is_forbidden_ssd_worktree_path,
+    provision_dag_run_member_workspace, provision_dag_run_member_workspace_in,
+    purge_dag_run_workspaces, settle_dag_run_workspace,
 };
 pub use diff_artifact::{
     DIFF_REDACTION_POLICY_VERSION, DIFF_RENDERER_VERSION, DIFF_ZSTD_LEVEL,
@@ -70,12 +83,4 @@ pub use state_gate::{
 pub use state_layout::{
     ExistingWorkspaceStateLayout, GitLocalState, GitLocalStateDoctor, StateLayoutError,
     WorkspaceStateLayout,
-};
-pub use swarm_workspace::{
-    SettlementJournalState, SwarmConvergenceOutcome, SwarmMemberId, SwarmMemberOutputReceipt,
-    SwarmRunId, SwarmSettlementReceipt, SwarmSettlementTarget, SwarmWorkspaceError,
-    SwarmWorkspaceMode, SwarmWorkspaceReceipt, capture_member_output, converge_swarm_candidates,
-    inspect_swarm_member_workspace, inspect_swarm_settlement, is_forbidden_ssd_worktree_path,
-    materialize_dag_node_hybrid_swarm_workspace, provision_swarm_member_workspace,
-    provision_swarm_member_workspace_in, purge_swarm_workspaces, settle_standalone_swarm_workspace,
 };
