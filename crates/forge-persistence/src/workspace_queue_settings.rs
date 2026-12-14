@@ -741,6 +741,13 @@ mod tests {
             DROP TABLE goal_deletion_cleanup_journal;",
         )?;
         crate::workspace_approvals::rebuild_v55_auto_scopes_fixture(&connection)?;
+        let legacy_fingerprint = layout.root_binding()?.legacy_fingerprint().into_bytes();
+        connection.execute_batch("DROP TABLE IF EXISTS workspace_root_binding;")?;
+        let updated = connection.execute(
+            "UPDATE workspace SET root_fingerprint = ?1 WHERE singleton = 1",
+            rusqlite::params![legacy_fingerprint.as_slice()],
+        )?;
+        assert_eq!(updated, 1);
         connection.pragma_update(None, "user_version", 32_i64)?;
         drop(connection);
         for suffix in ["-wal", "-shm"] {

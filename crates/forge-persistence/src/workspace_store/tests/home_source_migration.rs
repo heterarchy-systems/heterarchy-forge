@@ -25,6 +25,7 @@ fn schema_v70_migrates_with_empty_home_source_and_preserved_workspace_rows()
     )?;
 
     crate::evaluation_schema_fixture::remove_empty_home_transfer_schema(&store.connection)?;
+    downgrade_root_binding_to_legacy(&store.connection, &layout)?;
     store.connection.pragma_update(None, "user_version", 70)?;
     validate_schema_shape_for_version(
         &store.connection,

@@ -8,6 +8,7 @@ mod diff_artifact;
 mod discovery;
 mod git_safety;
 mod node_workspace;
+mod root_fingerprint;
 mod service;
 mod state_gate;
 mod state_layout;
@@ -72,6 +73,11 @@ pub use node_workspace::{
     provision_node_workspace, provision_node_workspace_in, purge_goal_node_workspaces,
     seal_node_workspace_candidate_in, settle_dag_revision_workspace,
     validate_node_workspace_candidate_write_scope, verify_dag_revision_settled,
+};
+pub use root_fingerprint::{
+    ObservedRootBinding, RootFingerprintError, VolumeIdentity, VolumeIdentityKind,
+    derive_legacy_root_fingerprint, derive_stable_root_fingerprint, observe_root_binding,
+    observe_root_binding_from_fd, observe_root_fingerprint, observe_root_fingerprint_from_fd,
 };
 pub use service::{
     BoxedRepositoryError, LocationRepository, LocationRepositoryError, LocationService,

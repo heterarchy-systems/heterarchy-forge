@@ -738,6 +738,22 @@ fn drop_post_v38_schema_objects(conn: &Connection) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
+fn downgrade_root_binding_to_legacy(
+    conn: &Connection,
+    layout: &WorkspaceStateLayout,
+) -> TestResult {
+    let legacy_fingerprint = layout.root_binding()?.legacy_fingerprint().into_bytes();
+    conn.execute_batch("DROP TABLE IF EXISTS workspace_root_binding;")?;
+    let updated = conn.execute(
+        "UPDATE workspace SET root_fingerprint = ?1 WHERE singleton = 1",
+        params![legacy_fingerprint.as_slice()],
+    )?;
+    if updated != 1 {
+        return Err("expected singleton workspace row while downgrading root binding".into());
+    }
+    Ok(())
+}
+
 #[test]
 fn departure_reconciliation_survives_v38_to_v39_upgrade() -> TestResult {
     let fixture = fixture("v38-upgrade")?;
@@ -752,6 +768,7 @@ fn departure_reconciliation_survives_v38_to_v39_upgrade() -> TestResult {
     conn.execute_batch("ALTER TABLE agent_assignments DROP COLUMN credit_budget")?;
     conn.execute_batch("DROP TABLE agent_departure_reconciliations")?;
     crate::workspace_approvals::rebuild_v55_auto_scopes_fixture(&conn)?;
+    downgrade_root_binding_to_legacy(&conn, &fixture.layout)?;
     conn.pragma_update(None, "user_version", 38_i64)?;
     drop(conn);
 

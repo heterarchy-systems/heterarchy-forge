@@ -11,6 +11,7 @@ fn schema_v67_admission_identity_migrates_without_changing_workspace_or_activity
     drop(store);
     let connection = Connection::open(layout.database_path())?;
     downgrade_admission_identity(&connection)?;
+    downgrade_root_binding_to_legacy(&connection, &layout)?;
     connection.pragma_update(None, "user_version", 67)?;
     drop(connection);
     let existing =

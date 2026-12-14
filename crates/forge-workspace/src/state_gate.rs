@@ -5,16 +5,19 @@
 //! the Forge-owned state directory is being removed.
 
 use std::fs;
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
 use forge_domain::WorkspaceRootFingerprint;
-use rustix::fs::{FileType, FlockOperation, Mode, OFlags, flock, fstat, open};
+use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
 use rustix::io::Errno;
 use thiserror::Error;
+
+use crate::root_fingerprint::{
+    RootFingerprintError, observe_root_fingerprint, observe_root_fingerprint_from_fd,
+};
 
 const LOCK_RETRY_LIMIT: u32 = 1_000;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(1);
@@ -127,21 +130,9 @@ fn ensure_root_binding(
     root: &OwnedFd,
     expected_fingerprint: WorkspaceRootFingerprint,
 ) -> Result<(), WorkspaceStateGateError> {
-    let descriptor = fstat(root).map_err(|source| WorkspaceStateGateError::InspectRoot {
-        path: workspace_root.to_path_buf(),
-        source,
-    })?;
-    if !FileType::from_raw_mode(descriptor.st_mode).is_dir() {
-        return Err(WorkspaceStateGateError::RootNotDirectory(
-            workspace_root.to_path_buf(),
-        ));
-    }
-    #[cfg(target_os = "linux")]
-    let descriptor_device = descriptor.st_dev;
-    #[cfg(not(target_os = "linux"))]
-    let descriptor_device = u64::try_from(descriptor.st_dev)
-        .map_err(|_| WorkspaceStateGateError::RootFingerprintChanged)?;
-    if fingerprint(descriptor_device, descriptor.st_ino) != expected_fingerprint {
+    let descriptor_fingerprint = observe_root_fingerprint_from_fd(root.as_fd(), workspace_root)
+        .map_err(map_root_fingerprint_error)?;
+    if descriptor_fingerprint != expected_fingerprint {
         return Err(WorkspaceStateGateError::RootFingerprintChanged);
     }
     let metadata = fs::symlink_metadata(workspace_root).map_err(|source| {
@@ -160,9 +151,6 @@ fn ensure_root_binding(
             workspace_root.to_path_buf(),
         ));
     }
-    if fingerprint(metadata.dev(), metadata.ino()) != expected_fingerprint {
-        return Err(WorkspaceStateGateError::RootFingerprintChanged);
-    }
     let canonical = fs::canonicalize(workspace_root).map_err(|source| {
         WorkspaceStateGateError::CanonicalizeRoot {
             path: workspace_root.to_path_buf(),
@@ -175,14 +163,37 @@ fn ensure_root_binding(
             observed: canonical,
         });
     }
+    let path_fingerprint =
+        observe_root_fingerprint(workspace_root).map_err(map_root_fingerprint_error)?;
+    if path_fingerprint != expected_fingerprint {
+        return Err(WorkspaceStateGateError::RootFingerprintChanged);
+    }
     Ok(())
 }
 
-fn fingerprint(device: u64, inode: u64) -> WorkspaceRootFingerprint {
-    let mut bytes = [0_u8; 16];
-    bytes[..8].copy_from_slice(&device.to_le_bytes());
-    bytes[8..].copy_from_slice(&inode.to_le_bytes());
-    WorkspaceRootFingerprint::from_bytes(bytes)
+fn map_root_fingerprint_error(error: RootFingerprintError) -> WorkspaceStateGateError {
+    match error {
+        RootFingerprintError::InspectDescriptor { path, source }
+        | RootFingerprintError::InspectFilesystem { path, source } => {
+            WorkspaceStateGateError::InspectRoot { path, source }
+        }
+        RootFingerprintError::OpenRoot { path, source } => {
+            WorkspaceStateGateError::OpenRoot { path, source }
+        }
+        RootFingerprintError::ReadMetadata { path, source } => {
+            WorkspaceStateGateError::InspectRootPath { path, source }
+        }
+        RootFingerprintError::RootIsSymlink(path) => WorkspaceStateGateError::RootSymlink(path),
+        RootFingerprintError::RootNotDirectory(path) => {
+            WorkspaceStateGateError::RootNotDirectory(path)
+        }
+        RootFingerprintError::RootMoved { stored, observed } => {
+            WorkspaceStateGateError::RootPathChanged { stored, observed }
+        }
+        RootFingerprintError::VolumeIdentityUnavailable { .. } => {
+            WorkspaceStateGateError::RootFingerprintChanged
+        }
+    }
 }
 
 /// Typed failures from the root-directory advisory gate.

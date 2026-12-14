@@ -368,6 +368,7 @@ fn schema_v64_to_v65_recreates_rejection_objects_without_losing_activation_histo
     )?;
     let activation = store.activate_agent_binding(&delegation, &activation, timestamp(21)?)?;
     downgrade_admission_identity(&store.connection)?;
+    downgrade_root_binding_to_legacy(&store.connection, &layout)?;
     store.connection.execute_batch(
         "DROP TRIGGER IF EXISTS agent_binding_activations_block_rejection;
          DROP TRIGGER IF EXISTS agent_binding_rejections_block_activation;

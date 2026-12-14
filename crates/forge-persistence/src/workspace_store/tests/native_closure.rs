@@ -125,6 +125,7 @@ fn native_closure_v58_migration_is_empty_and_read_only_does_not_upgrade()
     let connection = Connection::open(layout.database_path())?;
     remove_recovery_runs_schema(&connection)?;
     connection.execute_batch("DROP TABLE execution_native_closures")?;
+    downgrade_root_binding_to_legacy(&connection, &layout)?;
     connection.pragma_update(None, "user_version", 58)?;
     drop(connection);
     let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;

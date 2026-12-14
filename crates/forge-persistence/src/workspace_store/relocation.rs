@@ -28,6 +28,11 @@ impl WorkspaceStore {
                 "physical identity differs",
             ));
         }
+        crate::workspace_root_binding::validate_row_matches_binding(
+            &database.connection,
+            &workspace,
+            &database.root_binding,
+        )?;
         database.ensure_unchanged()?;
         Ok(workspace)
     }

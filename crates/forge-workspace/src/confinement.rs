@@ -181,6 +181,7 @@ pub struct ConfinedWorkspace {
     root_components: Vec<OsString>,
     root: OwnedFd,
     root_identity: DirectoryIdentity,
+    root_fingerprint: WorkspaceRootFingerprint,
     state_identity: DirectoryIdentity,
 }
 
@@ -228,7 +229,12 @@ impl WorkspaceObservationRoot {
         #[cfg(not(target_os = "macos"))]
         let root = reopen_workspace_root(&filesystem_root, &root_components, false)?;
         let root_identity = directory_identity(&root)?;
-        if root_identity.fingerprint() != expected_root_fingerprint {
+        let observed_fingerprint = crate::root_fingerprint::observe_root_fingerprint_from_fd(
+            std::os::fd::AsFd::as_fd(&root),
+            &workspace_root,
+        )
+        .map_err(|_| ConfinedFilesystemError::WorkspaceUnavailable)?;
+        if observed_fingerprint != expected_root_fingerprint {
             return Err(ConfinedFilesystemError::WorkspaceUnavailable);
         }
         Ok(Self {
@@ -301,7 +307,12 @@ impl ConfinedWorkspace {
         #[cfg(not(target_os = "macos"))]
         let root = reopen_workspace_root(&filesystem_root, &root_components, false)?;
         let root_identity = directory_identity(&root)?;
-        if root_identity.fingerprint() != expected {
+        let root_fingerprint = crate::root_fingerprint::observe_root_fingerprint_from_fd(
+            std::os::fd::AsFd::as_fd(&root),
+            &workspace_root,
+        )
+        .map_err(|_| ConfinedFilesystemError::WorkspaceUnavailable)?;
+        if root_fingerprint != expected {
             return Err(ConfinedFilesystemError::WorkspaceUnavailable);
         }
         let state = openat(
@@ -324,6 +335,7 @@ impl ConfinedWorkspace {
             root_components,
             root,
             root_identity,
+            root_fingerprint,
             state_identity,
         })
     }
@@ -536,7 +548,7 @@ impl ConfinedWorkspace {
             source,
         })?;
         self.ensure_workspace_root_after_state_removal()?;
-        gate.ensure_root_binding(&self.workspace_root, self.root_identity.fingerprint())
+        gate.ensure_root_binding(&self.workspace_root, self.root_fingerprint)
             .map_err(|_| ConfinedFilesystemError::CommittedPathChanged)?;
         match statat(&self.root, STATE_DIRECTORY, AtFlags::SYMLINK_NOFOLLOW) {
             Err(source) if source == Errno::NOENT => Ok(WorkspaceStateRemoval::Removed),
@@ -593,7 +605,7 @@ impl ConfinedWorkspace {
         if self.state_identity.device != self.root_identity.device {
             return Err(ConfinedFilesystemError::ProtectedPath);
         }
-        gate.ensure_root_binding(&self.workspace_root, self.root_identity.fingerprint())
+        gate.ensure_root_binding(&self.workspace_root, self.root_fingerprint)
             .map_err(|_| ConfinedFilesystemError::WorkspaceUnavailable)?;
         self.ensure_root()
     }
@@ -721,13 +733,6 @@ pub(crate) struct DirectoryIdentity {
 }
 
 impl DirectoryIdentity {
-    fn fingerprint(self) -> WorkspaceRootFingerprint {
-        let mut value = [0_u8; 16];
-        value[..8].copy_from_slice(&self.device.to_le_bytes());
-        value[8..].copy_from_slice(&self.inode.to_le_bytes());
-        WorkspaceRootFingerprint::from_bytes(value)
-    }
-
     pub(crate) fn matches_metadata(self, metadata: &std::fs::Metadata) -> bool {
         use std::os::unix::fs::MetadataExt;
 

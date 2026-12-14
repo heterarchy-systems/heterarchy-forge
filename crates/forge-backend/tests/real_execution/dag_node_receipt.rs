@@ -470,6 +470,7 @@ async fn real_http_legacy_completed_node_rows_migrate_without_receipt_backfill()
     );
     drop(store);
 
+    let legacy_fingerprint = layout.root_binding()?.legacy_fingerprint().into_bytes();
     let connection = rusqlite::Connection::open(layout.database_path())?;
     connection.execute_batch(
         "DROP TABLE dag_node_candidate_verifications;
@@ -477,8 +478,14 @@ async fn real_http_legacy_completed_node_rows_migrate_without_receipt_backfill()
          DROP TABLE goal_dag_node_verification_paths;
          DROP TABLE goal_dag_node_verification_declarations;
          DROP TABLE dag_node_completion_receipts;
-         PRAGMA user_version = 74;",
+         DROP TABLE IF EXISTS workspace_root_binding;",
     )?;
+    let updated = connection.execute(
+        "UPDATE workspace SET root_fingerprint = ?1 WHERE singleton = 1",
+        rusqlite::params![legacy_fingerprint.as_slice()],
+    )?;
+    assert_eq!(updated, 1);
+    connection.pragma_update(None, "user_version", 74_i64)?;
     drop(connection);
 
     let (state, address) = start_backend(&fixture).await?;

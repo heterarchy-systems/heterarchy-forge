@@ -37,8 +37,9 @@ use forge_domain::{
     decide_workspace_root,
 };
 use forge_workspace::{
-    ExistingWorkspaceStateLayout, StateLayoutError, WorkspaceStateExclusiveGate,
-    WorkspaceStateGateError, WorkspaceStateLayout, WorkspaceStateSharedGate,
+    ExistingWorkspaceStateLayout, ObservedRootBinding, StateLayoutError,
+    WorkspaceStateExclusiveGate, WorkspaceStateGateError, WorkspaceStateLayout,
+    WorkspaceStateSharedGate,
 };
 use rusqlite::types::Value;
 use rusqlite::{
@@ -98,6 +99,7 @@ use crate::workspace_queue_settings::{
     WorkspaceQueueSettingsStoreError,
 };
 use crate::workspace_recovery::{self, RecoveryStoreError};
+use crate::workspace_root_binding;
 use crate::workspace_semantic_events;
 use crate::workspace_verification::{self, VerificationStoreError};
 use crate::workspace_writer_leases::{self, WriterLeaseStoreError};
@@ -108,7 +110,7 @@ use crate::workspace_writer_leases::{self, WriterLeaseStoreError};
 pub const WORKSPACE_APPLICATION_ID: i64 = 0x4846_5753;
 
 /// Current version of the Workspace-local `SQLite` schema.
-pub const CURRENT_SCHEMA_VERSION: i64 = 78;
+pub const CURRENT_SCHEMA_VERSION: i64 = 79;
 const MIN_SUPPORTED_LEGACY_SCHEMA_VERSION: i64 = 30;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const LIVE_IDENTITY_RETRY_LIMIT: usize = 8;
@@ -473,6 +475,7 @@ struct ReadOnlyDoctorDatabase {
     state_root_identity: DirectoryIdentity,
     workspace_root: PathBuf,
     root_fingerprint: WorkspaceRootFingerprint,
+    root_binding: ObservedRootBinding,
     database_identity: FileIdentity,
     database_observation: DoctorFileObservation,
     wal_identity: Option<FileIdentity>,
@@ -677,9 +680,10 @@ impl ReadOnlyDoctorDatabase {
         let path = layout.database_path();
         let state_root = layout.state_root().to_path_buf();
         let state_root_identity = inspect_directory(&state_root)?;
-        let root_fingerprint = layout
-            .root_fingerprint()
+        let root_binding = layout
+            .root_binding()
             .map_err(|source| WorkspaceStoreError::LayoutFingerprintObservation { source })?;
+        let root_fingerprint = root_binding.stable_fingerprint();
         let _state_gate = match exclusive_gate {
             Some(gate) => {
                 gate.ensure_root_binding(layout.workspace_root(), root_fingerprint)
@@ -751,6 +755,7 @@ impl ReadOnlyDoctorDatabase {
             state_root_identity,
             workspace_root: layout.workspace_root().to_path_buf(),
             root_fingerprint,
+            root_binding,
             database_identity,
             database_observation,
             wal_identity,
@@ -919,6 +924,7 @@ pub struct WorkspaceStore {
     state_root_identity: DirectoryIdentity,
     workspace_root: PathBuf,
     root_fingerprint: WorkspaceRootFingerprint,
+    root_binding: ObservedRootBinding,
     database_identity: FileIdentity,
     wal_identity: Option<FileIdentity>,
     shm_identity: Option<FileIdentity>,
@@ -1221,8 +1227,8 @@ impl WorkspaceStore {
         let path = layout.database_path();
         let state_root = layout.state_root().to_path_buf();
         let state_root_identity = inspect_directory(&state_root)?;
-        let root_fingerprint = layout
-            .root_fingerprint()
+        let root_binding = layout
+            .root_binding()
             .map_err(|source| WorkspaceStoreError::LayoutFingerprintObservation { source })?;
         path_to_bytes_bounded(layout.workspace_root())?;
 
@@ -1293,7 +1299,13 @@ impl WorkspaceStore {
         let workspace = query_workspace_row(&connection)?
             .ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)
             .and_then(decode_workspace)?;
-        validate_existing_workspace_binding(&workspace, layout, root_fingerprint)?;
+        validate_existing_workspace_binding_for_shape(
+            &connection,
+            &workspace,
+            layout,
+            &root_binding,
+            read_shape,
+        )?;
         let _recovery_lease = workspace_recovery::get(&connection, workspace.id())?;
 
         ensure_database_identity(&path, database_before)?;
@@ -1388,9 +1400,14 @@ impl WorkspaceStore {
         let workspace = query_workspace_row(&transaction)?
             .ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)
             .and_then(decode_workspace)?;
-        validate_existing_workspace_binding(&workspace, layout, database.root_fingerprint)?;
+        validate_existing_workspace_binding_for_shape(
+            &transaction,
+            &workspace,
+            layout,
+            &database.root_binding,
+            read_shape,
+        )?;
         let _recovery_lease = workspace_recovery::get(&transaction, workspace.id())?;
-        database.ensure_live_observation()?;
         transaction.commit()?;
         database.ensure_live_observation()?;
         Ok(workspace)
@@ -1505,9 +1522,10 @@ impl WorkspaceStore {
         let path = layout.database_path();
         let state_root = layout.state_root().to_path_buf();
         let state_root_identity = inspect_directory(&state_root)?;
-        let root_fingerprint = layout
-            .root_fingerprint()
+        let root_binding = layout
+            .root_binding()
             .map_err(|source| WorkspaceStoreError::LayoutFingerprintObservation { source })?;
+        let root_fingerprint = root_binding.stable_fingerprint();
         let database_before = inspect_regular_file(&path, true)?;
         if database_before.is_none() {
             return Err(WorkspaceStoreError::MissingDatabase(path));
@@ -1540,6 +1558,7 @@ impl WorkspaceStore {
             state_root_identity,
             workspace_root: layout.workspace_root().to_path_buf(),
             root_fingerprint,
+            root_binding,
             database_identity: database_after,
             wal_identity: wal_before,
             shm_identity: shm_before,
@@ -1549,7 +1568,13 @@ impl WorkspaceStore {
         };
         match policy {
             ExistingOpenPolicy::Restart => {
-                prepare_database(&mut store.connection, busy_timeout, false)?;
+                prepare_database(
+                    &mut store.connection,
+                    busy_timeout,
+                    false,
+                    &store.workspace_root,
+                    &store.root_binding,
+                )?;
             }
             ExistingOpenPolicy::Relocation(_) => {
                 prepare_database_current_only(&mut store.connection, busy_timeout)?;
@@ -1566,19 +1591,35 @@ impl WorkspaceStore {
         // identity to remain stable for each subsequent operation.
         store.capture_sidecar_identities()?;
         store.ensure_live_binding()?;
-        store.validate_runtime_policy()?;
-        let workspace = query_workspace_row(&store.connection)?
+        store.validate_opened_existing_workspace(layout, policy)?;
+        store.capture_sidecar_identities()?;
+        store.ensure_live_binding()?;
+        Ok(store)
+    }
+
+    fn validate_opened_existing_workspace(
+        &self,
+        layout: &ExistingWorkspaceStateLayout,
+        policy: ExistingOpenPolicy<'_>,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.validate_runtime_policy()?;
+        let workspace = query_workspace_row(&self.connection)?
             .ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)
             .and_then(decode_workspace)?;
         let path_matches = policy.path_matches(&workspace, layout.workspace_root());
-        if !path_matches || workspace.root_fingerprint() != root_fingerprint {
+        if !path_matches || workspace.root_fingerprint() != self.root_fingerprint {
             return Err(WorkspaceStoreError::ExistingWorkspaceBindingMismatch {
                 stored_root: workspace.root().as_path().to_path_buf(),
                 observed_root: layout.workspace_root().to_path_buf(),
                 stored_fingerprint: workspace.root_fingerprint(),
-                observed_fingerprint: root_fingerprint,
+                observed_fingerprint: self.root_fingerprint,
             });
         }
+        workspace_root_binding::validate_row_matches_binding(
+            &self.connection,
+            &workspace,
+            &self.root_binding,
+        )?;
         if let ExistingOpenPolicy::Journal(binding) = policy {
             if workspace.id() != binding.workspace_id {
                 return Err(
@@ -1601,10 +1642,8 @@ impl WorkspaceStore {
                 });
             }
         }
-        let _recovery_lease = workspace_recovery::get(&store.connection, workspace.id())?;
-        store.capture_sidecar_identities()?;
-        store.ensure_live_binding()?;
-        Ok(store)
+        let _recovery_lease = workspace_recovery::get(&self.connection, workspace.id())?;
+        Ok(())
     }
 
     fn open_or_establish_with_timeout<C>(
@@ -1622,9 +1661,10 @@ impl WorkspaceStore {
                 command_root: command.root().as_path().to_path_buf(),
             });
         }
-        let layout_fingerprint = layout
-            .root_fingerprint()
+        let layout_binding = layout
+            .root_binding()
             .map_err(|source| WorkspaceStoreError::LayoutFingerprintObservation { source })?;
+        let layout_fingerprint = layout_binding.stable_fingerprint();
         if command.root_fingerprint() != layout_fingerprint {
             return Err(WorkspaceStoreError::LayoutFingerprintMismatch {
                 expected: layout_fingerprint,
@@ -1687,6 +1727,7 @@ impl WorkspaceStore {
             state_root_identity,
             workspace_root: layout.workspace_root().to_path_buf(),
             root_fingerprint: layout_fingerprint,
+            root_binding: layout_binding,
             database_identity: database_after,
             wal_identity: wal_before,
             shm_identity: shm_before,
@@ -1694,7 +1735,13 @@ impl WorkspaceStore {
             _state_gate: Some(state_gate),
             batch_transaction_count: 0,
         };
-        prepare_database(&mut store.connection, busy_timeout, true)?;
+        prepare_database(
+            &mut store.connection,
+            busy_timeout,
+            true,
+            &store.workspace_root,
+            &store.root_binding,
+        )?;
 
         store.capture_sidecar_identities()?;
         store.ensure_live_binding()?;
@@ -1718,6 +1765,11 @@ impl WorkspaceStore {
             }
         })?;
         let workspace = decode_workspace(raw)?;
+        workspace_root_binding::validate_row_matches_binding(
+            &self.connection,
+            &workspace,
+            &self.root_binding,
+        )?;
         let _recovery_lease = workspace_recovery::get(&self.connection, workspace.id())?;
         let health = WorkspaceStoreHealth {
             schema_version: schema_version(&self.connection)?,
@@ -2342,12 +2394,17 @@ impl WorkspaceStore {
         let workspace = query_workspace_row(&transaction)?
             .ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)
             .and_then(decode_workspace)?;
-        validate_existing_workspace_binding(&workspace, layout, database.root_fingerprint)?;
+        validate_existing_workspace_binding_for_shape(
+            &transaction,
+            &workspace,
+            layout,
+            &database.root_binding,
+            shape,
+        )?;
         if validate_recovery_lease {
             let _recovery_lease = workspace_recovery::get(&transaction, workspace.id())?;
         }
         let settings = read(&transaction, workspace.id(), shape)?;
-        database.ensure_live_observation()?;
         transaction.commit()?;
         database.ensure_live_observation()?;
         Ok(settings)
@@ -5772,33 +5829,8 @@ impl WorkspaceStore {
             }
         }
         let Some(raw) = query_workspace_row(&transaction)? else {
-            let id = command.id().into_uuid().into_bytes();
-            let location_id = command.location_id().into_uuid().into_bytes();
-            let root = path_to_bytes_bounded(command.root().as_path())?;
-            let fingerprint = command.root_fingerprint().into_bytes();
-            transaction.execute(
-                "INSERT INTO workspace (
-                    singleton, workspace_id, location_id, root_path,
-                    root_fingerprint, created_at_ms, updated_at_ms, revision
-                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    id.as_slice(),
-                    location_id.as_slice(),
-                    root,
-                    fingerprint.as_slice(),
-                    command.observed_at().get(),
-                    command.observed_at().get(),
-                    WorkspaceRevision::INITIAL.get(),
-                ],
-            )?;
-            let inserted = query_workspace_row(&transaction)?
-                .ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)?;
-            let inserted = decode_workspace(inserted)?;
-            let _ = workspace_recovery::insert_released(
-                &transaction,
-                inserted.id(),
-                command.observed_at(),
-            )?;
+            let inserted =
+                insert_initial_workspace_in_transaction(&transaction, command, &self.root_binding)?;
             transaction.commit()?;
             return Ok(inserted);
         };
@@ -5820,6 +5852,11 @@ impl WorkspaceStore {
         .map_err(map_root_decision_error)?;
         match decision {
             WorkspaceRootDecision::Confirmed => {
+                workspace_root_binding::validate_row_matches_binding(
+                    &transaction,
+                    &registered,
+                    &self.root_binding,
+                )?;
                 transaction.commit()?;
                 Ok(registered)
             }
@@ -5828,6 +5865,11 @@ impl WorkspaceStore {
                 observed_at,
                 next_revision,
             } => {
+                workspace_root_binding::validate_row_matches_binding(
+                    &transaction,
+                    &registered,
+                    &self.root_binding,
+                )?;
                 let root_bytes = path_to_bytes_bounded(root.as_path())?;
                 let workspace_id = registered.id().into_uuid().into_bytes();
                 let changed = transaction.execute(
@@ -5856,6 +5898,38 @@ impl WorkspaceStore {
             }
         }
     }
+}
+
+fn insert_initial_workspace_in_transaction(
+    transaction: &Transaction<'_>,
+    command: &EstablishWorkspace,
+    root_binding: &ObservedRootBinding,
+) -> Result<RegisteredWorkspace, WorkspaceStoreError> {
+    let id = command.id().into_uuid().into_bytes();
+    let location_id = command.location_id().into_uuid().into_bytes();
+    let root = path_to_bytes_bounded(command.root().as_path())?;
+    let fingerprint = command.root_fingerprint().into_bytes();
+    transaction.execute(
+        "INSERT INTO workspace (
+            singleton, workspace_id, location_id, root_path,
+            root_fingerprint, created_at_ms, updated_at_ms, revision
+         ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id.as_slice(),
+            location_id.as_slice(),
+            root,
+            fingerprint.as_slice(),
+            command.observed_at().get(),
+            command.observed_at().get(),
+            WorkspaceRevision::INITIAL.get(),
+        ],
+    )?;
+    let inserted =
+        query_workspace_row(transaction)?.ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)?;
+    let inserted = decode_workspace(inserted)?;
+    workspace_root_binding::insert_binding(transaction, inserted.id(), root_binding)?;
+    let _ = workspace_recovery::insert_released(transaction, inserted.id(), command.observed_at())?;
+    Ok(inserted)
 }
 
 fn ensure_database_identity(
@@ -5915,6 +5989,34 @@ fn validate_existing_workspace_binding(
         });
     }
     Ok(())
+}
+
+fn validate_existing_workspace_binding_for_shape(
+    connection: &Connection,
+    workspace: &RegisteredWorkspace,
+    layout: &ExistingWorkspaceStateLayout,
+    root_binding: &ObservedRootBinding,
+    shape: WorkspaceSchemaShape,
+) -> Result<(), WorkspaceStoreError> {
+    match shape {
+        WorkspaceSchemaShape::Current => {
+            validate_existing_workspace_binding(
+                workspace,
+                layout,
+                root_binding.stable_fingerprint(),
+            )?;
+            workspace_root_binding::validate_row_matches_binding(
+                connection,
+                workspace,
+                root_binding,
+            )
+        }
+        WorkspaceSchemaShape::Legacy { .. } => validate_existing_workspace_binding(
+            workspace,
+            layout,
+            root_binding.legacy_fingerprint(),
+        ),
+    }
 }
 
 fn validate_activity_successor_predecessor(
@@ -6586,6 +6688,8 @@ fn prepare_database(
     connection: &mut Connection,
     busy_timeout: Duration,
     allow_fresh: bool,
+    workspace_root: &Path,
+    root_binding: &ObservedRootBinding,
 ) -> Result<(), WorkspaceStoreError> {
     match inspect_database(connection)? {
         DatabaseOwnership::Fresh if allow_fresh => {
@@ -6594,7 +6698,13 @@ fn prepare_database(
         }
         DatabaseOwnership::Fresh => return Err(WorkspaceStoreError::FreshDatabase),
         DatabaseOwnership::Outdated { version } => {
-            migrate_legacy_to_v78(connection, busy_timeout, version)?;
+            migrate_legacy_to_v79(
+                connection,
+                busy_timeout,
+                version,
+                workspace_root,
+                root_binding,
+            )?;
         }
         DatabaseOwnership::Current => configure_connection(connection, busy_timeout)?,
     }
@@ -6628,12 +6738,44 @@ fn table_exists(connection: &Connection, name: &str) -> Result<bool, WorkspaceSt
         .map_err(WorkspaceStoreError::from)
 }
 
-/// Roll-forward migration from any supported legacy schema (`v30..=v77`) directly
-/// to the consolidated v78 schema.
-fn migrate_legacy_to_v78(
+fn validate_legacy_root_binding_before_v79_migration(
+    connection: &Connection,
+    legacy_version: i64,
+    workspace_root: &Path,
+    root_binding: &ObservedRootBinding,
+) -> Result<Option<RegisteredWorkspace>, WorkspaceStoreError> {
+    if table_exists(connection, "workspace_root_binding")? {
+        return Err(WorkspaceStoreError::DamagedSchema {
+            detail: format!(
+                "legacy schema v{legacy_version} unexpectedly contains v79 table workspace_root_binding"
+            ),
+        });
+    }
+    let Some(raw_workspace) = query_workspace_row(connection)? else {
+        return Ok(None);
+    };
+    let legacy_workspace = decode_workspace(raw_workspace)?;
+    if legacy_workspace.root().as_path() != workspace_root
+        || legacy_workspace.root_fingerprint() != root_binding.legacy_fingerprint()
+    {
+        return Err(WorkspaceStoreError::ExistingWorkspaceBindingMismatch {
+            stored_root: legacy_workspace.root().as_path().to_path_buf(),
+            observed_root: workspace_root.to_path_buf(),
+            stored_fingerprint: legacy_workspace.root_fingerprint(),
+            observed_fingerprint: root_binding.legacy_fingerprint(),
+        });
+    }
+    Ok(Some(legacy_workspace))
+}
+
+/// Roll-forward migration from any supported legacy schema (`v30..=v78`) directly
+/// to the v79 schema with persistent-volume root binding.
+fn migrate_legacy_to_v79(
     connection: &mut Connection,
     busy_timeout: Duration,
     version: i64,
+    workspace_root: &Path,
+    root_binding: &ObservedRootBinding,
 ) -> Result<(), WorkspaceStoreError> {
     if !(MIN_SUPPORTED_LEGACY_SCHEMA_VERSION..CURRENT_SCHEMA_VERSION).contains(&version) {
         return Err(WorkspaceStoreError::OutdatedSchema {
@@ -6641,6 +6783,34 @@ fn migrate_legacy_to_v78(
             current: CURRENT_SCHEMA_VERSION,
         });
     }
+    connection.busy_timeout(busy_timeout)?;
+    let preflight = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    let preflight_version = schema_version(&preflight)?;
+    if preflight_version == CURRENT_SCHEMA_VERSION {
+        preflight.commit()?;
+        configure_connection(connection, busy_timeout)?;
+        return Ok(());
+    }
+    if preflight_version > CURRENT_SCHEMA_VERSION {
+        return Err(WorkspaceStoreError::UnsupportedSchemaVersion {
+            actual: preflight_version,
+            maximum_supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    if !(MIN_SUPPORTED_LEGACY_SCHEMA_VERSION..CURRENT_SCHEMA_VERSION).contains(&preflight_version) {
+        return Err(WorkspaceStoreError::OutdatedSchema {
+            actual: preflight_version,
+            current: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    let _ = validate_legacy_root_binding_before_v79_migration(
+        &preflight,
+        preflight_version,
+        workspace_root,
+        root_binding,
+    )?;
+    preflight.commit()?;
+
     configure_connection(connection, busy_timeout)?;
     // Preload any legacy `.fact` settled outbox sidecars BEFORE starting the
     // SQLite write transaction so no filesystem I/O occurs inside the transaction.
@@ -6649,7 +6819,12 @@ fn migrate_legacy_to_v78(
 
     connection.pragma_update(None, "foreign_keys", false)?;
     connection.pragma_update(None, "legacy_alter_table", true)?;
-    let migration = migrate_legacy_to_v78_transaction(connection, &preloaded_sidecars);
+    let migration = migrate_legacy_to_v79_transaction(
+        connection,
+        &preloaded_sidecars,
+        workspace_root,
+        root_binding,
+    );
     let restore_legacy = connection.pragma_update(None, "legacy_alter_table", false);
     let restore_fk = connection.pragma_update(None, "foreign_keys", true);
     match (migration, restore_legacy, restore_fk) {
@@ -6668,11 +6843,13 @@ fn migrate_legacy_to_v78(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "Single atomic v30..=v77 -> v78 roll-forward migration keeps DDL ordering explicit."
+    reason = "Single atomic v30..=v78 -> v79 roll-forward migration keeps DDL ordering explicit."
 )]
-fn migrate_legacy_to_v78_transaction(
+fn migrate_legacy_to_v79_transaction(
     connection: &mut Connection,
     preloaded_sidecars: &workspace_effect_fact_outbox::PreloadedLegacySidecars,
+    workspace_root: &Path,
+    root_binding: &ObservedRootBinding,
 ) -> Result<bool, WorkspaceStoreError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current_version = schema_version(&transaction)?;
@@ -6692,6 +6869,12 @@ fn migrate_legacy_to_v78_transaction(
             current: CURRENT_SCHEMA_VERSION,
         });
     }
+    let legacy_workspace = validate_legacy_root_binding_before_v79_migration(
+        &transaction,
+        current_version,
+        workspace_root,
+        root_binding,
+    )?;
     for trigger in DROPPED_V78_LEGACY_TRIGGERS {
         transaction.execute_batch(&format!("DROP TRIGGER IF EXISTS {trigger}"))?;
     }
@@ -6803,11 +6986,24 @@ fn migrate_legacy_to_v78_transaction(
         transaction.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
     }
 
+    workspace_root_binding::create_schema(&transaction)?;
+    if let Some(legacy_workspace) = legacy_workspace {
+        let stable_bytes = root_binding.stable_fingerprint().into_bytes();
+        let changed = transaction.execute(
+            "UPDATE workspace SET root_fingerprint = ?1 WHERE singleton = 1",
+            params![stable_bytes.as_slice()],
+        )?;
+        if changed != 1 {
+            return Err(WorkspaceStoreError::WorkspaceIdentityMissing);
+        }
+        workspace_root_binding::insert_binding(&transaction, legacy_workspace.id(), root_binding)?;
+    }
+
     transaction.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     let mut fk_check = transaction.prepare("PRAGMA foreign_key_check")?;
     if fk_check.query([])?.next()?.is_some() {
         return Err(WorkspaceStoreError::DamagedSchema {
-            detail: "foreign-key check failed after v78 schema migration".to_owned(),
+            detail: "foreign-key check failed after v79 schema migration".to_owned(),
         });
     }
     drop(fk_check);
@@ -6949,37 +7145,24 @@ fn ensure_directory_identity(
 }
 
 fn observe_root_fingerprint(path: &Path) -> Result<WorkspaceRootFingerprint, WorkspaceStoreError> {
-    let metadata = fs::symlink_metadata(path).map_err(|source| {
-        WorkspaceStoreError::WorkspaceRootMetadata {
-            path: path.to_path_buf(),
-            source,
+    WorkspaceStateLayout::observe_root_fingerprint(path).map_err(|source| match source {
+        StateLayoutError::WorkspaceFingerprintRootIsSymlink(path) => {
+            WorkspaceStoreError::WorkspaceRootSymlink(path)
         }
-    })?;
-    if metadata.file_type().is_symlink() {
-        return Err(WorkspaceStoreError::WorkspaceRootSymlink(
-            path.to_path_buf(),
-        ));
-    }
-    if !metadata.is_dir() {
-        return Err(WorkspaceStoreError::WorkspaceRootNotDirectory(
-            path.to_path_buf(),
-        ));
-    }
-    let canonical =
-        fs::canonicalize(path).map_err(|source| WorkspaceStoreError::WorkspaceRootMetadata {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if canonical != path {
-        return Err(WorkspaceStoreError::WorkspaceRootCanonicalPathChanged {
-            expected: path.to_path_buf(),
-            observed: canonical,
-        });
-    }
-    let mut bytes = [0_u8; FINGERPRINT_BYTES];
-    bytes[..8].copy_from_slice(&metadata.dev().to_le_bytes());
-    bytes[8..].copy_from_slice(&metadata.ino().to_le_bytes());
-    Ok(WorkspaceRootFingerprint::from_bytes(bytes))
+        StateLayoutError::WorkspaceFingerprintRootNotDirectory(path) => {
+            WorkspaceStoreError::WorkspaceRootNotDirectory(path)
+        }
+        StateLayoutError::WorkspaceFingerprintRootMoved { stored, observed } => {
+            WorkspaceStoreError::WorkspaceRootCanonicalPathChanged {
+                expected: stored,
+                observed,
+            }
+        }
+        StateLayoutError::ReadWorkspaceFingerprint { path, source } => {
+            WorkspaceStoreError::WorkspaceRootMetadata { path, source }
+        }
+        other => WorkspaceStoreError::LayoutFingerprintObservation { source: other },
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7029,7 +7212,7 @@ fn validate_schema_shape(connection: &Connection) -> Result<(), WorkspaceStoreEr
 
 #[allow(
     clippy::too_many_lines,
-    reason = "Validating every owned v78 table/index/trigger keeps schema integrity explicit."
+    reason = "Validating every owned v79 table/index/trigger keeps schema integrity explicit."
 )]
 fn validate_schema_shape_for_version(
     connection: &Connection,
@@ -7094,6 +7277,7 @@ fn validate_schema_shape_for_version(
             crate::workspace_evaluation_evidence::validate_schema(connection)
                 .map_err(|error| WorkspaceStoreError::EvaluationEvidence(Box::new(error)))?;
             crate::workspace_home_transfers::schema::validate_schema(connection)?;
+            workspace_root_binding::validate_schema(connection)?;
             Ok(())
         }
     }
@@ -7114,6 +7298,7 @@ fn validate_legacy_schema_shape(
         (75, "dag_node_completion_receipts"),
         (76, "goal_dag_node_verification_declarations"),
         (77, "dag_node_candidates"),
+        (79, "workspace_root_binding"),
     ];
     validate_schema_metadata_bounds(connection)?;
     validate_workspace_table_shape(connection)?;
@@ -7401,6 +7586,7 @@ fn validate_schema_objects(connection: &Connection) -> Result<(), WorkspaceStore
     expected.extend(workspace_goal_mutations::schema_objects());
     expected.extend(crate::workspace_evaluation_evidence::schema_objects());
     expected.extend(crate::workspace_home_transfers::schema::schema_objects());
+    expected.extend(workspace_root_binding::schema_objects());
     validate_schema_objects_for(connection, &expected)
 }
 
@@ -7481,7 +7667,7 @@ fn validate_schema_objects_for(
     Ok(())
 }
 
-fn table_columns(
+pub(crate) fn table_columns(
     connection: &Connection,
     table: &'static str,
 ) -> Result<Vec<(String, String, i64, i64)>, WorkspaceStoreError> {
@@ -7497,7 +7683,7 @@ fn table_columns(
     })
 }
 
-fn bounded_schema_sql(
+pub(crate) fn bounded_schema_sql(
     connection: &Connection,
     object_type: &str,
     object_name: &str,
@@ -7560,7 +7746,7 @@ fn validate_schema_sql_length(
     Ok(())
 }
 
-fn collect_bounded_metadata<T, F>(
+pub(crate) fn collect_bounded_metadata<T, F>(
     rows: &mut Rows<'_>,
     object: &'static str,
     mut decode: F,
@@ -7582,7 +7768,7 @@ where
     Ok(values)
 }
 
-fn schema_sql_matches(actual: &str, expected: &str) -> bool {
+pub(crate) fn schema_sql_matches(actual: &str, expected: &str) -> bool {
     let actual_bytes = actual
         .bytes()
         .filter(|byte| !byte.is_ascii_whitespace())
@@ -7729,6 +7915,7 @@ fn initialize_fresh_schema(connection: &mut Connection) -> Result<(), WorkspaceS
             detail: error.to_string(),
         }
     })?;
+    workspace_root_binding::create_schema(&transaction)?;
     transaction.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     validate_schema_shape(&transaction)?;
     transaction.commit()?;
@@ -7763,7 +7950,13 @@ fn inspect_read_only_workspace_identity(
     let workspace = query_workspace_row(&database.connection)?
         .ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)
         .and_then(decode_workspace)?;
-    validate_existing_workspace_binding(&workspace, layout, database.root_fingerprint)?;
+    validate_existing_workspace_binding_for_shape(
+        &database.connection,
+        &workspace,
+        layout,
+        &database.root_binding,
+        read_shape,
+    )?;
     let _recovery_lease = workspace_recovery::get(&database.connection, workspace.id())?;
     database.ensure_unchanged()?;
     Ok(ReadOnlyWorkspaceIdentitySnapshot {
@@ -8732,6 +8925,26 @@ mod tests {
         crate::workspace_admission_envelopes::create_legacy_schema(connection)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         connection.execute_batch("INSERT INTO execution_admission_consumptions(issuer, request_digest, execution_id, consumed_at_ms) SELECT issuer, request_digest, execution_id, consumed_at_ms FROM admission_identity_fixture_v68; DROP TABLE admission_identity_fixture_v68;")?;
+        Ok(())
+    }
+
+    /// Materialize authentic pre-v79 root binding (`workspace.root_fingerprint`
+    /// set to the observed legacy v1 `[st_dev_le || st_ino_le]` and
+    /// `workspace_root_binding` dropped) when a migration fixture downgrades a
+    /// current v79+ database.
+    pub(super) fn downgrade_root_binding_to_legacy(
+        connection: &Connection,
+        layout: &WorkspaceStateLayout,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let legacy_fingerprint = layout.root_binding()?.legacy_fingerprint().into_bytes();
+        connection.execute_batch("DROP TABLE IF EXISTS workspace_root_binding;")?;
+        let updated = connection.execute(
+            "UPDATE workspace SET root_fingerprint = ?1 WHERE singleton = 1",
+            params![legacy_fingerprint.as_slice()],
+        )?;
+        if updated != 1 {
+            return Err("expected singleton workspace row while downgrading root binding".into());
+        }
         Ok(())
     }
 
@@ -10055,6 +10268,7 @@ mod tests {
         crate::workspace_approvals::rebuild_v55_auto_scopes_fixture(&connection)?;
         remove_recovery_runs_schema(&connection)?;
         connection.execute_batch("DROP TABLE IF EXISTS execution_native_closures;")?;
+        downgrade_root_binding_to_legacy(&connection, &layout)?;
         connection.pragma_update(None, "user_version", 55)?;
         drop(connection);
         let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;

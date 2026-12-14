@@ -514,7 +514,6 @@ mod tests {
     use std::error::Error;
     use std::fs;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
-    use std::os::unix::fs::MetadataExt;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicBool;
@@ -541,11 +540,9 @@ mod tests {
     }
 
     fn root_fingerprint(root: &Path) -> Result<WorkspaceRootFingerprint, std::io::Error> {
-        let metadata = fs::metadata(root)?;
-        let mut bytes = [0_u8; 16];
-        bytes[..8].copy_from_slice(&metadata.dev().to_le_bytes());
-        bytes[8..].copy_from_slice(&metadata.ino().to_le_bytes());
-        Ok(WorkspaceRootFingerprint::from_bytes(bytes))
+        let canonical = fs::canonicalize(root)?;
+        crate::WorkspaceStateLayout::observe_root_fingerprint(&canonical)
+            .map_err(|error| std::io::Error::other(error.to_string()))
     }
 
     fn observed_paths(root: &Path) -> Result<Vec<Vec<u8>>, WorkspaceHarnessObservationError> {

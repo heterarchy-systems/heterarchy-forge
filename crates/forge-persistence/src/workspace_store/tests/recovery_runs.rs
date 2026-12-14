@@ -66,6 +66,7 @@ fn recovery_history_v60_migration_is_empty_and_readonly_preserves_bytes()
     drop(store);
     let connection = Connection::open(layout.database_path())?;
     remove_recovery_runs_schema(&connection)?;
+    downgrade_root_binding_to_legacy(&connection, &layout)?;
     connection.pragma_update(None, "user_version", 60)?;
     drop(connection);
     let paths = [

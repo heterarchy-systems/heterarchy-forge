@@ -122,14 +122,16 @@ pub fn probe_workspace_registration<R: LocationRepository>(
         locator.expected_revision(),
         &locator.candidate_key(),
     )?;
-    let fingerprint = WorkspaceStateLayout::observe_root_fingerprint(candidate.absolute_root())?;
+    let binding = WorkspaceStateLayout::observe_root_binding(candidate.absolute_root())?;
+    let fingerprint = binding.stable_fingerprint();
     let workspace = WorkspaceStateLayout::inspect_existing(candidate.absolute_root())?
         .map(|layout| WorkspaceStore::inspect_existing_identity_live_read_only(&layout))
         .transpose()?;
     if workspace.as_ref().is_some_and(|record| {
         record.location_id() != locator.location_id()
             || record.root().as_path() != candidate.absolute_root()
-            || record.root_fingerprint() != fingerprint
+            || (record.root_fingerprint() != fingerprint
+                && record.root_fingerprint() != binding.legacy_fingerprint())
     }) {
         return Err(WorkspaceRegistrationError::BindingConflict);
     }

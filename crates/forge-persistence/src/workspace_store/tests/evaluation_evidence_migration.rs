@@ -20,6 +20,7 @@ fn schema_v69_migrates_without_fabricating_evaluation_provenance()
             .connection
             .execute_batch(&format!("DROP {kind} IF EXISTS {name}"))?;
     }
+    downgrade_root_binding_to_legacy(&store.connection, &layout)?;
     store.connection.pragma_update(None, "user_version", 69)?;
     drop(store);
 

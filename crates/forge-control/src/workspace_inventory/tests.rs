@@ -123,9 +123,16 @@ fn inventory_resolves_v68_workspace_read_only_before_normal_open_migrates_to_cur
     let layout = WorkspaceStateLayout::inspect_existing(&workspace_root)?
         .ok_or("initialized Workspace layout missing")?;
     let database_path = layout.database_path().clone();
+    let legacy_fingerprint = layout.root_binding()?.legacy_fingerprint().into_bytes();
     let old = Connection::open(&database_path)?;
     old.pragma_update(None, "journal_mode", "DELETE")?;
     crate::legacy_agent_fixture::remove_empty_evaluation_schema(&old)?;
+    old.execute_batch("DROP TABLE IF EXISTS workspace_root_binding;")?;
+    let updated = old.execute(
+        "UPDATE workspace SET root_fingerprint = ?1 WHERE singleton = 1",
+        rusqlite::params![legacy_fingerprint.as_slice()],
+    )?;
+    assert_eq!(updated, 1);
     old.pragma_update(None, "user_version", 68_i64)?;
     drop(old);
 

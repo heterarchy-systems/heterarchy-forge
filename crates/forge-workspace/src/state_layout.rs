@@ -14,6 +14,9 @@ use forge_domain::WorkspaceRootFingerprint;
 use thiserror::Error;
 
 use crate::git_safety::FORGE_GIT_PROGRAM;
+use crate::root_fingerprint::{
+    ObservedRootBinding, RootFingerprintError, observe_root_binding as observe_physical_binding,
+};
 
 const STATE_DIRECTORY_NAME: &str = ".heterarchy-forge";
 const STATE_FORMAT_FILE_NAME: &str = "FORMAT";
@@ -205,12 +208,11 @@ impl WorkspaceStateLayout {
         self.state_root.join("verification-worktree")
     }
 
-    /// Observe the canonical Workspace directory's stable device/inode identity.
+    /// Observe the canonical Workspace directory's stable v2 fingerprint bound
+    /// to its persistent volume identity and directory inode.
     ///
-    /// The fixed-width representation is built directly from Unix metadata
-    /// without converting the native path or allocating an intermediate
-    /// buffer. Callers must treat the result as an observation and re-check it
-    /// before granting any Workspace-scoped effect.
+    /// Callers must treat the result as an observation and re-check it before
+    /// granting any Workspace-scoped effect.
     pub fn root_fingerprint(&self) -> Result<WorkspaceRootFingerprint, StateLayoutError> {
         Self::observe_root_fingerprint(&self.workspace_root)
     }
@@ -221,6 +223,18 @@ impl WorkspaceStateLayout {
         workspace_root: &Path,
     ) -> Result<WorkspaceRootFingerprint, StateLayoutError> {
         observe_root_fingerprint(workspace_root)
+    }
+
+    /// Observe both the stable v2 physical binding and legacy v1 fingerprint of this root.
+    pub fn root_binding(&self) -> Result<ObservedRootBinding, StateLayoutError> {
+        Self::observe_root_binding(&self.workspace_root)
+    }
+
+    /// Observe a canonical Workspace root's complete physical binding (v2 + legacy v1).
+    pub fn observe_root_binding(
+        workspace_root: &Path,
+    ) -> Result<ObservedRootBinding, StateLayoutError> {
+        observe_root_binding(workspace_root)
     }
 
     pub fn diffs(&self) -> &Path {
@@ -303,6 +317,11 @@ impl ExistingWorkspaceStateLayout {
     /// Re-observe the canonical Workspace root's stable physical identity.
     pub fn root_fingerprint(&self) -> Result<WorkspaceRootFingerprint, StateLayoutError> {
         WorkspaceStateLayout::observe_root_fingerprint(&self.workspace_root)
+    }
+
+    /// Re-observe both the stable v2 physical binding and legacy v1 fingerprint.
+    pub fn root_binding(&self) -> Result<ObservedRootBinding, StateLayoutError> {
+        WorkspaceStateLayout::observe_root_binding(&self.workspace_root)
     }
 
     /// Inspect local Git visibility without changing Git or Workspace state.
@@ -400,42 +419,38 @@ fn canonical_existing_workspace_root(path: &Path) -> Result<PathBuf, StateLayout
     })
 }
 
+fn observe_root_binding(workspace_root: &Path) -> Result<ObservedRootBinding, StateLayoutError> {
+    observe_physical_binding(workspace_root).map_err(|error| match error {
+        RootFingerprintError::ReadMetadata { path, source } => {
+            StateLayoutError::ReadWorkspaceFingerprint { path, source }
+        }
+        RootFingerprintError::RootIsSymlink(path) => {
+            StateLayoutError::WorkspaceFingerprintRootIsSymlink(path)
+        }
+        RootFingerprintError::RootNotDirectory(path) => {
+            StateLayoutError::WorkspaceFingerprintRootNotDirectory(path)
+        }
+        RootFingerprintError::RootMoved { stored, observed } => {
+            StateLayoutError::WorkspaceFingerprintRootMoved { stored, observed }
+        }
+        RootFingerprintError::OpenRoot { path, source }
+        | RootFingerprintError::InspectDescriptor { path, source }
+        | RootFingerprintError::InspectFilesystem { path, source } => {
+            StateLayoutError::ReadWorkspaceFingerprint {
+                path,
+                source: io::Error::from(source),
+            }
+        }
+        RootFingerprintError::VolumeIdentityUnavailable { path, detail } => {
+            StateLayoutError::WorkspaceRootVolumeIdentityUnavailable { path, detail }
+        }
+    })
+}
+
 fn observe_root_fingerprint(
     workspace_root: &Path,
 ) -> Result<WorkspaceRootFingerprint, StateLayoutError> {
-    let metadata = fs::symlink_metadata(workspace_root).map_err(|source| {
-        StateLayoutError::ReadWorkspaceFingerprint {
-            path: workspace_root.to_path_buf(),
-            source,
-        }
-    })?;
-    if metadata.file_type().is_symlink() {
-        return Err(StateLayoutError::WorkspaceFingerprintRootIsSymlink(
-            workspace_root.to_path_buf(),
-        ));
-    }
-    if !metadata.is_dir() {
-        return Err(StateLayoutError::WorkspaceFingerprintRootNotDirectory(
-            workspace_root.to_path_buf(),
-        ));
-    }
-    let observed_root = fs::canonicalize(workspace_root).map_err(|source| {
-        StateLayoutError::ReadWorkspaceFingerprint {
-            path: workspace_root.to_path_buf(),
-            source,
-        }
-    })?;
-    if observed_root != workspace_root {
-        return Err(StateLayoutError::WorkspaceFingerprintRootMoved {
-            stored: workspace_root.to_path_buf(),
-            observed: observed_root,
-        });
-    }
-
-    let mut bytes = [0_u8; 16];
-    bytes[..8].copy_from_slice(&metadata.dev().to_le_bytes());
-    bytes[8..].copy_from_slice(&metadata.ino().to_le_bytes());
-    Ok(WorkspaceRootFingerprint::from_bytes(bytes))
+    observe_root_binding(workspace_root).map(|binding| binding.stable_fingerprint())
 }
 
 fn canonical_workspace_root(path: &Path) -> Result<PathBuf, StateLayoutError> {
@@ -1404,6 +1419,8 @@ pub enum StateLayoutError {
         expected: WorkspaceRootFingerprint,
         observed: WorkspaceRootFingerprint,
     },
+    #[error("persistent volume identity is unavailable for Workspace root {path}: {detail}")]
+    WorkspaceRootVolumeIdentityUnavailable { path: PathBuf, detail: String },
     #[error("Workspace-relative path contains byte {byte:#04x} that Git excludes cannot represent")]
     WorkspaceRelativePathNotRepresentable { byte: u8 },
     #[error("Workspace-relative Git exclude rule requires {actual} bytes; maximum is {maximum}")]

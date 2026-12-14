@@ -49,6 +49,7 @@ pub(crate) mod workspace_evaluation_evidence;
 mod workspace_home_transfers;
 mod workspace_queue_settings;
 mod workspace_recovery;
+mod workspace_root_binding;
 mod workspace_semantic_events;
 mod workspace_store;
 mod workspace_verification;

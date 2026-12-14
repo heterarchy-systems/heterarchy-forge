@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
-    CURRENT_SCHEMA_VERSION, WorkspaceStore, WorkspaceStoreError, location_id, unique_root,
-    workspace_id,
+    CURRENT_SCHEMA_VERSION, WorkspaceStore, WorkspaceStoreError, downgrade_root_binding_to_legacy,
+    location_id, unique_root, workspace_id,
 };
 use crate::AgentOperationsFreezeRequest;
 use crate::dag_run_settled::{
@@ -31,7 +31,7 @@ use forge_workspace::WorkspaceStateLayout;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type SqliteBytesSnapshot = (Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
-const EXPECTED_V78_TABLE_COUNT: i64 = 84;
+const EXPECTED_V79_TABLE_COUNT: i64 = 85;
 
 fn ts(value: i64) -> TestResult<TimestampMillis> {
     Ok(TimestampMillis::new(value)?)
@@ -450,6 +450,7 @@ fn v56_read_only_inspection_succeeds_without_mutation_and_rw_open_migrates_to_v7
                 node_id.into_uuid().as_bytes(),
             ],
         )?;
+        downgrade_root_binding_to_legacy(&connection, &layout)?;
         connection.pragma_update(None, "user_version", 56_i64)?;
         connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     }
@@ -476,7 +477,7 @@ fn v56_read_only_inspection_succeeds_without_mutation_and_rw_open_migrates_to_v7
         "read-only v56 inspection mutated SQLite bytes on disk"
     );
 
-    // Opening RW migrates v56 cleanly to v78 with exact 86 tables and intact data.
+    // Opening RW migrates v56 cleanly to v79 with exact 85 tables and intact data.
     let store = WorkspaceStore::open_existing(&existing)?;
     assert_eq!(store.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
     assert_eq!(store.workspace()?.id(), ws_id);
@@ -507,15 +508,15 @@ fn v56_read_only_inspection_succeeds_without_mutation_and_rw_open_migrates_to_v7
     drop(store);
 
     let verify = Connection::open(existing.database_path())?;
-    assert_eq!(count_user_tables(&verify)?, EXPECTED_V78_TABLE_COUNT);
+    assert_eq!(count_user_tables(&verify)?, EXPECTED_V79_TABLE_COUNT);
     assert_all_dropped_tables_absent(&verify)?;
     assert_no_fk_violations(&verify)?;
 
-    // Also verify fresh v78 DB has the exact same table count (84).
+    // Also verify fresh v79 DB has the exact same table count (85).
     let (fresh_root, fresh_layout, _, _, _, _) =
         create_delegated_v78_workspace("v78-fresh-parity", 0x5690)?;
     let fresh_conn = Connection::open(fresh_layout.database_path())?;
-    assert_eq!(count_user_tables(&fresh_conn)?, EXPECTED_V78_TABLE_COUNT);
+    assert_eq!(count_user_tables(&fresh_conn)?, EXPECTED_V79_TABLE_COUNT);
     drop(fresh_conn);
     fs::remove_dir_all(&fresh_root)?;
 
@@ -709,6 +710,7 @@ fn v77_migration_consolidates_all_effect_fact_kinds_and_sidecars_and_rebuilds_fk
              ) VALUES (4, 0, 1, ?1)",
             params![source_exec_id.into_uuid().as_bytes()],
         )?;
+        downgrade_root_binding_to_legacy(&connection, &layout)?;
         connection.pragma_update(None, "user_version", 77_i64)?;
         connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     }
@@ -798,7 +800,7 @@ fn v77_migration_consolidates_all_effect_fact_kinds_and_sidecars_and_rebuilds_fk
     // Verify exact table count, dropped tables, clean FK check, and no dangling triggers.
     let verify = Connection::open(existing.database_path())?;
     verify.pragma_update(None, "foreign_keys", true)?;
-    assert_eq!(count_user_tables(&verify)?, EXPECTED_V78_TABLE_COUNT);
+    assert_eq!(count_user_tables(&verify)?, EXPECTED_V79_TABLE_COUNT);
     assert_all_dropped_tables_absent(&verify)?;
     assert_no_fk_violations(&verify)?;
 
@@ -987,6 +989,7 @@ fn v77_migration_fails_closed_on_unretired_lineage_corrupt_verification_or_symli
                 receipt_id.as_bytes(),
             ],
         )?;
+        downgrade_root_binding_to_legacy(&conn, &layout)?;
         conn.pragma_update(None, "user_version", 77_i64)?;
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         drop(conn);
@@ -1012,6 +1015,7 @@ fn v77_migration_fails_closed_on_unretired_lineage_corrupt_verification_or_symli
             "CREATE TABLE assignment_continuation_proposals (proposal_id BLOB PRIMARY KEY NOT NULL);
              INSERT INTO assignment_continuation_proposals(proposal_id) VALUES (X'0102030405060708090a0b0c0d0e0f10');",
         )?;
+        downgrade_root_binding_to_legacy(&conn, &layout)?;
         conn.pragma_update(None, "user_version", 77_i64)?;
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         drop(conn);
@@ -1064,6 +1068,7 @@ fn v77_migration_fails_closed_on_unretired_lineage_corrupt_verification_or_symli
                 [0xAA_u8; 32].as_slice(),
             ],
         )?;
+        downgrade_root_binding_to_legacy(&conn, &layout)?;
         conn.pragma_update(None, "user_version", 77_i64)?;
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         drop(conn);
@@ -1093,6 +1098,7 @@ fn v77_migration_fails_closed_on_unretired_lineage_corrupt_verification_or_symli
         fs::write(&canary, b"must-not-be-unlinked")?;
 
         let conn = Connection::open(layout.database_path())?;
+        downgrade_root_binding_to_legacy(&conn, &layout)?;
         conn.pragma_update(None, "user_version", 77_i64)?;
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         drop(conn);

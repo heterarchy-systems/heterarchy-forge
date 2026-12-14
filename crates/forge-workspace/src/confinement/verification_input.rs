@@ -281,6 +281,7 @@ pub struct StagedVerificationInput {
     artifacts_identity: super::DirectoryIdentity,
     root: OwnedFd,
     root_identity: super::DirectoryIdentity,
+    root_fingerprint: forge_domain::WorkspaceRootFingerprint,
     state_identity: super::DirectoryIdentity,
     workspace_root: PathBuf,
     pending_name: OsString,
@@ -396,6 +397,7 @@ impl StagedVerificationInput {
             manifest: self.manifest.clone(),
             root: dup(&self.root).map_err(map_dup_error)?,
             root_identity: self.root_identity,
+            root_fingerprint: self.root_fingerprint,
             state_identity: self.state_identity,
             artifacts: dup(&self.artifacts).map_err(map_dup_error)?,
             artifacts_identity: self.artifacts_identity,
@@ -593,7 +595,7 @@ impl ConfinedWorkspace {
         &self,
         cancellation: &AtomicBool,
     ) -> Result<VerificationInputManifest, VerificationInputError> {
-        let _state_gate = acquire_state_gate(&self.workspace_root, self.root_identity)?;
+        let _state_gate = acquire_state_gate(&self.workspace_root, self.root_fingerprint)?;
         check_cancelled(cancellation)?;
         self.ensure_root()?;
         let manifest = collect_manifest(&self.root, cancellation, false)?;
@@ -638,7 +640,7 @@ impl ConfinedWorkspace {
     ) -> Result<StagedVerificationInput, VerificationInputError> {
         check_cancelled(cancellation)?;
         self.ensure_root()?;
-        let state_gate = acquire_state_gate(&self.workspace_root, self.root_identity)?;
+        let state_gate = acquire_state_gate(&self.workspace_root, self.root_fingerprint)?;
         let _mutation_lock = self.acquire_mutation_lock()?;
         self.ensure_root()?;
         check_cancelled(cancellation)?;
@@ -683,7 +685,7 @@ impl ConfinedWorkspace {
         id: VerificationInputId,
         expected_fingerprint: VerificationInputFingerprint,
     ) -> Result<PublishedVerificationInput, VerificationInputError> {
-        let _state_gate = acquire_state_gate(&self.workspace_root, self.root_identity)?;
+        let _state_gate = acquire_state_gate(&self.workspace_root, self.root_fingerprint)?;
         self.ensure_root()?;
         let artifacts = open_verification_directory(self, false)?;
         let artifacts_identity = directory_identity(&artifacts)?;
@@ -700,6 +702,7 @@ impl ConfinedWorkspace {
             manifest,
             root: dup(&self.root).map_err(map_dup_error)?,
             root_identity: self.root_identity,
+            root_fingerprint: self.root_fingerprint,
             state_identity: self.state_identity,
             artifacts,
             artifacts_identity,
@@ -981,6 +984,7 @@ fn stage_capture_from_root(
         artifacts_identity,
         root: dup(&workspace.root).map_err(map_dup_error)?,
         root_identity: workspace.root_identity,
+        root_fingerprint: workspace.root_fingerprint,
         state_identity: workspace.state_identity,
         workspace_root: workspace.workspace_root.clone(),
         pending_name,
@@ -995,6 +999,7 @@ struct PublishedInputParts<'a> {
     manifest: VerificationInputManifest,
     root: OwnedFd,
     root_identity: super::DirectoryIdentity,
+    root_fingerprint: forge_domain::WorkspaceRootFingerprint,
     state_identity: super::DirectoryIdentity,
     artifacts: OwnedFd,
     artifacts_identity: super::DirectoryIdentity,
@@ -1011,6 +1016,7 @@ fn published_from_parts(
         manifest,
         root,
         root_identity,
+        root_fingerprint,
         state_identity,
         artifacts,
         artifacts_identity,
@@ -1021,7 +1027,7 @@ fn published_from_parts(
     let source_root = open_directory_entry(&final_root, OsStr::new(SOURCE_DIRECTORY))?
         .ok_or(VerificationInputError::SnapshotInvalid)?;
     let source_identity = directory_identity(&source_root)?;
-    let state_gate = acquire_state_gate(workspace_root, root_identity)?;
+    let state_gate = acquire_state_gate(workspace_root, root_fingerprint)?;
     Ok(PublishedVerificationInput {
         id,
         manifest,
@@ -1122,9 +1128,9 @@ fn check_cancelled(cancellation: &AtomicBool) -> Result<(), VerificationInputErr
 
 fn acquire_state_gate(
     workspace_root: &Path,
-    root_identity: super::DirectoryIdentity,
+    root_fingerprint: forge_domain::WorkspaceRootFingerprint,
 ) -> Result<WorkspaceStateSharedGate, VerificationInputError> {
-    WorkspaceStateSharedGate::acquire(workspace_root, root_identity.fingerprint())
+    WorkspaceStateSharedGate::acquire(workspace_root, root_fingerprint)
         .map_err(VerificationInputError::StateGate)
 }
 
