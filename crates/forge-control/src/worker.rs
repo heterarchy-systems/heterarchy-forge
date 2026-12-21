@@ -68,9 +68,11 @@ use crate::dag_node_receipt_refs::{
     DagNodeCompletionReceiptRefsListCurrentRequest, DagNodeCompletionReceiptRefsListCurrentSnapshot,
 };
 use crate::dag_run::{
-    DagRunConvergeRequest, DagRunMemberCaptureRequest, DagRunPurgeRequest, DagRunSettleOutcome,
-    DagRunSettleRequest, DagRunSettlementGetRequest, DagRunSettlementView,
-    DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
+    DagRunCandidateAdmissionGetRequest, DagRunCandidateAdmissionRequest,
+    DagRunCandidateSettleRequest, DagRunCandidateSettlementGetRequest,
+    DagRunCandidateSettlementView, DagRunConvergeRequest, DagRunMemberCaptureRequest,
+    DagRunPurgeRequest, DagRunSettleOutcome, DagRunSettleRequest, DagRunSettlementGetRequest,
+    DagRunSettlementView, DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
 };
 use crate::diff::{
     DiffDoctorRequest, DiffDoctorResult, DiffListRequest, DiffListResult, DiffReadRequest,
@@ -789,6 +791,22 @@ pub(crate) enum ForgeControlRequest {
     DagRunWorkspaceProvision {
         request: DagRunWorkspaceProvisionRequest,
         response: Response<forge_workspace::DagRunWorkspaceReceipt>,
+    },
+    DagRunCandidateAdmit {
+        request: DagRunCandidateAdmissionRequest,
+        response: Response<forge_workspace::DagRunCandidateAdmissionReceipt>,
+    },
+    DagRunCandidateAdmissionGet {
+        request: DagRunCandidateAdmissionGetRequest,
+        response: Response<Option<forge_workspace::DagRunCandidateAdmissionReceipt>>,
+    },
+    DagRunCandidateSettle {
+        request: DagRunCandidateSettleRequest,
+        response: Response<forge_workspace::DagRunCandidateSettlementReceipt>,
+    },
+    DagRunCandidateSettlementGet {
+        request: DagRunCandidateSettlementGetRequest,
+        response: Response<DagRunCandidateSettlementView>,
     },
     DagRunWorkspaceGet {
         request: DagRunWorkspaceGetRequest,
@@ -2970,7 +2988,35 @@ impl ForgeControlClient {
     ) -> Result<forge_workspace::DagRunWorkspaceReceipt, ControlClientError> {
         self.submit(|response| ForgeControlRequest::DagRunWorkspaceProvision { request, response })
     }
+    pub fn dag_run_candidate_admit(
+        &self,
+        request: DagRunCandidateAdmissionRequest,
+    ) -> Result<forge_workspace::DagRunCandidateAdmissionReceipt, ControlClientError> {
+        self.submit(|response| ForgeControlRequest::DagRunCandidateAdmit { request, response })
+    }
 
+    pub fn dag_run_candidate_admission_get(
+        &self,
+        request: DagRunCandidateAdmissionGetRequest,
+    ) -> Result<Option<forge_workspace::DagRunCandidateAdmissionReceipt>, ControlClientError> {
+        self.submit(
+            |response| ForgeControlRequest::DagRunCandidateAdmissionGet { request, response },
+        )
+    }
+    pub fn dag_run_candidate_settle(
+        &self,
+        request: DagRunCandidateSettleRequest,
+    ) -> Result<forge_workspace::DagRunCandidateSettlementReceipt, ControlClientError> {
+        self.submit(|response| ForgeControlRequest::DagRunCandidateSettle { request, response })
+    }
+    pub fn dag_run_candidate_settlement_get(
+        &self,
+        request: DagRunCandidateSettlementGetRequest,
+    ) -> Result<DagRunCandidateSettlementView, ControlClientError> {
+        self.submit(
+            |response| ForgeControlRequest::DagRunCandidateSettlementGet { request, response },
+        )
+    }
     pub fn dag_run_workspace_get(
         &self,
         request: DagRunWorkspaceGetRequest,
@@ -3833,6 +3879,18 @@ fn queue_attribution_for_request(request: &ForgeControlRequest) -> QueueAttribut
         ForgeControlRequest::DagRunWorkspaceProvision { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
+        ForgeControlRequest::DagRunCandidateAdmit { request, .. } => {
+            QueueAttribution::Workspace(request.scope.workspace_id())
+        }
+        ForgeControlRequest::DagRunCandidateAdmissionGet { request, .. } => {
+            QueueAttribution::Workspace(request.scope.workspace_id())
+        }
+        ForgeControlRequest::DagRunCandidateSettle { request, .. } => {
+            QueueAttribution::Workspace(request.scope.workspace_id())
+        }
+        ForgeControlRequest::DagRunCandidateSettlementGet { request, .. } => {
+            QueueAttribution::Workspace(request.scope.workspace_id())
+        }
         ForgeControlRequest::DagRunWorkspaceGet { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
@@ -4138,7 +4196,9 @@ fn service_class_for_request(request: &ForgeControlRequest) -> ServiceClass {
         | ForgeControlRequest::DagNodeCompletionReceiptGet { .. }
         | ForgeControlRequest::DagNodeCompletionReceiptRefsListCurrent { .. }
         | ForgeControlRequest::DagNodeAssignmentSnapshot { .. }
+        | ForgeControlRequest::DagRunCandidateAdmissionGet { .. }
         | ForgeControlRequest::DagRunWorkspaceGet { .. }
+        | ForgeControlRequest::DagRunCandidateSettlementGet { .. }
         | ForgeControlRequest::DagRunSettlementGet { .. }
         | ForgeControlRequest::ActivitySuccessorGet { .. }
         | ForgeControlRequest::DiffList { .. }
@@ -4173,6 +4233,8 @@ fn service_class_for_request(request: &ForgeControlRequest) -> ServiceClass {
         | ForgeControlRequest::DagNodeUpdate { .. }
         | ForgeControlRequest::DagSettle { .. }
         | ForgeControlRequest::DagRunWorkspaceProvision { .. }
+        | ForgeControlRequest::DagRunCandidateAdmit { .. }
+        | ForgeControlRequest::DagRunCandidateSettle { .. }
         | ForgeControlRequest::DagRunMemberCapture { .. }
         | ForgeControlRequest::DagRunConverge { .. }
         | ForgeControlRequest::DagRunSettle { .. }
@@ -5049,7 +5111,9 @@ fn dispatch_activity_request(control: &ForgeControl, request: ForgeControlReques
         | ForgeControlRequest::DagNodeCompletionReceiptGet { .. }
         | ForgeControlRequest::DagNodeCompletionReceiptRefsListCurrent { .. }
         | ForgeControlRequest::DagNodeAssignmentSnapshot { .. }
+        | ForgeControlRequest::DagRunCandidateAdmissionGet { .. }
         | ForgeControlRequest::DagRunWorkspaceGet { .. }
+        | ForgeControlRequest::DagRunCandidateSettlementGet { .. }
         | ForgeControlRequest::DagRunSettlementGet { .. }
         | ForgeControlRequest::DagNodeStart { .. }
         | ForgeControlRequest::DagNodeSealCandidate { .. }
@@ -5059,6 +5123,8 @@ fn dispatch_activity_request(control: &ForgeControl, request: ForgeControlReques
         | ForgeControlRequest::DagNodeUpdate { .. }
         | ForgeControlRequest::DagSettle { .. }
         | ForgeControlRequest::DagRunWorkspaceProvision { .. }
+        | ForgeControlRequest::DagRunCandidateAdmit { .. }
+        | ForgeControlRequest::DagRunCandidateSettle { .. }
         | ForgeControlRequest::DagRunMemberCapture { .. }
         | ForgeControlRequest::DagRunConverge { .. }
         | ForgeControlRequest::DagRunSettle { .. }
@@ -5299,7 +5365,11 @@ fn dispatch_effect_request_inner(control: &ForgeControl, request: ForgeControlRe
         | ForgeControlRequest::DagNodeUpdate { .. }
         | ForgeControlRequest::DagSettle { .. }) => dispatch_dag_request(control, request),
         request @ (ForgeControlRequest::DagRunWorkspaceProvision { .. }
+        | ForgeControlRequest::DagRunCandidateAdmit { .. }
+        | ForgeControlRequest::DagRunCandidateSettle { .. }
+        | ForgeControlRequest::DagRunCandidateAdmissionGet { .. }
         | ForgeControlRequest::DagRunWorkspaceGet { .. }
+        | ForgeControlRequest::DagRunCandidateSettlementGet { .. }
         | ForgeControlRequest::DagRunMemberCapture { .. }
         | ForgeControlRequest::DagRunConverge { .. }
         | ForgeControlRequest::DagRunSettle { .. }
@@ -6284,6 +6354,18 @@ fn dispatch_dag_run_request(control: &ForgeControl, request: ForgeControlRequest
         ForgeControlRequest::DagRunWorkspaceProvision { request, response } => {
             let _ignored = response.send(control.dag_run_workspace_provision(&request));
         }
+        ForgeControlRequest::DagRunCandidateAdmit { request, response } => {
+            let _ignored = response.send(control.dag_run_candidate_admit(&request));
+        }
+        ForgeControlRequest::DagRunCandidateAdmissionGet { request, response } => {
+            let _ignored = response.send(control.dag_run_candidate_admission_get(&request));
+        }
+        ForgeControlRequest::DagRunCandidateSettle { request, response } => {
+            let _ignored = response.send(control.dag_run_candidate_settle(&request));
+        }
+        ForgeControlRequest::DagRunCandidateSettlementGet { request, response } => {
+            let _ignored = response.send(control.dag_run_candidate_settlement_get(&request));
+        }
         ForgeControlRequest::DagRunWorkspaceGet { request, response } => {
             let _ignored = response.send(control.dag_run_workspace_get(&request));
         }
@@ -7071,7 +7153,11 @@ where
             | ForgeControlRequest::DagNodeUpdate { .. }
             | ForgeControlRequest::DagSettle { .. }) => reject_queued_dag(request),
             request @ (ForgeControlRequest::DagRunWorkspaceProvision { .. }
+            | ForgeControlRequest::DagRunCandidateAdmit { .. }
+            | ForgeControlRequest::DagRunCandidateSettle { .. }
+            | ForgeControlRequest::DagRunCandidateAdmissionGet { .. }
             | ForgeControlRequest::DagRunWorkspaceGet { .. }
+            | ForgeControlRequest::DagRunCandidateSettlementGet { .. }
             | ForgeControlRequest::DagRunMemberCapture { .. }
             | ForgeControlRequest::DagRunConverge { .. }
             | ForgeControlRequest::DagRunSettle { .. }
@@ -7502,6 +7588,18 @@ fn reject_queued_dag(request: ForgeControlRequest) {
 fn reject_queued_dag_run(request: ForgeControlRequest) {
     match request {
         ForgeControlRequest::DagRunWorkspaceProvision { response, .. } => {
+            let _ignored = response.send(worker_shutting_down());
+        }
+        ForgeControlRequest::DagRunCandidateAdmit { response, .. } => {
+            let _ignored = response.send(worker_shutting_down());
+        }
+        ForgeControlRequest::DagRunCandidateAdmissionGet { response, .. } => {
+            let _ignored = response.send(worker_shutting_down());
+        }
+        ForgeControlRequest::DagRunCandidateSettle { response, .. } => {
+            let _ignored = response.send(worker_shutting_down());
+        }
+        ForgeControlRequest::DagRunCandidateSettlementGet { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::DagRunWorkspaceGet { response, .. } => {

@@ -190,12 +190,14 @@ const _: () = {
 };
 pub use forge_persistence::DagRunSettledOutboxEntry;
 pub use forge_workspace::{
-    CanonicalVerificationError, CanonicalVerificationWorktree, DagRunConvergenceOutcome,
-    DagRunMemberOutputReceipt, DagRunSettlementReceipt, DagRunWorkspaceError,
-    DagRunWorkspaceReceipt, DagSettlementJournalState, DagSettlementReceipt,
-    MAX_VERIFICATION_SLOT_FILE_BYTES, NodeWorkspaceCompletedState, NodeWorkspaceCompletionReceipt,
-    NodeWorkspaceError, NodeWorkspaceReceipt, SettlementJournalState, VerificationFileChange,
-    VerificationFileState, VerificationManifestEntry, VerificationPreimage,
+    CanonicalVerificationError, CanonicalVerificationWorktree, DagRunCandidateAdmissionReceipt,
+    DagRunCandidateSettlementPathReceipt, DagRunCandidateSettlementPathState,
+    DagRunCandidateSettlementReceipt, DagRunConvergenceOutcome, DagRunMemberOutputReceipt,
+    DagRunSettlementReceipt, DagRunWorkspaceError, DagRunWorkspaceReceipt,
+    DagSettlementJournalState, DagSettlementReceipt, MAX_VERIFICATION_SLOT_FILE_BYTES,
+    NodeWorkspaceCompletedState, NodeWorkspaceCompletionReceipt, NodeWorkspaceError,
+    NodeWorkspaceReceipt, SettlementJournalState, VerificationFileChange, VerificationFileState,
+    VerificationManifestEntry, VerificationPreimage,
 };
 pub use generated_artifact::{
     GeneratedArtifactAccessError, GeneratedArtifactInventory, GeneratedArtifactInventoryLimit,
@@ -284,8 +286,10 @@ pub use dag_plan_readback::DagPlanReadbackRequest;
 pub use goal_mutation::{GoalMutationReadbackRequest, GoalMutationRequest};
 
 pub use dag_run::{
-    DagRunConvergeRequest, DagRunConvergenceCandidate, DagRunMemberCaptureRequest,
-    DagRunPurgeRequest, DagRunSettleOutcome, DagRunSettleRequest, DagRunSettlementGetRequest,
-    DagRunSettlementView, DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
-    MAX_DAG_RUN_CONVERGENCE_CANDIDATES,
+    DagRunCandidateAdmissionGetRequest, DagRunCandidateAdmissionRequest,
+    DagRunCandidateSettleRequest, DagRunCandidateSettlementGetRequest,
+    DagRunCandidateSettlementView, DagRunConvergeRequest, DagRunConvergenceCandidate,
+    DagRunMemberCaptureRequest, DagRunPurgeRequest, DagRunSettleOutcome, DagRunSettleRequest,
+    DagRunSettlementGetRequest, DagRunSettlementView, DagRunWorkspaceGetRequest,
+    DagRunWorkspaceProvisionRequest, MAX_DAG_RUN_CONVERGENCE_CANDIDATES,
 };

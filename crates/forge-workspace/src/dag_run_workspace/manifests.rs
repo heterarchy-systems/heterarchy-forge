@@ -116,6 +116,7 @@ pub(super) fn encode_baseline_manifest(
     dag_run_id: DagRunId,
     pinned_at: TimestampMillis,
     pinned: &PinnedBaseline,
+    source_scope_digest: Option<[u8; 32]>,
 ) -> Vec<u8> {
     let mut out = String::new();
     let _ = writeln!(out, "version={MANIFEST_VERSION}");
@@ -123,12 +124,17 @@ pub(super) fn encode_baseline_manifest(
     let _ = writeln!(out, "pinned_at_ms={}", pinned_at.get());
     let _ = writeln!(out, "base_commit_oid={}", pinned.base_commit_oid);
     let _ = writeln!(out, "tree_blake3={}", pinned.manifest.tree_blake3);
+    if let Some(digest) = source_scope_digest {
+        let _ = writeln!(out, "source_scope_digest={}", encode_hex(&digest));
+    }
     let _ = writeln!(out, "file_count={}", pinned.manifest.entries.len());
     encode_manifest_entries(&mut out, &pinned.manifest);
     out.into_bytes()
 }
 
-pub(super) fn parse_baseline_manifest(path: &Path) -> Result<PinnedBaseline, DagRunWorkspaceError> {
+pub(super) fn parse_baseline_manifest(
+    path: &Path,
+) -> Result<(PinnedBaseline, Option<[u8; 32]>), DagRunWorkspaceError> {
     let text = fs::read_to_string(path).map_err(|source| DagRunWorkspaceError::Io {
         context: "reading DAG run baseline manifest",
         source,
@@ -143,12 +149,19 @@ pub(super) fn parse_baseline_manifest(path: &Path) -> Result<PinnedBaseline, Dag
         })?;
     let base_commit_oid = required_header(&headers, path, "base_commit_oid")?.to_owned();
     let tree_blake3 = required_header(&headers, path, "tree_blake3")?.to_owned();
+    let source_scope_digest = headers
+        .get("source_scope_digest")
+        .map(|raw| decode_hex_32(raw, path, "invalid source scope digest"))
+        .transpose()?;
     let file_count = parse_u64_header(&headers, path, "file_count")?;
     let manifest = parse_manifest_entries(path, &entry_lines, &tree_blake3, file_count)?;
-    Ok(PinnedBaseline {
-        base_commit_oid,
-        manifest,
-    })
+    Ok((
+        PinnedBaseline {
+            base_commit_oid,
+            manifest,
+        },
+        source_scope_digest,
+    ))
 }
 
 pub(super) fn encode_handoff_manifest(
@@ -165,6 +178,9 @@ pub(super) fn encode_handoff_manifest(
     let _ = writeln!(out, "input_commit_oid={}", receipt.input_commit_oid);
     let _ = writeln!(out, "initial_tree_blake3={}", receipt.initial_tree_blake3);
     let _ = writeln!(out, "initial_file_count={}", receipt.initial_file_count);
+    if let Some(digest) = receipt.source_scope_digest {
+        let _ = writeln!(out, "source_scope_digest={}", encode_hex(&digest));
+    }
     encode_manifest_entries(&mut out, manifest);
     out.into_bytes()
 }
@@ -207,6 +223,10 @@ pub(super) fn parse_handoff_manifest(
     let input_commit_oid = required_header(&headers, path, "input_commit_oid")?.to_owned();
     let initial_tree_blake3 = required_header(&headers, path, "initial_tree_blake3")?.to_owned();
     let initial_file_count = parse_u64_header(&headers, path, "initial_file_count")?;
+    let source_scope_digest = headers
+        .get("source_scope_digest")
+        .map(|raw| decode_hex_32(raw, path, "invalid source scope digest"))
+        .transpose()?;
     let manifest =
         parse_manifest_entries(path, &entry_lines, &initial_tree_blake3, initial_file_count)?;
     Ok((
@@ -219,6 +239,7 @@ pub(super) fn parse_handoff_manifest(
             initial_tree_blake3,
             initial_file_count,
             input_commit_oid,
+            source_scope_digest,
             completed: None,
         },
         manifest,

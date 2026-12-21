@@ -9,7 +9,8 @@ mod tests {
 
     use forge_control::{
         AgentBindingActivateRequest, AgentBindingReserveRequest, AgentOperationsDelegationRequest,
-        CoordinatorClaimRequest, DagRunConvergeRequest, DagRunConvergenceCandidate,
+        CoordinatorClaimRequest, DagRunCandidateAdmissionGetRequest,
+        DagRunCandidateSettlementGetRequest, DagRunConvergeRequest, DagRunConvergenceCandidate,
         DagRunMemberCaptureRequest, DagRunPurgeRequest, DagRunSettleRequest,
         DagRunSettlementGetRequest, DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
         EffectFactOutboxReadRequest, ForgeApprovalCoordinator, ForgeControl, ForgeControlWorker,
@@ -17,10 +18,11 @@ mod tests {
     };
     use forge_domain::{
         ActivityId, AgentDeclaredRole, AgentDisplayName, AgentInstanceId, AgentSessionId,
-        AgentSessionOpenRequestId, AgentTransportKind, AuthenticatedPrincipal, DagRunId,
-        DagRunMemberId, DagRunWorkspaceMode, EstablishWorkspace, ForgeBackendId, LocationId,
-        LocationRevision, OpenAgentSession, OrchestrationIssuerId, RuntimeInstanceId,
-        TimestampMillis, WorkspaceId, WorkspaceRoot,
+        AgentSessionOpenRequestId, AgentTransportKind, AuthenticatedPrincipal,
+        DagRunCandidateAdmissionId, DagRunCandidateSettlementId, DagRunId, DagRunMemberId,
+        DagRunWorkspaceMode, EstablishWorkspace, ForgeBackendId, LocationId, LocationRevision,
+        OpenAgentSession, OrchestrationIssuerId, RuntimeInstanceId, TimestampMillis, WorkspaceId,
+        WorkspaceRoot,
     };
     use forge_persistence::{
         AgentBindingActivationRequest, AgentBindingReservationRequest,
@@ -359,6 +361,7 @@ mod tests {
                 mode: DagRunWorkspaceMode::Share,
                 candidate_commit_oid: None,
                 observed_at: h.live_now,
+                scoped_source: None,
             })
             .await?;
         let branch_ws = h
@@ -372,6 +375,7 @@ mod tests {
                 mode: DagRunWorkspaceMode::Branch,
                 candidate_commit_oid: None,
                 observed_at: h.live_now,
+                scoped_source: None,
             })
             .await?;
 
@@ -579,6 +583,32 @@ mod tests {
         let dag_run_id = DagRunId::from_uuid(Uuid::now_v7());
         let share_id = DagRunMemberId::from_uuid(Uuid::now_v7());
         let branch_id = DagRunMemberId::from_uuid(Uuid::now_v7());
+        let admission_get = h
+            .http_client
+            .dag_run_candidate_admission_get(&DagRunCandidateAdmissionGetRequest {
+                scope: h.scope.clone(),
+                activity_id: h.activity_id,
+                session_id: h.session_id,
+                principal: h.principal,
+                coordinator_agent_id: h.agent_id,
+                dag_run_id,
+                member_id: branch_id,
+                admission_id: DagRunCandidateAdmissionId::from_uuid(Uuid::now_v7()),
+            })
+            .await?;
+        assert!(!admission_get.found);
+        assert!(admission_get.receipt.is_none());
+        let settlement_get = h
+            .http_client
+            .dag_run_candidate_settlement_get(&DagRunCandidateSettlementGetRequest {
+                scope: h.scope.clone(),
+                dag_run_id,
+                member_id: branch_id,
+                settlement_id: DagRunCandidateSettlementId::from_uuid(Uuid::now_v7()),
+            })
+            .await?;
+        assert!(!settlement_get.found);
+        assert!(settlement_get.receipt.is_none());
         let bad_oid_err = h
             .http_client
             .dag_run_workspace_provision(&DagRunWorkspaceProvisionRequest {
@@ -590,6 +620,7 @@ mod tests {
                 mode: DagRunWorkspaceMode::Share,
                 candidate_commit_oid: Some("../bad".to_owned()),
                 observed_at: h.live_now,
+                scoped_source: None,
             })
             .await
             .err()

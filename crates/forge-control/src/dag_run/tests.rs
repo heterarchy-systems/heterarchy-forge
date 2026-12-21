@@ -1,5 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -7,7 +9,8 @@ use forge_domain::{
     ActivityId, AgentDeclaredRole, AgentDisplayName, AgentInstanceId, AgentSessionId,
     AgentSessionOpenRequestId, AgentTransportKind, AuthenticatedPrincipal, DagRunId,
     DagRunMemberId, DagRunWorkspaceMode, EstablishWorkspace, LocationId, LocationRevision,
-    OpenAgentSession, RuntimeInstanceId, TimestampMillis, WorkspaceId, WorkspaceRoot,
+    OpenAgentSession, RuntimeInstanceId, TimestampMillis, WorkspaceId, WorkspaceRelativePath,
+    WorkspaceRoot,
 };
 use forge_persistence::{AgentOperationsFreezeRequest, EffectFact, GlobalRegistry, WorkspaceStore};
 use forge_workspace::{
@@ -17,8 +20,10 @@ use forge_workspace::{
 use uuid::Uuid;
 
 use super::{
-    DagRunConvergeRequest, DagRunConvergenceCandidate, DagRunMemberCaptureRequest,
-    DagRunPurgeRequest, DagRunSettleRequest, DagRunSettlementGetRequest, DagRunWorkspaceGetRequest,
+    DagRunCandidateAdmissionGetRequest, DagRunCandidateAdmissionRequest,
+    DagRunCandidateSettleRequest, DagRunCandidateSettlementGetRequest, DagRunConvergeRequest,
+    DagRunConvergenceCandidate, DagRunMemberCaptureRequest, DagRunPurgeRequest,
+    DagRunSettleRequest, DagRunSettlementGetRequest, DagRunWorkspaceGetRequest,
     DagRunWorkspaceProvisionRequest, MAX_DAG_RUN_CONVERGENCE_CANDIDATES,
 };
 use crate::{
@@ -34,18 +39,25 @@ struct DagRunTestEnv {
     workspace_root: PathBuf,
     registry_path: PathBuf,
     location_id: LocationId,
+    dag_run_worktrees_root: PathBuf,
 }
 
 impl DagRunTestEnv {
     fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let seq = NEXT_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        // Must remain outside /Volumes/256.SSD/RustBuild so Forge path_policy accepts
-        // both node_worktrees_root and dag_run_worktrees_root under /var/tmp.
-        let root = PathBuf::from(format!(
-            "/var/tmp/heterarchy-forge-dag-run-ctl-{label}-{}-{seq}",
+        let root = std::env::temp_dir().join(format!(
+            "heterarchy-forge-dag-run-ctl-{label}-{}-{seq}",
             std::process::id()
         ));
+        let external_base = std::env::var_os("HETERARCHY_FORGE_DAG_RUN_TEST_WORKTREES_ROOT")
+            .map_or_else(
+                || PathBuf::from("/var/tmp/heterarchy-forge-dag-run-test-worktrees"),
+                PathBuf::from,
+            );
+        let dag_run_worktrees_root =
+            external_base.join(format!("{label}-{}-{seq}", std::process::id()));
         fs::create_dir_all(&root)?;
+        fs::create_dir_all(&dag_run_worktrees_root)?;
         let location_root = root.join("location");
         let workspace_root = location_root.join("workspace-0");
         fs::create_dir_all(&workspace_root)?;
@@ -80,13 +92,16 @@ impl DagRunTestEnv {
             workspace_root,
             registry_path,
             location_id,
+            dag_run_worktrees_root,
         })
     }
 
     fn start_worker(
         &self,
     ) -> Result<(ForgeControlClient, ForgeControlWorker), Box<dyn std::error::Error>> {
-        let control = ForgeControl::new(GlobalRegistry::open(&self.registry_path)?);
+        let control = ForgeControl::new(GlobalRegistry::open(&self.registry_path)?)
+            .with_node_worktrees_root(self.dag_run_worktrees_root.join("node-workspaces"))
+            .with_dag_run_worktrees_root(self.dag_run_worktrees_root.clone());
         Ok(ForgeControlWorker::start(control)?)
     }
 
@@ -106,6 +121,7 @@ impl DagRunTestEnv {
 impl Drop for DagRunTestEnv {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
+        let _ = fs::remove_dir_all(&self.dag_run_worktrees_root);
     }
 }
 
@@ -173,6 +189,7 @@ impl DagRunActorHarness {
                 mode,
                 candidate_commit_oid: None,
                 observed_at: ts(observed_at_ms)?,
+                scoped_source: None,
             })?)
     }
 
@@ -554,6 +571,7 @@ fn invalid_dag_run_control_inputs_fail_closed() -> Result<(), Box<dyn std::error
             mode: DagRunWorkspaceMode::Inherit,
             candidate_commit_oid: Some("../bad-oid".to_owned()),
             observed_at: ts(35)?,
+            scoped_source: None,
         })
         .err()
         .ok_or("malformed OID must fail")?;
@@ -570,6 +588,7 @@ fn invalid_dag_run_control_inputs_fail_closed() -> Result<(), Box<dyn std::error
             mode: DagRunWorkspaceMode::Inherit,
             candidate_commit_oid: None,
             observed_at: ts(36)?,
+            scoped_source: None,
         })
         .err()
         .ok_or("unknown session must fail")?;
@@ -662,6 +681,7 @@ fn forbidden_ssd_worktree_root_and_closed_session_fail_closed()
             mode: DagRunWorkspaceMode::Share,
             candidate_commit_oid: None,
             observed_at: ts(10)?,
+            scoped_source: None,
         })
         .err()
         .ok_or("closed session must reject dag_run_workspace_provision")?;
@@ -687,6 +707,7 @@ fn forbidden_ssd_worktree_root_and_closed_session_fail_closed()
             mode: DagRunWorkspaceMode::Share,
             candidate_commit_oid: None,
             observed_at: ts(11)?,
+            scoped_source: None,
         })
         .err()
         .ok_or("SSD root must be rejected")?;
@@ -814,5 +835,498 @@ fn dag_run_settle_requires_registered_attached_coordinator_even_without_activity
     })?;
     assert_eq!(settled.receipt.state(), SettlementJournalState::Applied);
     h.worker.shutdown()?;
+    Ok(())
+}
+
+fn run_git(repo: &Path, arguments: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+    let output = Command::new(forge_workspace::FORGE_GIT_PROGRAM)
+        .current_dir(repo)
+        .args(arguments)
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(format!(
+            "git command failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
+        .into());
+    }
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+#[test]
+// One fixture preserves the admission, authority, settlement, and replay
+// sequence needed to prove that no source effect precedes explicit approval.
+#[allow(clippy::too_many_lines)]
+fn scoped_candidate_admission_isolated_replay_and_authority_fenced()
+-> Result<(), Box<dyn std::error::Error>> {
+    let env = DagRunTestEnv::new("candidate-admission")?;
+    let (client, mut worker) = env.start_worker()?;
+    let locator = env.locator(&client)?;
+    let scope = client.resolve_workspace(env.location_id, LocationRevision::INITIAL, locator)?;
+    let activity_id = ActivityId::from_uuid(id(0xE701));
+    let now = now_ts()?;
+    let lease_until = ts(now.get() + 600_000)?;
+    let _activity = client.bootstrap_activity(
+        scope.clone(),
+        activity_id,
+        RuntimeInstanceId::from_uuid(id(0xE702)),
+        ts(1)?,
+        lease_until,
+    )?;
+    let exact_paths = ["repo/src/lib.rs", "repo/new.rs"];
+    let source_control = ForgeControl::new(GlobalRegistry::open(&env.registry_path)?)
+        .with_node_worktrees_root(env.dag_run_worktrees_root.join("node-workspaces"))
+        .with_dag_run_worktrees_root(env.dag_run_worktrees_root.clone());
+    let authority = crate::filesystem::source_write_test_support::seed_source_write_authority(
+        &source_control,
+        &scope,
+        &crate::filesystem::source_write_test_support::SourceWriteTestRequest::new(
+            activity_id,
+            now,
+            0xE710,
+            &exact_paths,
+        ),
+    )?;
+
+    let repo_root = env.workspace_root.join("repo");
+    fs::create_dir_all(repo_root.join("src"))?;
+    fs::write(repo_root.join("src/lib.rs"), "committed baseline\n")?;
+    fs::write(repo_root.join("src/keep.rs"), "unaffected baseline\n")?;
+    run_git(&repo_root, &["init", "--quiet"])?;
+    run_git(&repo_root, &["config", "user.name", "Forge Candidate Test"])?;
+    run_git(
+        &repo_root,
+        &["config", "user.email", "forge-candidate-test@localhost"],
+    )?;
+    run_git(&repo_root, &["add", "src/lib.rs", "src/keep.rs"])?;
+    run_git(&repo_root, &["commit", "--quiet", "-m", "baseline"])?;
+    let head = forge_domain::GitObjectId::from_str(&format!(
+        "sha1:{}",
+        run_git(&repo_root, &["rev-parse", "HEAD"])?.trim()
+    ))?;
+    fs::write(repo_root.join("src/lib.rs"), "dirty baseline\n")?;
+    fs::write(repo_root.join("new.rs"), "selected untracked baseline\n")?;
+    let scoped_source =
+        forge_domain::DagRunScopedSource::new(vec![forge_domain::DagRunScopedRepository::new(
+            WorkspaceRelativePath::new(PathBuf::from("repo"))?,
+            forge_domain::GitCommitId::from_sha1_bytes(*head.as_bytes()),
+            vec![WorkspaceRelativePath::new(PathBuf::from("repo/new.rs"))?],
+        )?])?;
+    let dag_run_id = DagRunId::from_uuid(id(0xE720));
+    let member_id = DagRunMemberId::from_uuid(id(0xE721));
+    let workspace = client.dag_run_workspace_provision(DagRunWorkspaceProvisionRequest {
+        scope: scope.clone(),
+        session_id: authority.session_id(),
+        principal: authority.principal(),
+        dag_run_id,
+        member_id,
+        mode: DagRunWorkspaceMode::Inherit,
+        candidate_commit_oid: None,
+        observed_at: now,
+        scoped_source: Some(scoped_source.clone()),
+    })?;
+    let proposal = forge_domain::DagRunCandidateProposal::new(vec![
+        forge_domain::DagRunCandidateFileChange::Write {
+            path: WorkspaceRelativePath::new(PathBuf::from("repo/src/lib.rs"))?,
+            bytes: b"candidate contents\n".to_vec(),
+            executable: false,
+        },
+        forge_domain::DagRunCandidateFileChange::Delete {
+            path: WorkspaceRelativePath::new(PathBuf::from("repo/new.rs"))?,
+        },
+    ])?;
+    let request = DagRunCandidateAdmissionRequest {
+        scope: scope.clone(),
+        activity_id,
+        authority,
+        dag_run_id,
+        member_id,
+        admission_id: forge_domain::DagRunCandidateAdmissionId::from_uuid(id(0xE722)),
+        expected_source_scope_digest: scoped_source.digest(),
+        expected_baseline_tree_blake3: workspace.initial_tree_blake3().to_owned(),
+        proposal,
+    };
+    let receipt = client.dag_run_candidate_admit(request.clone())?;
+    assert_eq!(receipt.workspace_id(), scope.workspace_id());
+    assert_eq!(workspace.mode(), DagRunWorkspaceMode::Inherit);
+    assert_eq!(receipt.output().mode(), DagRunWorkspaceMode::Branch);
+    assert_eq!(
+        fs::read_to_string(receipt.candidate_worktree_path().join("repo/src/lib.rs"))?,
+        "candidate contents\n"
+    );
+    assert!(
+        !receipt
+            .candidate_worktree_path()
+            .join("repo/new.rs")
+            .exists()
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.worktree_path().join("repo/src/lib.rs"))?,
+        "dirty baseline\n"
+    );
+    assert!(workspace.worktree_path().join("repo/new.rs").exists());
+    assert_eq!(client.dag_run_candidate_admit(request.clone())?, receipt);
+
+    let admission_view =
+        client.dag_run_candidate_admission_get(DagRunCandidateAdmissionGetRequest {
+            scope: scope.clone(),
+            activity_id,
+            session_id: authority.session_id(),
+            principal: authority.principal(),
+            coordinator_agent_id: authority.agent_id(),
+            dag_run_id,
+            member_id,
+            admission_id: request.admission_id,
+        })?;
+    assert_eq!(admission_view, Some(receipt.clone()));
+    let wrong_coordinator = client
+        .dag_run_candidate_admission_get(DagRunCandidateAdmissionGetRequest {
+            scope: scope.clone(),
+            activity_id,
+            session_id: authority.session_id(),
+            principal: authority.principal(),
+            coordinator_agent_id: AgentInstanceId::from_uuid(id(0xE72C)),
+            dag_run_id,
+            member_id,
+            admission_id: request.admission_id,
+        })
+        .err()
+        .ok_or("candidate admission GET by another Coordinator must fail closed")?;
+    assert_eq!(
+        wrong_coordinator.code(),
+        ControlErrorCode::CoordinatorConflict
+    );
+    let wrong_admission = client
+        .dag_run_candidate_admission_get(DagRunCandidateAdmissionGetRequest {
+            scope: scope.clone(),
+            activity_id,
+            session_id: authority.session_id(),
+            principal: authority.principal(),
+            coordinator_agent_id: authority.agent_id(),
+            dag_run_id,
+            member_id,
+            admission_id: forge_domain::DagRunCandidateAdmissionId::from_uuid(id(0xE72A)),
+        })
+        .err()
+        .ok_or("candidate admission GET with another ID must fail closed")?;
+    assert_eq!(wrong_admission.code(), ControlErrorCode::FileConflict);
+
+    let baseline_head = run_git(&repo_root, &["rev-parse", "HEAD"])?;
+    let approved_paths = receipt
+        .output()
+        .changed_paths()
+        .iter()
+        .map(|path| WorkspaceRelativePath::new(PathBuf::from(path)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut settlement_request = DagRunCandidateSettleRequest {
+        scope: scope.clone(),
+        activity_id,
+        session_id: authority.session_id(),
+        principal: authority.principal(),
+        coordinator_agent_id: authority.agent_id(),
+        member_authority: authority,
+        dag_run_id,
+        member_id,
+        admission_id: receipt.admission_id(),
+        settlement_id: forge_domain::DagRunCandidateSettlementId::from_uuid(id(0xE72B)),
+        expected_admission_request_digest: receipt.request_digest(),
+        expected_admission_agent_revision: authority.expected_agent_revision(),
+        expected_admission_writer_lease_revision: authority.expected_writer_lease_revision(),
+        expected_source_scope_digest: receipt.source_scope_digest(),
+        expected_baseline_tree_blake3: receipt.baseline_tree_blake3().to_owned(),
+        expected_proposal_digest: receipt.proposal_digest(),
+        expected_candidate_commit_oid: receipt.output().output_commit_oid().to_owned(),
+        expected_candidate_tree_blake3: receipt.output().final_tree_blake3().to_owned(),
+        expected_candidate_diff_digest: receipt.output().diff_digest(),
+        approved_paths,
+    };
+    let mut extra_path_settlement = settlement_request.clone();
+    extra_path_settlement.approved_paths.insert(
+        1,
+        WorkspaceRelativePath::new(PathBuf::from("repo/src/keep.rs"))?,
+    );
+    let approval_error = client
+        .dag_run_candidate_settle(extra_path_settlement)
+        .err()
+        .ok_or("candidate settlement with a path outside the exact diff must conflict")?;
+    assert_eq!(approval_error.code(), ControlErrorCode::FileConflict);
+    assert_eq!(
+        fs::read_to_string(repo_root.join("src/lib.rs"))?,
+        "dirty baseline\n"
+    );
+    assert!(repo_root.join("new.rs").exists());
+
+    let renewal_at = now_ts()?;
+    let renewed_lease = client.writer_lease_renew(crate::WriterLeaseRenewRequest {
+        scope: scope.clone(),
+        activity_id,
+        principal: authority.principal(),
+        command: forge_domain::RenewWriterLease::new(
+            authority.writer_lease_id(),
+            authority.agent_id(),
+            authority.expected_writer_lease_revision(),
+            forge_domain::WriterLeaseDurationMillis::MAX,
+            renewal_at,
+            authority.session_id(),
+            authority.principal(),
+        )?,
+    })?;
+    let renewed_authority = forge_domain::SourceWriteAuthority::new(
+        authority.agent_id(),
+        authority.expected_agent_revision(),
+        authority.principal(),
+        authority.attribution(),
+        authority.writer_lease_id(),
+        renewed_lease.revision(),
+        authority.session_id(),
+    );
+    settlement_request.member_authority = renewed_authority;
+
+    fs::write(repo_root.join("src/keep.rs"), "drifted baseline\n")?;
+    let drift_error = client
+        .dag_run_candidate_settle(settlement_request.clone())
+        .err()
+        .ok_or("candidate settlement must reject source drift")?;
+    assert_eq!(drift_error.code(), ControlErrorCode::DagConflict);
+    fs::write(repo_root.join("src/keep.rs"), "unaffected baseline\n")?;
+
+    let mut stale_current_authority = settlement_request.clone();
+    stale_current_authority.member_authority = authority;
+    let stale_settlement_error = client
+        .dag_run_candidate_settle(stale_current_authority)
+        .err()
+        .ok_or("candidate settlement must reject stale current lease authority")?;
+    assert_eq!(
+        stale_settlement_error.code(),
+        ControlErrorCode::WriterLeaseConflict
+    );
+
+    let mut wrong_admission_revision = settlement_request.clone();
+    wrong_admission_revision.expected_admission_writer_lease_revision = renewed_lease.revision();
+    let revision_proof_error = client
+        .dag_run_candidate_settle(wrong_admission_revision)
+        .err()
+        .ok_or("candidate settlement must reject changed admission revision proof")?;
+    assert_eq!(revision_proof_error.code(), ControlErrorCode::FileConflict);
+
+    let attribution = renewed_authority.attribution();
+    let changed_purpose_authority = forge_domain::SourceWriteAuthority::new(
+        renewed_authority.agent_id(),
+        renewed_authority.expected_agent_revision(),
+        renewed_authority.principal(),
+        forge_domain::GoalNodeAttribution::new(
+            forge_domain::GoalId::from_uuid(id(0xE72D)),
+            attribution.expected_goal_revision(),
+            attribution.dag_revision(),
+            attribution.node_id(),
+            attribution.expected_node_revision(),
+        ),
+        renewed_authority.writer_lease_id(),
+        renewed_authority.expected_writer_lease_revision(),
+        renewed_authority.session_id(),
+    );
+    let mut changed_purpose = settlement_request.clone();
+    changed_purpose.member_authority = changed_purpose_authority;
+    let purpose_error = client
+        .dag_run_candidate_settle(changed_purpose)
+        .err()
+        .ok_or("candidate settlement must reject changed goal attribution")?;
+    assert_eq!(purpose_error.code(), ControlErrorCode::FileConflict);
+
+    let reassigned_authority = forge_domain::SourceWriteAuthority::new(
+        AgentInstanceId::from_uuid(id(0xE72E)),
+        renewed_authority.expected_agent_revision(),
+        renewed_authority.principal(),
+        renewed_authority.attribution(),
+        renewed_authority.writer_lease_id(),
+        renewed_authority.expected_writer_lease_revision(),
+        renewed_authority.session_id(),
+    );
+    let mut reassigned = settlement_request.clone();
+    reassigned.member_authority = reassigned_authority;
+    let reassigned_error = client
+        .dag_run_candidate_settle(reassigned)
+        .err()
+        .ok_or("candidate settlement must reject reassigned member authority")?;
+    assert_eq!(reassigned_error.code(), ControlErrorCode::FileConflict);
+
+    let next_agent_revision = authority.expected_agent_revision().checked_next()?;
+    let mismatched_authority = forge_domain::SourceWriteAuthority::new(
+        authority.agent_id(),
+        next_agent_revision,
+        authority.principal(),
+        authority.attribution(),
+        authority.writer_lease_id(),
+        authority.expected_writer_lease_revision(),
+        authority.session_id(),
+    );
+    let mut mismatched_replay = request.clone();
+    mismatched_replay.authority = mismatched_authority;
+    let replay_error = client
+        .dag_run_candidate_admit(mismatched_replay)
+        .err()
+        .ok_or("authority-mismatched admission replay must conflict")?;
+    assert_eq!(replay_error.code(), ControlErrorCode::FileConflict);
+
+    let second_member = DagRunMemberId::from_uuid(id(0xE723));
+    let _second_workspace =
+        client.dag_run_workspace_provision(DagRunWorkspaceProvisionRequest {
+            scope: scope.clone(),
+            session_id: authority.session_id(),
+            principal: authority.principal(),
+            dag_run_id,
+            member_id: second_member,
+            mode: DagRunWorkspaceMode::Inherit,
+            candidate_commit_oid: None,
+            observed_at: now_ts()?,
+            scoped_source: Some(scoped_source.clone()),
+        })?;
+    let stale_lease_authority = forge_domain::SourceWriteAuthority::new(
+        authority.agent_id(),
+        authority.expected_agent_revision(),
+        authority.principal(),
+        authority.attribution(),
+        authority.writer_lease_id(),
+        renewed_lease.revision().checked_next()?,
+        authority.session_id(),
+    );
+    let mut stale_lease = request.clone();
+    stale_lease.member_id = second_member;
+    stale_lease.admission_id = forge_domain::DagRunCandidateAdmissionId::from_uuid(id(0xE724));
+    stale_lease.authority = stale_lease_authority;
+    let lease_error = client
+        .dag_run_candidate_admit(stale_lease)
+        .err()
+        .ok_or("stale Writer Lease revision must reject admission")?;
+    assert_eq!(lease_error.code(), ControlErrorCode::WriterLeaseConflict);
+
+    let completed = client.dag_run_member_capture(DagRunMemberCaptureRequest {
+        scope: scope.clone(),
+        session_id: authority.session_id(),
+        principal: authority.principal(),
+        dag_run_id,
+        member_id,
+        captured_at: now_ts()?,
+    })?;
+    assert_eq!(completed, *receipt.output());
+    let convergence = client.dag_run_converge(DagRunConvergeRequest {
+        scope: scope.clone(),
+        session_id: authority.session_id(),
+        principal: authority.principal(),
+        dag_run_id,
+        candidates: vec![DagRunConvergenceCandidate {
+            member_id,
+            expected_output_commit_oid: Some(completed.output_commit_oid().to_owned()),
+            expected_diff_digest: Some(completed.diff_digest()),
+        }],
+        observed_at: now_ts()?,
+    })?;
+    assert!(matches!(
+        convergence,
+        DagRunConvergenceOutcome::Converged { .. }
+    ));
+    let settled = client.dag_run_candidate_settle(settlement_request.clone())?;
+    assert_eq!(settled.state(), SettlementJournalState::Applied);
+    assert_eq!(run_git(&repo_root, &["rev-parse", "HEAD"])?, baseline_head);
+    assert_eq!(
+        fs::read_to_string(repo_root.join("src/lib.rs"))?,
+        "candidate contents\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo_root.join("src/keep.rs"))?,
+        "unaffected baseline\n"
+    );
+    assert!(!repo_root.join("new.rs").exists());
+    let changed_source_get = client
+        .dag_run_candidate_admission_get(DagRunCandidateAdmissionGetRequest {
+            scope: scope.clone(),
+            activity_id,
+            session_id: authority.session_id(),
+            principal: authority.principal(),
+            coordinator_agent_id: authority.agent_id(),
+            dag_run_id,
+            member_id,
+            admission_id: request.admission_id,
+        })
+        .err()
+        .ok_or("candidate admission GET must reject source drift after settlement")?;
+    assert_eq!(changed_source_get.code(), ControlErrorCode::FileConflict);
+    let settlement_view =
+        client.dag_run_candidate_settlement_get(DagRunCandidateSettlementGetRequest {
+            scope: scope.clone(),
+            dag_run_id,
+            member_id,
+            settlement_id: settlement_request.settlement_id,
+        })?;
+    assert_eq!(settlement_view.receipt, Some(settled.clone()));
+    assert_eq!(
+        client.dag_run_candidate_settle(settlement_request.clone())?,
+        settled
+    );
+
+    let renewal_at = now_ts()?;
+    let twice_renewed_lease = client.writer_lease_renew(crate::WriterLeaseRenewRequest {
+        scope: scope.clone(),
+        activity_id,
+        principal: authority.principal(),
+        command: forge_domain::RenewWriterLease::new(
+            authority.writer_lease_id(),
+            authority.agent_id(),
+            renewed_lease.revision(),
+            forge_domain::WriterLeaseDurationMillis::MAX,
+            renewal_at,
+            authority.session_id(),
+            authority.principal(),
+        )?,
+    })?;
+    let twice_renewed_authority = forge_domain::SourceWriteAuthority::new(
+        authority.agent_id(),
+        authority.expected_agent_revision(),
+        authority.principal(),
+        authority.attribution(),
+        authority.writer_lease_id(),
+        twice_renewed_lease.revision(),
+        authority.session_id(),
+    );
+    let current_snapshot_readback =
+        client.dag_run_candidate_settlement_get(DagRunCandidateSettlementGetRequest {
+            scope: scope.clone(),
+            dag_run_id,
+            member_id,
+            settlement_id: settlement_request.settlement_id,
+        })?;
+    assert_eq!(current_snapshot_readback.receipt, Some(settled.clone()));
+    let mut changed_cas_retry = settlement_request.clone();
+    changed_cas_retry.member_authority = twice_renewed_authority;
+    let changed_cas_error = client
+        .dag_run_candidate_settle(changed_cas_retry)
+        .err()
+        .ok_or("same settlement ID with changed current CAS must conflict after readback")?;
+    assert_eq!(changed_cas_error.code(), ControlErrorCode::FileConflict);
+
+    let mut changed_preimage = settlement_request.clone();
+    changed_preimage.expected_candidate_diff_digest = [0xFF; 32];
+    let changed_preimage_error = client
+        .dag_run_candidate_settle(changed_preimage)
+        .err()
+        .ok_or("same settlement ID with a different candidate preimage must conflict")?;
+    assert_eq!(
+        changed_preimage_error.code(),
+        ControlErrorCode::FileConflict
+    );
+
+    assert_eq!(
+        fs::read_to_string(repo_root.join("src/lib.rs"))?,
+        "candidate contents\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo_root.join("src/keep.rs"))?,
+        "unaffected baseline\n"
+    );
+    assert!(!repo_root.join("new.rs").exists());
+    worker.shutdown()?;
     Ok(())
 }

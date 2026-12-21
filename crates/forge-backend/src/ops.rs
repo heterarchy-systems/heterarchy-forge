@@ -983,7 +983,11 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
             request: dag_node_receipt_refs::parse(request_id, payload)?,
         }),
         CommandOp::DagSettle => parse_dag_settle(request_id, payload),
-        CommandOp::DagRunWorkspaceProvision
+        CommandOp::DagRunCandidateAdmit
+        | CommandOp::DagRunCandidateAdmissionGet
+        | CommandOp::DagRunCandidateSettle
+        | CommandOp::DagRunCandidateSettlementGet
+        | CommandOp::DagRunWorkspaceProvision
         | CommandOp::DagRunWorkspaceGet
         | CommandOp::DagRunMemberCapture
         | CommandOp::DagRunConverge

@@ -153,6 +153,10 @@ define_command_ops! {
     DagNodeReceiptGet => "dag.node_receipt.get",
     DagNodeReceiptRefsListCurrent => "dag.node_receipt_refs.list_current",
     DagSettle => "dag.settle",
+    DagRunCandidateAdmit => "dag_run.candidate_admit",
+    DagRunCandidateAdmissionGet => "dag_run.candidate_admission_get",
+    DagRunCandidateSettle => "dag_run.candidate_settle",
+    DagRunCandidateSettlementGet => "dag_run.candidate_settlement_get",
     DagRunWorkspaceProvision => "dag_run.workspace_provision",
     DagRunWorkspaceGet => "dag_run.workspace_get",
     DagRunMemberCapture => "dag_run.member_capture",
@@ -237,6 +241,9 @@ impl CommandOp {
                 | Self::NodeComplete
                 | Self::DagSettle
                 | Self::DagRunWorkspaceProvision
+                | Self::DagRunCandidateAdmit
+                | Self::DagRunCandidateAdmissionGet
+                | Self::DagRunCandidateSettle
                 | Self::DagRunMemberCapture
                 | Self::DagRunConverge
                 | Self::DagRunSettle

@@ -37,8 +37,10 @@ pub use control::{
     AgentOperationsFreezeReleaseRequest, AgentSessionAuthority, AgentSessionAuthorityFailure,
     AgentSessionResolveRequest, ControlError, ControlErrorCategory, ControlErrorCode,
     ControlErrorDetails, ControlErrorView, ControlOperationOutcome, ControlRecoveryAction,
-    DagRunConvergeRequest, DagRunConvergenceCandidate, DagRunMemberCaptureRequest,
-    DagRunPurgeRequest, DagRunSettleRequest, DagRunSettlementGetRequest, DagRunWorkspaceGetRequest,
+    DagRunCandidateAdmissionGetRequest, DagRunCandidateAdmissionRequest,
+    DagRunCandidateSettleRequest, DagRunCandidateSettlementGetRequest, DagRunConvergeRequest,
+    DagRunConvergenceCandidate, DagRunMemberCaptureRequest, DagRunPurgeRequest,
+    DagRunSettleRequest, DagRunSettlementGetRequest, DagRunWorkspaceGetRequest,
     DagRunWorkspaceProvisionRequest, EffectFactOutboxReadRequest, EvaluationEvidenceOperation,
     EvaluationEvidenceRequest, FileActivityScope, HomeTransferSourceCommand,
     HomeTransferSourceOperation, HomeTransferSourceResponse, HomeTransferSourceService,
@@ -76,10 +78,14 @@ pub use persistence::{
 // Pure ops DTOs & assignment mutate parser
 pub use ops::agent_operations_migration::ExportCursorWire;
 pub use ops::dag_run::{
+    DagRunCandidateAdmissionGetWire, DagRunCandidateAdmissionReceiptWire,
+    DagRunCandidateSettlementGetWire, DagRunCandidateSettlementPathReceiptWire,
+    DagRunCandidateSettlementPathStateWire, DagRunCandidateSettlementReceiptWire,
     DagRunConvergenceCandidateDto, DagRunConvergenceOutcomeWire, DagRunMemberOutputWire,
-    DagRunPurgeWire, DagRunSettleWire, DagRunSettledOutboxEntryWire, DagRunSettlementGetWire,
-    DagRunSettlementReceiptWire, DagRunWorkspaceGetWire, DagRunWorkspaceModeWire,
-    DagRunWorkspaceReceiptWire, SettlementJournalStateWire,
+    DagRunPurgeWire, DagRunScopedRepositoryWire, DagRunScopedSourceWire, DagRunSettleWire,
+    DagRunSettledOutboxEntryWire, DagRunSettlementGetWire, DagRunSettlementReceiptWire,
+    DagRunWorkspaceGetWire, DagRunWorkspaceModeWire, DagRunWorkspaceReceiptWire,
+    SettlementJournalStateWire,
 };
 pub use ops::{
     ActivityDto, CommandOp, LocatorDto, PrincipalDto, ScopeDto, SessionActorDto, WireDecodeError,

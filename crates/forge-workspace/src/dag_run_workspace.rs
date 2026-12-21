@@ -30,8 +30,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use forge_domain::{
+    DagRunCandidateAdmissionId, DagRunCandidateProposal, DagRunCandidateSettlementId,
+    DagRunScopedSource, TimestampMillis, WorkspaceId,
+};
 pub use forge_domain::{DagRunId, DagRunMemberId, DagRunWorkspaceMode};
-use forge_domain::{TimestampMillis, WorkspaceId};
 use thiserror::Error;
 
 pub use crate::dag_git_store::SettlementJournalState;
@@ -47,12 +50,18 @@ use crate::dag_git_store::{
 };
 use crate::{ExistingWorkspaceStateLayout, FORGE_GIT_PROGRAM, StateLayoutError};
 
+mod candidate_admission;
+mod candidate_settlement;
 mod manifests;
 mod path_policy;
+mod scoped_source;
 mod sha256;
 #[cfg(test)]
 mod tests;
 
+use candidate_admission::{
+    admission_manifest_path, read_candidate_admission, validate_admitted_candidate,
+};
 use manifests::{
     COMPLETED_MANIFEST_NAME, HANDOFF_MANIFEST_NAME, baseline_manifest_path,
     compute_transition_diff_digest_for_paths, dag_run_base_ref, dag_run_converged_ref,
@@ -64,6 +73,9 @@ use manifests::{
 use path_policy::{
     resolve_dag_run_external_worktree_path, resolve_dag_run_scope_dir,
     validate_external_worktree_path,
+};
+use scoped_source::{
+    ScopedSourceManifest, prepare_scoped_baseline, read_source_manifest, verify_source_unchanged,
 };
 
 /// Durable receipt describing a provisioned isolated workspace for one DAG run member.
@@ -78,6 +90,7 @@ pub struct DagRunWorkspaceReceipt {
     initial_tree_blake3: String,
     initial_file_count: u64,
     input_commit_oid: String,
+    source_scope_digest: Option<[u8; 32]>,
     completed: Option<DagRunMemberOutputReceipt>,
 }
 
@@ -112,6 +125,10 @@ impl DagRunWorkspaceReceipt {
 
     pub fn input_commit_oid(&self) -> &str {
         &self.input_commit_oid
+    }
+
+    pub const fn source_scope_digest(&self) -> Option<[u8; 32]> {
+        self.source_scope_digest
     }
 
     pub const fn completed(&self) -> Option<&DagRunMemberOutputReceipt> {
@@ -182,6 +199,94 @@ impl DagRunMemberOutputReceipt {
     }
 }
 
+/// Durable receipt for one exact scoped candidate admitted into an isolated Branch slot.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DagRunCandidateAdmissionReceipt {
+    workspace_id: WorkspaceId,
+    activity_id: forge_domain::ActivityId,
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+    admission_id: DagRunCandidateAdmissionId,
+    request_digest: [u8; 32],
+    source_scope_digest: [u8; 32],
+    baseline_tree_blake3: String,
+    proposal_digest: [u8; 32],
+    authorized_paths: Vec<String>,
+    candidate_worktree_path: PathBuf,
+    output: DagRunMemberOutputReceipt,
+    admitted_at: TimestampMillis,
+}
+
+impl DagRunCandidateAdmissionReceipt {
+    pub const fn workspace_id(&self) -> WorkspaceId {
+        self.workspace_id
+    }
+
+    pub const fn activity_id(&self) -> forge_domain::ActivityId {
+        self.activity_id
+    }
+
+    pub const fn dag_run_id(&self) -> DagRunId {
+        self.dag_run_id
+    }
+
+    pub const fn member_id(&self) -> DagRunMemberId {
+        self.member_id
+    }
+
+    pub const fn admission_id(&self) -> DagRunCandidateAdmissionId {
+        self.admission_id
+    }
+
+    pub const fn request_digest(&self) -> [u8; 32] {
+        self.request_digest
+    }
+
+    pub const fn source_scope_digest(&self) -> [u8; 32] {
+        self.source_scope_digest
+    }
+
+    pub fn baseline_tree_blake3(&self) -> &str {
+        &self.baseline_tree_blake3
+    }
+
+    pub const fn proposal_digest(&self) -> [u8; 32] {
+        self.proposal_digest
+    }
+
+    pub fn authorized_paths(&self) -> &[String] {
+        &self.authorized_paths
+    }
+
+    pub fn candidate_worktree_path(&self) -> &Path {
+        &self.candidate_worktree_path
+    }
+
+    pub const fn output(&self) -> &DagRunMemberOutputReceipt {
+        &self.output
+    }
+
+    pub const fn admitted_at(&self) -> TimestampMillis {
+        self.admitted_at
+    }
+}
+
+/// Unpublished candidate staging state that must be consumed by the Forge control owner.
+#[must_use]
+#[derive(Debug)]
+pub struct DagRunCandidatePreparation {
+    prepared: candidate_admission::PreparedCandidate,
+}
+
+/// Read-only validation result published only after the owning Forge control
+/// worker rechecks the exact Coordinator and member authority.
+#[must_use]
+#[derive(Debug)]
+pub struct DagRunCandidateSettlementPreparation {
+    prepared: candidate_settlement::PreparedCandidateSettlement,
+}
+
 /// Typed outcome of deterministic 3-way merge convergence across DAG run member outputs.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +306,153 @@ pub enum DagRunConvergenceOutcome {
 /// Return whether `path` resolves inside the forbidden `/Volumes/256.SSD/RustBuild` root.
 pub fn is_forbidden_ssd_worktree_path(path: &Path) -> bool {
     path_policy::is_forbidden_ssd_path(path)
+}
+
+/// Durable per-path settlement receipt for one explicitly approved scoped candidate.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DagRunCandidateSettlementPathState {
+    Absent,
+    Present { content_digest: String, mode: u32 },
+}
+
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DagRunCandidateSettlementPathReceipt {
+    path: String,
+    preimage: DagRunCandidateSettlementPathState,
+    postimage: DagRunCandidateSettlementPathState,
+}
+
+impl DagRunCandidateSettlementPathReceipt {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub const fn preimage(&self) -> &DagRunCandidateSettlementPathState {
+        &self.preimage
+    }
+
+    pub const fn postimage(&self) -> &DagRunCandidateSettlementPathState {
+        &self.postimage
+    }
+}
+
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DagRunCandidateSettlementReceipt {
+    workspace_id: WorkspaceId,
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+    admission_id: DagRunCandidateAdmissionId,
+    settlement_id: DagRunCandidateSettlementId,
+    request_digest: [u8; 32],
+    admission_request_digest: [u8; 32],
+    source_scope_digest: [u8; 32],
+    baseline_tree_blake3: String,
+    baseline_commit_oid: String,
+    candidate_tree_blake3: String,
+    candidate_commit_oid: String,
+    proposal_digest: [u8; 32],
+    candidate_diff_digest: [u8; 32],
+    state: SettlementJournalState,
+    settled_at: TimestampMillis,
+    approved_paths: Vec<String>,
+    path_states: Vec<DagRunCandidateSettlementPathReceipt>,
+    upserted_paths: Vec<String>,
+    deleted_paths: Vec<String>,
+    settled_file_count: u64,
+    recovery_paths: Vec<String>,
+}
+
+impl DagRunCandidateSettlementReceipt {
+    pub const fn workspace_id(&self) -> WorkspaceId {
+        self.workspace_id
+    }
+
+    pub const fn dag_run_id(&self) -> DagRunId {
+        self.dag_run_id
+    }
+
+    pub const fn member_id(&self) -> DagRunMemberId {
+        self.member_id
+    }
+
+    pub const fn admission_id(&self) -> DagRunCandidateAdmissionId {
+        self.admission_id
+    }
+
+    pub const fn settlement_id(&self) -> DagRunCandidateSettlementId {
+        self.settlement_id
+    }
+
+    pub const fn request_digest(&self) -> [u8; 32] {
+        self.request_digest
+    }
+
+    pub const fn admission_request_digest(&self) -> [u8; 32] {
+        self.admission_request_digest
+    }
+
+    pub const fn source_scope_digest(&self) -> [u8; 32] {
+        self.source_scope_digest
+    }
+
+    pub fn baseline_tree_blake3(&self) -> &str {
+        &self.baseline_tree_blake3
+    }
+
+    pub fn baseline_commit_oid(&self) -> &str {
+        &self.baseline_commit_oid
+    }
+
+    pub fn candidate_tree_blake3(&self) -> &str {
+        &self.candidate_tree_blake3
+    }
+
+    pub fn candidate_commit_oid(&self) -> &str {
+        &self.candidate_commit_oid
+    }
+
+    pub const fn proposal_digest(&self) -> [u8; 32] {
+        self.proposal_digest
+    }
+
+    pub const fn candidate_diff_digest(&self) -> [u8; 32] {
+        self.candidate_diff_digest
+    }
+
+    pub const fn state(&self) -> SettlementJournalState {
+        self.state
+    }
+
+    pub const fn settled_at(&self) -> TimestampMillis {
+        self.settled_at
+    }
+
+    pub fn approved_paths(&self) -> &[String] {
+        &self.approved_paths
+    }
+
+    pub fn path_states(&self) -> &[DagRunCandidateSettlementPathReceipt] {
+        &self.path_states
+    }
+
+    pub fn upserted_paths(&self) -> &[String] {
+        &self.upserted_paths
+    }
+
+    pub fn deleted_paths(&self) -> &[String] {
+        &self.deleted_paths
+    }
+
+    pub fn recovery_paths(&self) -> &[String] {
+        &self.recovery_paths
+    }
+
+    pub const fn settled_file_count(&self) -> u64 {
+        self.settled_file_count
+    }
 }
 
 /// Receipt emitted by `settle_dag_run_workspace` and read back by `inspect_dag_run_settlement`.
@@ -289,6 +541,52 @@ pub enum DagRunWorkspaceError {
     CorruptManifest { path: PathBuf, reason: &'static str },
     #[error("DAG run workspace relative path {path:?} is invalid")]
     InvalidRelativePath { path: String },
+    #[error("DAG run scoped source input is invalid: {reason}")]
+    InvalidScopedSource { reason: &'static str },
+    #[error("DAG run scoped source exceeds its file or byte bounds")]
+    ScopedSourceBounds,
+    #[error("DAG run scoped source changed after its baseline was captured")]
+    ScopedSourceChanged,
+    #[error("DAG run scoped source does not match the pinned baseline")]
+    ScopedSourceMismatch,
+    #[error(
+        "scoped DAG run workspaces are read-only until a per-member Forge lease fence is available"
+    )]
+    ScopedWriteModeDenied,
+    #[error("DAG run candidate admission conflicts with a prior receipt or candidate tree")]
+    CandidateAdmissionConflict,
+    #[error(
+        "DAG run candidate admission baseline or source scope does not match the pinned member"
+    )]
+    CandidateAdmissionBaselineMismatch,
+    #[error("DAG run candidate admission proposal has no effective tree change")]
+    CandidateAdmissionNoEffect,
+    #[error("DAG run candidate admission path is outside the scoped repositories or is protected")]
+    CandidateAdmissionPathDenied,
+    #[error("DAG run candidate worktree changed after Forge admission")]
+    CandidateAdmissionChanged,
+    #[error("DAG run candidate admission rollback could not restore its exact preimage: {source}")]
+    CandidateAdmissionRecoveryRequired {
+        #[source]
+        source: crate::CanonicalVerificationError,
+    },
+    #[error(transparent)]
+    CandidateFilesystem(#[from] crate::CanonicalVerificationError),
+    #[error("candidate settlement request conflicts with its durable path journal")]
+    CandidateSettlementConflict,
+    #[error("candidate settlement source or member baseline has drifted")]
+    CandidateSettlementBaselineMismatch,
+    #[error("candidate settlement approval paths or digests do not match the sealed candidate")]
+    CandidateSettlementApprovalMismatch,
+    #[error("candidate settlement journal exceeds its configured capacity")]
+    CandidateSettlementJournalCapacity,
+    #[error("candidate settlement needs recovery for paths {drifted_paths:?}")]
+    CandidateSettlementRecoveryRequired {
+        settlement_id: String,
+        drifted_paths: Vec<String>,
+    },
+    #[error(transparent)]
+    CandidateSettlementFilesystem(#[from] crate::ConfinedFilesystemError),
     #[error(
         "unsupported filesystem entry {path:?} in DAG run workspace tree (symlinks, hardlinks, cross-device, oversized, reserved, and special entries are forbidden)"
     )]
@@ -356,6 +654,8 @@ pub enum DagRunWorkspaceError {
     },
     #[error("DAG run settlement for run {dag_run_id} failed converged diff digest verification")]
     SettlementDiffDigestMismatch { dag_run_id: DagRunId },
+    #[error("scoped DAG run candidates require explicit approved per-path settlement")]
+    ScopedSettlementRequiresApproval,
     #[error(
         "DAG run settlement target drifted from pinned baseline for run {dag_run_id} on paths {modified_paths:?}"
     )]
@@ -445,6 +745,37 @@ pub fn provision_dag_run_member_workspace_in(
     candidate_commit_oid: Option<&str>,
     observed_at: TimestampMillis,
 ) -> Result<DagRunWorkspaceReceipt, DagRunWorkspaceError> {
+    provision_dag_run_member_workspace_scoped_in(
+        layout,
+        external_worktrees_root,
+        workspace_id,
+        dag_run_id,
+        member_id,
+        mode,
+        candidate_commit_oid,
+        observed_at,
+        None,
+    )
+}
+
+/// Provision a DAG-run member from an explicitly scoped multi-repository input.
+/// Scoped workspaces are read-only until Forge can bind each writer to a durable
+/// member-owned Writer Lease fence.
+#[allow(clippy::too_many_arguments)]
+pub fn provision_dag_run_member_workspace_scoped_in(
+    layout: &ExistingWorkspaceStateLayout,
+    external_worktrees_root: Option<&Path>,
+    workspace_id: Option<WorkspaceId>,
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+    mode: DagRunWorkspaceMode,
+    candidate_commit_oid: Option<&str>,
+    observed_at: TimestampMillis,
+    scoped_source: Option<&DagRunScopedSource>,
+) -> Result<DagRunWorkspaceReceipt, DagRunWorkspaceError> {
+    if scoped_source.is_some() && mode != DagRunWorkspaceMode::Inherit {
+        return Err(DagRunWorkspaceError::ScopedWriteModeDenied);
+    }
     let worktree_dir = resolve_dag_run_external_worktree_path(
         layout,
         external_worktrees_root,
@@ -454,7 +785,11 @@ pub fn provision_dag_run_member_workspace_in(
     )?;
 
     ensure_dag_git_store(layout)?;
-    let pinned = pin_or_load_dag_run_baseline(layout, dag_run_id, observed_at)?;
+    let (pinned, source_manifest) =
+        pin_or_load_dag_run_baseline(layout, dag_run_id, observed_at, scoped_source)?;
+    if source_manifest.is_some() && mode != DagRunWorkspaceMode::Inherit {
+        return Err(DagRunWorkspaceError::ScopedWriteModeDenied);
+    }
 
     let (input_commit_oid, input_manifest) = match candidate_commit_oid {
         Some(oid) => {
@@ -464,9 +799,14 @@ pub fn provision_dag_run_member_workspace_in(
         None => (pinned.base_commit_oid, pinned.manifest),
     };
 
-    if let Some(existing) =
-        reuse_existing_member_workspace(layout, dag_run_id, member_id, mode, &input_commit_oid)?
-    {
+    if let Some(existing) = reuse_existing_member_workspace(
+        layout,
+        dag_run_id,
+        member_id,
+        mode,
+        &input_commit_oid,
+        source_manifest.as_ref().map(|source| source.scope.digest()),
+    )? {
         return Ok(existing);
     }
 
@@ -506,6 +846,7 @@ pub fn provision_dag_run_member_workspace_in(
         initial_tree_blake3: input_manifest.tree_blake3.clone(),
         initial_file_count,
         input_commit_oid,
+        source_scope_digest: source_manifest.map(|source| source.scope.digest()),
         completed: None,
     };
 
@@ -523,6 +864,7 @@ fn reuse_existing_member_workspace(
     member_id: DagRunMemberId,
     mode: DagRunWorkspaceMode,
     input_commit_oid: &str,
+    source_scope_digest: Option<[u8; 32]>,
 ) -> Result<Option<DagRunWorkspaceReceipt>, DagRunWorkspaceError> {
     let Some(existing) = inspect_dag_run_member_workspace(layout, dag_run_id, member_id)? else {
         return Ok(None);
@@ -540,6 +882,9 @@ fn reuse_existing_member_workspace(
             path: member_metadata_dir(layout, dag_run_id, member_id).join(HANDOFF_MANIFEST_NAME),
             reason: "member input commit OID differs from existing handoff receipt",
         });
+    }
+    if existing.source_scope_digest != source_scope_digest {
+        return Err(DagRunWorkspaceError::ScopedSourceMismatch);
     }
     if !existing.worktree_path.is_dir() {
         return Ok(None);
@@ -644,12 +989,16 @@ pub fn inspect_dag_run_member_workspace(
             reason: "DAG run member handoff identity does not match directory path",
         });
     }
+    let admission = read_candidate_admission(layout, dag_run_id, member_id)?;
     let completed_path = member_meta_dir.join(COMPLETED_MANIFEST_NAME);
     if completed_path.exists() {
         let completed = parse_completed_manifest(&completed_path)?;
         if completed.dag_run_id != dag_run_id
             || completed.member_id != member_id
-            || completed.mode != receipt.mode
+            || (completed.mode != receipt.mode
+                && admission
+                    .as_ref()
+                    .is_none_or(|record| record.receipt().output.mode != completed.mode))
         {
             return Err(DagRunWorkspaceError::CorruptManifest {
                 path: completed_path,
@@ -658,7 +1007,184 @@ pub fn inspect_dag_run_member_workspace(
         }
         receipt.completed = Some(completed);
     }
+    if let Some(admission) = admission {
+        validate_admitted_candidate(layout, &receipt, &admission)?;
+        if receipt
+            .completed
+            .as_ref()
+            .is_some_and(|completed| completed != &admission.receipt().output)
+        {
+            return Err(DagRunWorkspaceError::CorruptManifest {
+                path: admission_manifest_path(layout, dag_run_id, member_id),
+                reason: "completed member output does not match candidate admission",
+            });
+        }
+        receipt.completed = Some(admission.receipt().output.clone());
+    }
     Ok(Some(receipt))
+}
+
+/// Read the exact scoped source identity frozen for one DAG run, if present.
+pub fn inspect_dag_run_scoped_source(
+    layout: &ExistingWorkspaceStateLayout,
+    dag_run_id: DagRunId,
+) -> Result<Option<DagRunScopedSource>, DagRunWorkspaceError> {
+    let baseline = load_dag_run_baseline(layout, dag_run_id)?;
+    Ok(
+        read_source_manifest(layout, dag_run_id, &baseline.manifest.tree_blake3)?
+            .map(|source| source.scope),
+    )
+}
+
+/// Read the immutable receipt for one admitted scoped candidate, if present.
+pub fn inspect_dag_run_candidate_admission(
+    layout: &ExistingWorkspaceStateLayout,
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+) -> Result<Option<DagRunCandidateAdmissionReceipt>, DagRunWorkspaceError> {
+    let Some(record) = read_candidate_admission(layout, dag_run_id, member_id)? else {
+        return Ok(None);
+    };
+    let member = inspect_dag_run_member_workspace(layout, dag_run_id, member_id)?.ok_or(
+        DagRunWorkspaceError::MemberWorkspaceNotProvisioned {
+            dag_run_id,
+            member_id,
+        },
+    )?;
+    validate_admitted_candidate(layout, &member, &record)?;
+    Ok(Some(record.receipt().clone()))
+}
+
+/// Admit an exact provider proposal into a separate Branch candidate slot.
+/// The original `Inherit` member worktree remains immutable.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_dag_run_member_candidate(
+    layout: &ExistingWorkspaceStateLayout,
+    workspace_id: WorkspaceId,
+    activity_id: forge_domain::ActivityId,
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+    admission_id: DagRunCandidateAdmissionId,
+    expected_source_scope_digest: [u8; 32],
+    expected_baseline_tree_blake3: &str,
+    request_digest: [u8; 32],
+    proposal: &DagRunCandidateProposal,
+) -> Result<DagRunCandidatePreparation, DagRunWorkspaceError> {
+    let member = inspect_dag_run_member_workspace(layout, dag_run_id, member_id)?.ok_or(
+        DagRunWorkspaceError::MemberWorkspaceNotProvisioned {
+            dag_run_id,
+            member_id,
+        },
+    )?;
+    if member.mode != DagRunWorkspaceMode::Inherit
+        || member.source_scope_digest != Some(expected_source_scope_digest)
+        || member.initial_tree_blake3 != expected_baseline_tree_blake3
+    {
+        return Err(DagRunWorkspaceError::CandidateAdmissionBaselineMismatch);
+    }
+    let source = read_source_manifest(layout, dag_run_id, &member.initial_tree_blake3)?
+        .ok_or(DagRunWorkspaceError::ScopedSourceMismatch)?;
+    if source.scope.digest() != expected_source_scope_digest {
+        return Err(DagRunWorkspaceError::CandidateAdmissionBaselineMismatch);
+    }
+    verify_source_unchanged(layout, &source)?;
+    let baseline = parse_tree_manifest_file(&commit_manifest_store_path(
+        layout,
+        &member.input_commit_oid,
+    ))?;
+    let current = scan_tree_entries(&member.worktree_path)?;
+    if current.tree_blake3 != member.initial_tree_blake3 {
+        return Err(DagRunWorkspaceError::InheritWorkspaceMutated {
+            dag_run_id,
+            member_id,
+            changed_paths: diff_manifest_paths(&baseline, &current),
+        });
+    }
+    for change in proposal.changes() {
+        let path = change.path().as_path();
+        if scoped_source::is_denied_path(path)
+            || !source.scope.repositories().iter().any(|repository| {
+                path.starts_with(repository.root().as_path()) && path != repository.root().as_path()
+            })
+        {
+            return Err(DagRunWorkspaceError::CandidateAdmissionPathDenied);
+        }
+    }
+    let prepared = candidate_admission::prepare_candidate(
+        layout,
+        workspace_id,
+        activity_id,
+        &member,
+        admission_id,
+        request_digest,
+        expected_source_scope_digest,
+        expected_baseline_tree_blake3,
+        proposal,
+    )?;
+    Ok(DagRunCandidatePreparation { prepared })
+}
+
+/// Publish a prepared Branch candidate after Forge has freshly revalidated its authority.
+pub fn publish_dag_run_member_candidate(
+    layout: &ExistingWorkspaceStateLayout,
+    preparation: DagRunCandidatePreparation,
+    admitted_at: TimestampMillis,
+) -> Result<DagRunCandidateAdmissionReceipt, DagRunWorkspaceError> {
+    candidate_admission::publish_candidate(layout, preparation.prepared, admitted_at)
+        .map(|record| record.receipt)
+}
+
+/// Prepare exact candidate settlement path CAS and source evidence without
+/// writing the Workspace files.
+pub fn prepare_dag_run_candidate_settlement(
+    layout: &ExistingWorkspaceStateLayout,
+    admission: &DagRunCandidateAdmissionReceipt,
+    settlement_id: DagRunCandidateSettlementId,
+    request_digest: [u8; 32],
+    approved_paths: &[String],
+) -> Result<DagRunCandidateSettlementPreparation, DagRunWorkspaceError> {
+    candidate_settlement::prepare_candidate_settlement(
+        layout,
+        admission,
+        settlement_id,
+        request_digest,
+        approved_paths,
+    )
+    .map(|prepared| DagRunCandidateSettlementPreparation { prepared })
+}
+
+/// Publish a prepared exact candidate settlement after Forge has freshly
+/// revalidated Coordinator, session, Activity, source, and Writer Lease state.
+pub fn publish_dag_run_candidate_settlement(
+    layout: &ExistingWorkspaceStateLayout,
+    preparation: DagRunCandidateSettlementPreparation,
+    settled_at: TimestampMillis,
+) -> Result<DagRunCandidateSettlementReceipt, DagRunWorkspaceError> {
+    candidate_settlement::publish_candidate_settlement(layout, preparation.prepared, settled_at)
+}
+
+/// Inspect one exact candidate settlement journal without applying any file effects.
+pub fn inspect_dag_run_candidate_settlement(
+    layout: &ExistingWorkspaceStateLayout,
+    dag_run_id: DagRunId,
+    member_id: DagRunMemberId,
+    settlement_id: DagRunCandidateSettlementId,
+) -> Result<Option<DagRunCandidateSettlementReceipt>, DagRunWorkspaceError> {
+    candidate_settlement::inspect_candidate_settlement(layout, dag_run_id, member_id, settlement_id)
+}
+
+/// Revalidate every declared repository HEAD and selected tracked/untracked
+/// input against the immutable scoped baseline.
+pub fn verify_dag_run_scoped_source_unchanged(
+    layout: &ExistingWorkspaceStateLayout,
+    dag_run_id: DagRunId,
+) -> Result<(), DagRunWorkspaceError> {
+    let baseline = load_dag_run_baseline(layout, dag_run_id)?;
+    if let Some(source) = read_source_manifest(layout, dag_run_id, &baseline.manifest.tree_blake3)?
+    {
+        verify_source_unchanged(layout, &source)?;
+    }
+    Ok(())
 }
 
 /// Capture and seal the output state of a DAG run member's external workspace.
@@ -681,6 +1207,18 @@ pub fn capture_dag_run_member_output(
             member_id,
         },
     )?;
+    if active_receipt.source_scope_digest.is_some() {
+        let source = read_source_manifest(layout, dag_run_id, &active_receipt.initial_tree_blake3)?
+            .ok_or(DagRunWorkspaceError::ScopedSourceMismatch)?;
+        verify_source_unchanged(layout, &source)?;
+        if active_receipt.mode != DagRunWorkspaceMode::Inherit {
+            return Err(DagRunWorkspaceError::ScopedWriteModeDenied);
+        }
+    }
+    if let Some(admission) = read_candidate_admission(layout, dag_run_id, member_id)? {
+        validate_admitted_candidate(layout, &active_receipt, &admission)?;
+        return Ok(admission.receipt().output.clone());
+    }
     validate_external_worktree_path(&active_receipt.worktree_path, layout.workspace_root())?;
     reject_external_worktree_scratch_target(
         &active_receipt.worktree_path,
@@ -964,6 +1502,9 @@ pub fn settle_dag_run_workspace(
     settled_at: TimestampMillis,
 ) -> Result<DagRunSettlementReceipt, DagRunWorkspaceError> {
     let pinned = load_dag_run_baseline(layout, dag_run_id)?;
+    if read_source_manifest(layout, dag_run_id, &pinned.manifest.tree_blake3)?.is_some() {
+        return Err(DagRunWorkspaceError::ScopedSettlementRequiresApproval);
+    }
     settle_dag_run_to_directory(
         layout,
         &pinned,
@@ -1284,10 +1825,24 @@ fn pin_or_load_dag_run_baseline(
     layout: &ExistingWorkspaceStateLayout,
     dag_run_id: DagRunId,
     observed_at: TimestampMillis,
-) -> Result<PinnedBaseline, DagRunWorkspaceError> {
+    scoped_source: Option<&DagRunScopedSource>,
+) -> Result<(PinnedBaseline, Option<ScopedSourceManifest>), DagRunWorkspaceError> {
     let path = baseline_manifest_path(layout, dag_run_id);
     if path.exists() {
-        return parse_baseline_manifest(&path);
+        let (pinned, baseline_scope_digest) = parse_baseline_manifest(&path)?;
+        let source = read_source_manifest(layout, dag_run_id, &pinned.manifest.tree_blake3)?;
+        if baseline_scope_digest != source.as_ref().map(|value| value.scope.digest()) {
+            return Err(DagRunWorkspaceError::ScopedSourceMismatch);
+        }
+        match (scoped_source, source.as_ref()) {
+            (Some(requested), Some(existing)) if requested.digest() == existing.scope.digest() => {
+                verify_source_unchanged(layout, existing)?;
+            }
+            (Some(_), _) => return Err(DagRunWorkspaceError::ScopedSourceMismatch),
+            (None, Some(existing)) => verify_source_unchanged(layout, existing)?,
+            (None, None) => {}
+        }
+        return Ok((pinned, source));
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| DagRunWorkspaceError::Io {
@@ -1295,26 +1850,47 @@ fn pin_or_load_dag_run_baseline(
             source,
         })?;
     }
+    if scoped_source.is_none() && scoped_source::source_manifest_path(layout, dag_run_id).exists() {
+        return Err(DagRunWorkspaceError::ScopedSourceMismatch);
+    }
 
-    let source_dir = layout.workspace_root();
-    let manifest = scan_tree_entries(source_dir)?;
-    let base_ref = dag_run_base_ref(dag_run_id);
-    let base_commit_oid = commit_manifest_from_dir(
-        layout,
-        source_dir,
-        &manifest,
-        &[],
-        Some(&base_ref),
-        &format!("forge dag-run baseline {dag_run_id}"),
-        observed_at,
-    )?;
-    let pinned = PinnedBaseline {
-        base_commit_oid,
-        manifest,
+    let (pinned, source) = if let Some(scoped_source) = scoped_source {
+        let sidecar = scoped_source::source_manifest_path(layout, dag_run_id);
+        if sidecar.exists() {
+            return Err(DagRunWorkspaceError::ScopedSourceMismatch);
+        }
+        let (pinned, source) =
+            prepare_scoped_baseline(layout, dag_run_id, observed_at, scoped_source)?;
+        (pinned, Some(source))
+    } else {
+        let source_dir = layout.workspace_root();
+        let manifest = scan_tree_entries(source_dir)?;
+        let base_ref = dag_run_base_ref(dag_run_id);
+        let base_commit_oid = commit_manifest_from_dir(
+            layout,
+            source_dir,
+            &manifest,
+            &[],
+            Some(&base_ref),
+            &format!("forge dag-run baseline {dag_run_id}"),
+            observed_at,
+        )?;
+        (
+            PinnedBaseline {
+                base_commit_oid,
+                manifest,
+            },
+            None,
+        )
     };
-    let bytes = encode_baseline_manifest(dag_run_id, observed_at, &pinned);
+    let bytes = encode_baseline_manifest(
+        dag_run_id,
+        observed_at,
+        &pinned,
+        source.as_ref().map(|value| value.scope.digest()),
+    );
     write_atomic_file(&path, &bytes)?;
-    Ok(pinned)
+    Ok((pinned, source))
 }
 
 fn load_dag_run_baseline(
@@ -1325,5 +1901,10 @@ fn load_dag_run_baseline(
     if !path.exists() {
         return Err(DagRunWorkspaceError::BaselineNotPinned { dag_run_id });
     }
-    parse_baseline_manifest(&path)
+    let (pinned, expected_scope_digest) = parse_baseline_manifest(&path)?;
+    let source = read_source_manifest(layout, dag_run_id, &pinned.manifest.tree_blake3)?;
+    if expected_scope_digest != source.as_ref().map(|value| value.scope.digest()) {
+        return Err(DagRunWorkspaceError::ScopedSourceMismatch);
+    }
+    Ok(pinned)
 }

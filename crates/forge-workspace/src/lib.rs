@@ -31,12 +31,19 @@ pub use confinement::{
     inspect_workspace_harness_tree,
 };
 pub use dag_run_workspace::{
+    DagRunCandidateAdmissionReceipt, DagRunCandidatePreparation,
+    DagRunCandidateSettlementPathReceipt, DagRunCandidateSettlementPathState,
+    DagRunCandidateSettlementPreparation, DagRunCandidateSettlementReceipt,
     DagRunConvergenceOutcome, DagRunId, DagRunMemberId, DagRunMemberOutputReceipt,
     DagRunSettlementReceipt, DagRunWorkspaceError, DagRunWorkspaceMode, DagRunWorkspaceReceipt,
     SettlementJournalState, capture_dag_run_member_output, converge_dag_run_candidates,
-    inspect_dag_run_member_workspace, inspect_dag_run_settlement, is_forbidden_ssd_worktree_path,
-    provision_dag_run_member_workspace, provision_dag_run_member_workspace_in,
-    purge_dag_run_workspaces, settle_dag_run_workspace,
+    inspect_dag_run_candidate_admission, inspect_dag_run_candidate_settlement,
+    inspect_dag_run_member_workspace, inspect_dag_run_scoped_source, inspect_dag_run_settlement,
+    is_forbidden_ssd_worktree_path, prepare_dag_run_candidate_settlement,
+    prepare_dag_run_member_candidate, provision_dag_run_member_workspace,
+    provision_dag_run_member_workspace_in, provision_dag_run_member_workspace_scoped_in,
+    publish_dag_run_candidate_settlement, publish_dag_run_member_candidate,
+    purge_dag_run_workspaces, settle_dag_run_workspace, verify_dag_run_scoped_source_unchanged,
 };
 pub use diff_artifact::{
     DIFF_REDACTION_POLICY_VERSION, DIFF_RENDERER_VERSION, DIFF_ZSTD_LEVEL,

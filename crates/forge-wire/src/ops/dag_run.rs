@@ -3,8 +3,12 @@
 pub mod wire;
 
 pub use wire::{
+    DagRunCandidateAdmissionGetWire, DagRunCandidateAdmissionReceiptWire,
+    DagRunCandidateSettlementGetWire, DagRunCandidateSettlementPathReceiptWire,
+    DagRunCandidateSettlementPathStateWire, DagRunCandidateSettlementReceiptWire,
     DagRunConvergenceCandidateDto, DagRunConvergenceOutcomeWire, DagRunMemberOutputWire,
-    DagRunPurgeWire, DagRunSettleWire, DagRunSettledOutboxEntryWire, DagRunSettlementGetWire,
-    DagRunSettlementReceiptWire, DagRunWorkspaceGetWire, DagRunWorkspaceModeWire,
-    DagRunWorkspaceReceiptWire, SettlementJournalStateWire,
+    DagRunPurgeWire, DagRunScopedRepositoryWire, DagRunScopedSourceWire, DagRunSettleWire,
+    DagRunSettledOutboxEntryWire, DagRunSettlementGetWire, DagRunSettlementReceiptWire,
+    DagRunWorkspaceGetWire, DagRunWorkspaceModeWire, DagRunWorkspaceReceiptWire,
+    SettlementJournalStateWire,
 };

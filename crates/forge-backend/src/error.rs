@@ -223,6 +223,18 @@ pub enum ReadbackHint {
         dag_run_id: Uuid,
         member_id: Uuid,
     },
+    DagRunCandidateAdmission {
+        workspace_id: Uuid,
+        dag_run_id: Uuid,
+        member_id: Uuid,
+        admission_id: Uuid,
+    },
+    DagRunCandidateSettlement {
+        workspace_id: Uuid,
+        dag_run_id: Uuid,
+        member_id: Uuid,
+        settlement_id: Uuid,
+    },
     DagRunSettlement {
         workspace_id: Uuid,
         dag_run_id: Uuid,
@@ -544,7 +556,6 @@ impl ForgeError {
         }
         let code = match view.code() {
             ControlErrorCode::WorkspaceRemovalBlocked => ErrorCode::WorkspaceRemovalBlocked,
-            ControlErrorCode::AuthorizationRequired => ErrorCode::AuthFailed,
             ControlErrorCode::InvalidInput | ControlErrorCode::RequestCancelled => {
                 ErrorCode::InvalidInput
             }
@@ -556,6 +567,7 @@ impl ForgeError {
             ControlErrorCode::LocationRevisionConflict
             | ControlErrorCode::WorkspaceRevisionConflict
             | ControlErrorCode::WorkspaceQueueSettingsConflict => ErrorCode::StaleRevision,
+            ControlErrorCode::AuthorizationRequired => ErrorCode::AuthFailed,
             ControlErrorCode::ActivityLeaseConflict
             | ControlErrorCode::WriterLeaseNotFound
             | ControlErrorCode::WriterLeaseConflict

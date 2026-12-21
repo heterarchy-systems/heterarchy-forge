@@ -14,8 +14,10 @@ pub use agent_session::{
     AgentSessionAuthority, AgentSessionAuthorityFailure, AgentSessionResolveRequest,
 };
 pub use dag_run::{
-    DagRunConvergeRequest, DagRunConvergenceCandidate, DagRunMemberCaptureRequest,
-    DagRunPurgeRequest, DagRunSettleRequest, DagRunSettlementGetRequest, DagRunWorkspaceGetRequest,
+    DagRunCandidateAdmissionGetRequest, DagRunCandidateAdmissionRequest,
+    DagRunCandidateSettleRequest, DagRunCandidateSettlementGetRequest, DagRunConvergeRequest,
+    DagRunConvergenceCandidate, DagRunMemberCaptureRequest, DagRunPurgeRequest,
+    DagRunSettleRequest, DagRunSettlementGetRequest, DagRunWorkspaceGetRequest,
     DagRunWorkspaceProvisionRequest, MAX_DAG_RUN_CONVERGENCE_CANDIDATES,
 };
 pub use error::{

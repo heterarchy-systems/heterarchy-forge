@@ -286,8 +286,13 @@ pub use writer_lease::{
 };
 
 pub use dag_run::{
-    DagRunId, DagRunIdParseError, DagRunMemberId, DagRunMemberIdParseError, DagRunWorkspaceMode,
-    DagRunWorkspaceModeParseError,
+    DagRunCandidateAdmissionId, DagRunCandidateAdmissionIdParseError, DagRunCandidateFileChange,
+    DagRunCandidateProposal, DagRunCandidateProposalError, DagRunCandidateSettlementId,
+    DagRunCandidateSettlementIdParseError, DagRunId, DagRunIdParseError, DagRunMemberId,
+    DagRunMemberIdParseError, DagRunScopedRepository, DagRunScopedSource, DagRunScopedSourceError,
+    DagRunWorkspaceMode, DagRunWorkspaceModeParseError, MAX_DAG_RUN_CANDIDATE_BYTES,
+    MAX_DAG_RUN_CANDIDATE_CHANGES, MAX_DAG_RUN_CANDIDATE_PATH_BYTES, MAX_DAG_RUN_SCOPED_PATH_BYTES,
+    MAX_DAG_RUN_SCOPED_REPOSITORIES, MAX_DAG_RUN_SCOPED_UNTRACKED_PATHS,
 };
 pub use goal_mutation::{
     GoalLifecycleAction, GoalMutationAction, GoalMutationCommand, GoalMutationDigest,
