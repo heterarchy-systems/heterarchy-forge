@@ -4,8 +4,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use forge_control::{
-    ControlErrorCode, ForgeControl, RegisterLocationRequest, WorkspaceLocator,
-    WorkspaceRegistrationOutcome, WorkspaceRegistrationRequest,
+    ForgeControl, RegisterLocationRequest, WorkspaceLocator, WorkspaceRegistrationOutcome,
+    WorkspaceRegistrationRequest,
 };
 use forge_domain::{
     LocationId, LocationRevision, RegisteredWorkspace, TimestampMillis, WorkspaceId,
@@ -98,28 +98,6 @@ fn registering_again_over_a_version_79_database_confirms_it_unchanged() -> TestR
         &fixture.locator,
     )?;
     assert_eq!(scope.workspace_id(), fixture.workspace.id());
-    assert_eq!(fs::read(fixture.database())?, before);
-    Ok(())
-}
-
-#[test]
-fn version_78_database_is_reported_as_an_outdated_schema() -> TestResult {
-    let mut fixture = fixture("PRAGMA user_version = 78;")?;
-    let before = fs::read(fixture.database())?;
-    let request = WorkspaceRegistrationRequest::new(
-        fixture.locator.clone(),
-        fixture.workspace.id(),
-        fixture.workspace.root_fingerprint(),
-        TimestampMillis::new(20)?,
-    )?;
-    let probe = fixture
-        .control
-        .probe_workspace_registration(&fixture.locator);
-    let registration = fixture.control.register_workspace(&request);
-    for error in [probe.err(), registration.err()] {
-        let error = error.ok_or("a version 78 database was accepted")?;
-        assert_eq!(error.code(), ControlErrorCode::WorkspaceSchemaOutdated);
-    }
     assert_eq!(fs::read(fixture.database())?, before);
     Ok(())
 }

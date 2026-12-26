@@ -20,6 +20,7 @@ pub enum ControlErrorCode {
     WorkspaceRevisionConflict = 1104,
     WorkspaceRootConflict = 1105,
     WorkspaceSchemaOutdated = 1106,
+    WorkspaceSchemaTooNew = 1107,
     PersistenceFailure = 1300,
     CommittedButUnconfirmed = 1301,
     CapacityExceeded = 1400,
@@ -42,6 +43,7 @@ impl ControlErrorCode {
             Self::WorkspaceRevisionConflict => "CONTROL_WORKSPACE_REVISION_CONFLICT",
             Self::WorkspaceRootConflict => "CONTROL_WORKSPACE_ROOT_CONFLICT",
             Self::WorkspaceSchemaOutdated => "CONTROL_WORKSPACE_SCHEMA_OUTDATED",
+            Self::WorkspaceSchemaTooNew => "CONTROL_WORKSPACE_SCHEMA_TOO_NEW",
             Self::PersistenceFailure => "CONTROL_PERSISTENCE_FAILURE",
             Self::CommittedButUnconfirmed => "CONTROL_COMMITTED_BUT_UNCONFIRMED",
             Self::CapacityExceeded => "CONTROL_CAPACITY_EXCEEDED",
@@ -65,6 +67,7 @@ impl ControlErrorCode {
             Self::WorkspaceRevisionConflict => "the Workspace revision is stale",
             Self::WorkspaceRootConflict => "the Workspace root no longer matches",
             Self::WorkspaceSchemaOutdated => "the Workspace schema is outdated and unsupported",
+            Self::WorkspaceSchemaTooNew => "the Workspace schema is newer than this Forge supports",
             Self::PersistenceFailure => "durable persistence failed",
             Self::CommittedButUnconfirmed => {
                 "durable commit completed but could not be revalidated"
@@ -164,7 +167,7 @@ pub enum ControlOperationOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlErrorDetails {
     None,
-    /// Registration may have changed state before its failing reply.
+    /// The registration commit was attempted and its result is not known.
     WorkspaceRegistrationUnknown,
 }
 
@@ -187,7 +190,8 @@ impl ControlErrorCode {
             | Self::WorkspaceStateUnavailable
             | Self::WorkspaceIdentityConflict
             | Self::WorkspaceRootConflict
-            | Self::WorkspaceSchemaOutdated => ControlErrorCategory::WorkspaceState,
+            | Self::WorkspaceSchemaOutdated
+            | Self::WorkspaceSchemaTooNew => ControlErrorCategory::WorkspaceState,
             Self::LocationRevisionConflict | Self::WorkspaceRevisionConflict => {
                 ControlErrorCategory::RevisionConflict
             }
@@ -215,7 +219,8 @@ impl ControlErrorCode {
             | Self::WorkspaceStateUnavailable
             | Self::WorkspaceIdentityConflict
             | Self::WorkspaceRootConflict
-            | Self::WorkspaceSchemaOutdated => ControlRecoveryAction::InspectWorkspace,
+            | Self::WorkspaceSchemaOutdated
+            | Self::WorkspaceSchemaTooNew => ControlRecoveryAction::InspectWorkspace,
             Self::PersistenceFailure | Self::CommittedButUnconfirmed | Self::Internal => {
                 ControlRecoveryAction::ReadBack
             }

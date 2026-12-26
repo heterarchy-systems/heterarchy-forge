@@ -172,6 +172,9 @@ pub(crate) fn map_state_layout_error(error: forge_workspace::StateLayoutError) -
 
 pub(crate) fn map_store_error(error: WorkspaceStoreError) -> ControlError {
     let code = match &error {
+        WorkspaceStoreError::UnsupportedSchemaVersion { actual, newest, .. } if actual > newest => {
+            ControlErrorCode::WorkspaceSchemaTooNew
+        }
         WorkspaceStoreError::UnsupportedSchemaVersion { .. } => {
             ControlErrorCode::WorkspaceSchemaOutdated
         }

@@ -186,7 +186,9 @@ fn register_workspace_with_hook<R: LocationRepository, Hook: FnOnce(&mut Locatio
         request.observed_at,
     );
     let store = WorkspaceStore::open(&layout, &command)?;
-    let committed = store.workspace()?;
+    let committed = store
+        .workspace()
+        .map_err(|error| WorkspaceStoreError::CommitUnconfirmed(Box::new(error)))?;
     after_store(service);
 
     // Post-commit observation must never initialize a replacement directory.
@@ -264,15 +266,12 @@ impl ForgeControl {
         request: &WorkspaceRegistrationRequest,
     ) -> Result<WorkspaceRegistrationOutcome, ControlError> {
         register_workspace(&mut self.locations, request).map_err(|error| {
-            let may_have_effect = matches!(
+            let unconfirmed = matches!(
                 &error,
-                WorkspaceRegistrationError::Layout(_)
-                    | WorkspaceRegistrationError::InitializationFingerprintConflict
-                    | WorkspaceRegistrationError::Store(_)
-                    | WorkspaceRegistrationError::Root(_)
+                WorkspaceRegistrationError::Store(WorkspaceStoreError::CommitUnconfirmed(_))
             );
             let mapped = map_registration_error(error);
-            if may_have_effect {
+            if unconfirmed {
                 mapped.with_details(crate::ControlErrorDetails::WorkspaceRegistrationUnknown)
             } else {
                 mapped

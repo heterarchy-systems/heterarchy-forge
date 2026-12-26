@@ -30,7 +30,7 @@ Repository-local source and tests are the final implementation authority. The ha
 
 ## FORGE-local persistence SQL policy
 
-- Any change to `forge-persistence`, SQLite schema/migration/query code, row codecs, recovery journals, or persistence performance must additionally read `.agents/rust_dev_harness/rules/normal_dev_rules/10-forge-persistence-sql-rules.md`.
+- Any change to `forge-persistence`, SQLite schema/query code, accepted schema versions, row codecs, or persistence performance must additionally read `.agents/rust_dev_harness/rules/normal_dev_rules/10-forge-persistence-sql-rules.md`.
 - That rule and `.agents/rust_dev_harness/harness/forge-persistence/README.md` are **repository-local FORGE authority** and must not be added to `ALEXANDRIA_MANIFEST.tsv` or promoted into the reusable Alexandria harness.
 - Use `cargo xtask persistence` as the focused persistence gate, then run canonical `cargo xtask ci` before completion.
 - Keep `rusqlite`/SQLite direct authority unless an explicit repository architecture decision intentionally replaces this project-specific contract; do not introduce an ORM as a cosmetic SQL-removal shortcut.
@@ -62,7 +62,7 @@ Repository-local source and tests are the final implementation authority. The ha
 - Keep deterministic domain/state transitions separate from I/O and runtime effects even though both layers are Rust.
 - Do not hide clocks, randomness, filesystem/network/process access, or global mutable state inside deterministic core logic.
 - Long-lived Tokio tasks have an owner, bounded queues/backpressure, cancellation semantics, and a shutdown/join path.
-- Workspace SQLite owns durable semantic state; runtime memory owns only live capabilities.
+- The Location registry and the Workspace SQLite files own durable state; runtime memory owns only live handles.
 - Preserve user work: inspect the dirty worktree first and never reset/clean/revert unrelated changes.
 - Dependencies and build scripts are part of the trusted product surface. Keep `Cargo.lock` and use locked/reviewed dependency gates once scaffolded.
 - Do not claim a check passed unless it was actually executed.
@@ -88,7 +88,7 @@ Routing rules:
 - `context_steward` and `exploration_steward` are read-only. `verification_steward` may create normal ephemeral build/test output but must not modify tracked production source, tests, fixtures, golden files, configuration, expected outputs, or acceptance criteria.
 - Parallelize only independent workstreams with explicit ownership and merge boundaries; overlapping writers on the same files or authority boundary are forbidden.
 - Forge is the authority for Location and Workspace registration only.
-- Unknown mutation or execution outcome requires durable read-back before retry.
+- An unknown mutation outcome requires durable read-back before retry.
 - Treat Luna self-reports and verifier PASS as evidence claims; Astra Main performs final semantic acceptance.
 - Escalate architecture ambiguity, authority ambiguity, concurrency/race, recovery, persistence, security, unsafe/FFI, protocol semantics, cross-boundary lifecycle, CAS/revision, or persistent-state ambiguity directly to Astra Main.
 

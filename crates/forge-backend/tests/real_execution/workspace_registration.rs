@@ -186,3 +186,78 @@ async fn registration_probe_register_replay_and_fences_use_the_application_owner
 
     host.stop().await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_workspace_files_are_definite_errors_and_stay_unchanged()
+-> Result<(), Box<dyn Error>> {
+    const OUTDATED: &str = "the Workspace schema is outdated and unsupported";
+    const TOO_NEW: &str = "the Workspace schema is newer than this Forge supports";
+    const UNAVAILABLE: &str = "the Workspace state is unavailable";
+    let root = TestRoot::new("refused-registration")?;
+    let project = root.0.join("location/project");
+    fs::create_dir_all(&project)?;
+    let host = root.serve().await?;
+    let location_id = Uuid::now_v7();
+    let (status, _) = post_command(
+        host.address,
+        "location.register",
+        json!({
+            "location_id": location_id, "name": "refused files",
+            "path": root.0.join("location").to_str().ok_or("fixture path not UTF-8")?,
+            "observed_at_ms": 1,
+        }),
+    )
+    .await?;
+    assert_eq!(status, 200);
+    let locator = json!({
+        "locator": WorkspaceLocator::new(
+            LocationId::from_uuid(location_id),
+            LocationRevision::INITIAL,
+            "project",
+        )?.encode(),
+    });
+    let (_, probe) = post_command(
+        host.address,
+        "workspace.registration_probe",
+        locator.clone(),
+    )
+    .await?;
+    let mut request = locator.clone();
+    request["proposed_workspace_id"] = json!(Uuid::now_v7());
+    request["expected_root_fingerprint"] = probe["result"]["root_fingerprint"].clone();
+    request["observed_at_ms"] = json!(2);
+    let (status, _) = post_command(host.address, "workspace.register", request.clone()).await?;
+    assert_eq!(status, 200);
+    let database = project.join(".heterarchy-forge/state.sqlite3");
+    let registered = fs::read(&database)?;
+
+    for (sql, message) in [
+        ("PRAGMA user_version = 78", OUTDATED),
+        ("PRAGMA user_version = 81", TOO_NEW),
+        ("PRAGMA application_id = 1", UNAVAILABLE),
+        ("PRAGMA application_id = 0", UNAVAILABLE),
+        ("ALTER TABLE workspace ADD COLUMN extra", UNAVAILABLE),
+        ("", UNAVAILABLE),
+    ] {
+        if sql.is_empty() {
+            fs::write(&database, b"not an SQLite file")?;
+        } else {
+            fs::write(&database, &registered)?;
+            rusqlite::Connection::open(&database)?.execute_batch(sql)?;
+        }
+        let before = fs::read(&database)?;
+        for (op, payload) in [
+            ("workspace.registration_probe", &locator),
+            ("workspace.register", &request),
+        ] {
+            let (status, reply) = post_command(host.address, op, payload.clone()).await?;
+            assert_eq!(status, 409, "{op} after {sql}: {reply}");
+            assert_eq!(reply["error"]["code"], "FORGE_UNAVAILABLE");
+            assert_eq!(reply["error"]["message"], message, "{op} after {sql}");
+            assert_eq!(reply["error"]["recovery_action"], "inspect_workspace");
+            assert_eq!(reply["error"]["readback"], Value::Null);
+            assert_eq!(fs::read(&database)?, before, "{op} after {sql}");
+        }
+    }
+    host.stop().await
+}

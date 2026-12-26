@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use super::WorkspaceStoreError;
 use crate::schema_sql::schema_sql_matches;
@@ -40,7 +40,15 @@ pub(super) fn open_existing(connection: &Connection) -> Result<(), WorkspaceStor
 /// Accept only an owned version 79 or 80 database whose two registration
 /// tables have the expected definition.
 pub(super) fn validate_existing(connection: &Connection) -> Result<(), WorkspaceStoreError> {
-    let application_id: i64 = pragma(connection, "application_id")?;
+    let application_id: i64 =
+        pragma(connection, "application_id").map_err(|error| match error {
+            WorkspaceStoreError::Sqlite(source)
+                if source.sqlite_error_code() == Some(ErrorCode::NotADatabase) =>
+            {
+                WorkspaceStoreError::UnownedDatabase
+            }
+            other => other,
+        })?;
     let version: i64 = pragma(connection, "user_version")?;
     if application_id == 0 {
         let empty: bool = connection.query_row(

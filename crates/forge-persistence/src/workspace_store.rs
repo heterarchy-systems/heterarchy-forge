@@ -34,6 +34,7 @@ pub struct WorkspaceStore {
 
 impl WorkspaceStore {
     /// Open or create the database and register or confirm the observed root.
+    /// Only [`WorkspaceStoreError::CommitUnconfirmed`] leaves the outcome open.
     pub fn open(
         layout: &WorkspaceStateLayout,
         command: &EstablishWorkspace,
@@ -68,7 +69,9 @@ impl WorkspaceStore {
         schema::open_or_create(&mut store.connection)?;
         store.confirm_binding()?;
         store.establish(command, None)?;
-        store.confirm_binding()?;
+        store
+            .confirm_binding()
+            .map_err(WorkspaceStoreError::commit_unconfirmed)?;
         Ok(store)
     }
 
@@ -122,7 +125,9 @@ impl WorkspaceStore {
         }
         let Some(stored) = stored else {
             let inserted = insert_workspace(&transaction, command, root)?;
-            transaction.commit()?;
+            transaction
+                .commit()
+                .map_err(WorkspaceStoreError::commit_unconfirmed)?;
             return Ok(inserted);
         };
         if stored.location_id() != command.location_id() {
@@ -165,7 +170,9 @@ impl WorkspaceStore {
             ],
         )?;
         let updated = require_workspace(&transaction)?;
-        transaction.commit()?;
+        transaction
+            .commit()
+            .map_err(WorkspaceStoreError::commit_unconfirmed)?;
         Ok(updated)
     }
 }

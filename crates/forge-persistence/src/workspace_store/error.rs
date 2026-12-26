@@ -146,4 +146,14 @@ pub enum WorkspaceStoreError {
     },
     #[error("Workspace revision overflow at {current}")]
     WorkspaceRevisionOverflow { current: WorkspaceRevision },
+    /// Raised from the registration commit onwards. Every other error means
+    /// that this call registered nothing.
+    #[error("Workspace registration may have been committed")]
+    CommitUnconfirmed(#[source] Box<WorkspaceStoreError>),
+}
+
+impl WorkspaceStoreError {
+    pub(super) fn commit_unconfirmed(error: impl Into<Self>) -> Self {
+        Self::CommitUnconfirmed(Box::new(error.into()))
+    }
 }

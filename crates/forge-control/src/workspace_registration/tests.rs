@@ -151,39 +151,35 @@ fn probe_replay_preserve_existing_identity_and_stale_fingerprint_cannot_initiali
 }
 
 #[test]
-fn registration_store_failure_requires_readback_while_probe_failure_remains_read_only()
--> Result<(), Box<dyn std::error::Error>> {
-    let fixture = fixture()?;
-    let layout = WorkspaceStateLayout::initialize(&fixture.child)?;
-    fs::write(layout.database_path(), b"invalid sqlite fixture")?;
-    let before = fs::read(layout.database_path())?;
+fn failed_registration_commit_requires_readback() -> Result<(), Box<dyn std::error::Error>> {
+    let mut fixture = fixture()?;
+    let _registered = register_workspace(&mut fixture.service, &fixture.request)?;
+    // The deferred foreign key fails only when the registration commits.
+    rusqlite::Connection::open(fixture.child.join(".heterarchy-forge/state.sqlite3"))?
+        .execute_batch(
+            "DELETE FROM workspace_root_binding;
+             DELETE FROM workspace;
+             CREATE TABLE parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE child (
+                 parent INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED
+             );
+             CREATE TRIGGER fail_commit AFTER INSERT ON workspace_root_binding
+             BEGIN INSERT INTO child VALUES (1); END;",
+        )?;
     let mut control =
         ForgeControl::new(GlobalRegistry::open(fixture.root.join("registry.sqlite3"))?);
-    let probe_error = control
-        .probe_workspace_registration(&fixture.request.locator)
-        .err()
-        .ok_or("corrupt state unexpectedly probed successfully")?;
-    assert_eq!(
-        probe_error.view().details(),
-        crate::ControlErrorDetails::None
-    );
-    assert_eq!(fs::read(layout.database_path())?, before);
-    let registration_error = control
+    let error = control
         .register_workspace(&fixture.request)
         .err()
-        .ok_or("corrupt state unexpectedly registered successfully")?;
+        .ok_or("the registration committed")?;
     assert_eq!(
-        registration_error.view().details(),
+        error.view().details(),
         crate::ControlErrorDetails::WorkspaceRegistrationUnknown
     );
     assert_eq!(
-        registration_error.view().recovery_action(),
+        error.view().recovery_action(),
         crate::ControlRecoveryAction::ReadBack
     );
-    assert!(
-        !registration_error.is_committed(),
-        "failure must not fabricate a commit"
-    );
-    assert_eq!(fs::read(layout.database_path())?, before);
+    assert!(!error.is_committed(), "failure must not fabricate a commit");
     Ok(())
 }

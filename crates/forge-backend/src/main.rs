@@ -478,6 +478,40 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn config_refuses_removed_keys() -> Result<(), Box<dyn std::error::Error>> {
+        let config = serde_json::json!({
+            "listen": "127.0.0.1:0",
+            "registry_path": "/registry.sqlite3",
+            "backend_id": uuid::Uuid::from_u128(1),
+            "issuer_id": uuid::Uuid::from_u128(2),
+            "destination_id": uuid::Uuid::from_u128(3),
+            "api_bearer_file": "/bearer",
+        });
+        serde_json::from_value::<super::HostConfig>(config.clone())?;
+        for key in [
+            "node_worktrees_root",
+            "dag_run_worktrees_root",
+            "product_cache_root",
+            "rust_ci",
+            "session_authority",
+            "session_bearer_file",
+        ] {
+            let mut old = config.clone();
+            old[key] = serde_json::Value::Null;
+            let error = serde_json::from_value::<super::HostConfig>(old)
+                .err()
+                .ok_or(key)?;
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("unknown field `{key}`")),
+                "{key}: {error}"
+            );
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn host_shutdown_retains_fence_through_state_drop_on_success_and_error()
     -> Result<(), Box<dyn std::error::Error>> {
