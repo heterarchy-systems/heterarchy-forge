@@ -53,16 +53,10 @@ pub enum ForgeHttpServiceCode {
     UnknownOutcome,
     #[error("authentication failed")]
     AuthFailed,
-    #[error("workspace confinement denied")]
-    WorkspaceConfinementDenied,
     #[error("workspace not registered")]
     WorkspaceNotRegistered,
     #[error("stale revision")]
     StaleRevision,
-    #[error("source conflict")]
-    SourceConflict,
-    #[error("resync required")]
-    ResyncRequired,
     #[error("Forge unavailable")]
     ForgeUnavailable,
     #[error("unknown service code")]
@@ -79,11 +73,8 @@ impl ForgeHttpServiceCode {
             "CAPACITY_EXCEEDED" => Self::CapacityExceeded,
             "UNKNOWN_OUTCOME" => Self::UnknownOutcome,
             "AUTH_FAILED" => Self::AuthFailed,
-            "WORKSPACE_CONFINEMENT_DENIED" => Self::WorkspaceConfinementDenied,
             "WORKSPACE_NOT_REGISTERED" => Self::WorkspaceNotRegistered,
             "STALE_REVISION" => Self::StaleRevision,
-            "SOURCE_CONFLICT" => Self::SourceConflict,
-            "RESYNC_REQUIRED" => Self::ResyncRequired,
             "FORGE_UNAVAILABLE" => Self::ForgeUnavailable,
             _ => Self::Unknown,
         }
@@ -97,11 +88,8 @@ impl ForgeHttpServiceCode {
             Self::CapacityExceeded => "CAPACITY_EXCEEDED",
             Self::UnknownOutcome => "UNKNOWN_OUTCOME",
             Self::AuthFailed => "AUTH_FAILED",
-            Self::WorkspaceConfinementDenied => "WORKSPACE_CONFINEMENT_DENIED",
             Self::WorkspaceNotRegistered => "WORKSPACE_NOT_REGISTERED",
             Self::StaleRevision => "STALE_REVISION",
-            Self::SourceConflict => "SOURCE_CONFLICT",
-            Self::ResyncRequired => "RESYNC_REQUIRED",
             Self::ForgeUnavailable => "FORGE_UNAVAILABLE",
             Self::Unknown => "UNKNOWN_SERVICE_CODE",
         }
