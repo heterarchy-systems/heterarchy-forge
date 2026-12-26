@@ -31,8 +31,6 @@ mod planning_writes;
 mod readback_enrichment;
 #[path = "real_execution/registry_ops.rs"]
 mod registry_ops;
-#[path = "real_execution/standalone.rs"]
-mod standalone;
 #[path = "real_execution/workspace_registration.rs"]
 mod workspace_registration;
 

@@ -9,7 +9,7 @@ use forge_persistence::GlobalRegistry;
 use uuid::Uuid;
 
 /// An owned real control worker providing [`LiveRuntimeHandles`]
-/// for fake-executor HTTP tests without `OnceLock` or unconfigured collaborators.
+/// for fake-executor HTTP tests; dropping it stops the worker and removes its directory.
 pub(crate) struct LiveTestHandles {
     root: PathBuf,
     worker: Option<ForgeControlWorker>,

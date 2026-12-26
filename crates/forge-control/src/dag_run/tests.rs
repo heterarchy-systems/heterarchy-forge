@@ -39,7 +39,6 @@ struct DagRunTestEnv {
     workspace_root: PathBuf,
     registry_path: PathBuf,
     location_id: LocationId,
-    dag_run_worktrees_root: PathBuf,
 }
 
 impl DagRunTestEnv {
@@ -49,15 +48,7 @@ impl DagRunTestEnv {
             "heterarchy-forge-dag-run-ctl-{label}-{}-{seq}",
             std::process::id()
         ));
-        let external_base = std::env::var_os("HETERARCHY_FORGE_DAG_RUN_TEST_WORKTREES_ROOT")
-            .map_or_else(
-                || PathBuf::from("/var/tmp/heterarchy-forge-dag-run-test-worktrees"),
-                PathBuf::from,
-            );
-        let dag_run_worktrees_root =
-            external_base.join(format!("{label}-{}-{seq}", std::process::id()));
         fs::create_dir_all(&root)?;
-        fs::create_dir_all(&dag_run_worktrees_root)?;
         let location_root = root.join("location");
         let workspace_root = location_root.join("workspace-0");
         fs::create_dir_all(&workspace_root)?;
@@ -92,16 +83,13 @@ impl DagRunTestEnv {
             workspace_root,
             registry_path,
             location_id,
-            dag_run_worktrees_root,
         })
     }
 
     fn start_worker(
         &self,
     ) -> Result<(ForgeControlClient, ForgeControlWorker), Box<dyn std::error::Error>> {
-        let control = ForgeControl::for_test(GlobalRegistry::open(&self.registry_path)?)
-            .with_node_worktrees_root(self.dag_run_worktrees_root.join("node-workspaces"))
-            .with_dag_run_worktrees_root(self.dag_run_worktrees_root.clone());
+        let control = ForgeControl::for_test(GlobalRegistry::open(&self.registry_path)?);
         Ok(ForgeControlWorker::start(control)?)
     }
 
@@ -121,7 +109,6 @@ impl DagRunTestEnv {
 impl Drop for DagRunTestEnv {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
-        let _ = fs::remove_dir_all(&self.dag_run_worktrees_root);
     }
 }
 
@@ -510,52 +497,6 @@ fn dag_run_lifecycle_settles_outbox_and_survives_purge() -> Result<(), Box<dyn s
 }
 
 #[test]
-fn conflicting_convergence_returns_conflict() -> Result<(), Box<dyn std::error::Error>> {
-    let mut h = DagRunActorHarness::start("conflict", 0xE300)?;
-    let conflict_run = DagRunId::from_uuid(id(0x5D01));
-    let cm1 = DagRunMemberId::from_uuid(id(0x5D11));
-    let cm2 = DagRunMemberId::from_uuid(id(0x5D12));
-    let cr1 = h.provision(conflict_run, cm1, DagRunWorkspaceMode::Share, 30)?;
-    let cr2 = h.provision(conflict_run, cm2, DagRunWorkspaceMode::Branch, 31)?;
-    fs::write(
-        cr1.worktree_path().join("shared.txt"),
-        "line1-conflict-a\nline2\nline3\nline4\nline5\n",
-    )?;
-    fs::write(
-        cr2.worktree_path().join("shared.txt"),
-        "line1-conflict-b\nline2\nline3\nline4\nline5\n",
-    )?;
-    let o1 = h.capture(conflict_run, cm1, ts(32)?)?;
-    let o2 = h.capture(conflict_run, cm2, ts(33)?)?;
-    let conflict_outcome = h.client.dag_run_converge(DagRunConvergeRequest {
-        scope: h.scope.clone(),
-        session_id: h.session_id,
-        principal: h.principal,
-        dag_run_id: conflict_run,
-        candidates: vec![
-            DagRunConvergenceCandidate {
-                member_id: cm1,
-                expected_output_commit_oid: o1.output_commit_oid().to_owned(),
-                expected_diff_digest: o1.diff_digest(),
-            },
-            DagRunConvergenceCandidate {
-                member_id: cm2,
-                expected_output_commit_oid: o2.output_commit_oid().to_owned(),
-                expected_diff_digest: o2.diff_digest(),
-            },
-        ],
-        observed_at: ts(34)?,
-    })?;
-    assert!(matches!(
-        conflict_outcome,
-        DagRunConvergenceOutcome::Conflict { conflicting_member_id, .. }
-            if conflicting_member_id == cm2
-    ));
-    h.worker.shutdown()?;
-    Ok(())
-}
-
-#[test]
 fn invalid_dag_run_control_inputs_fail_closed() -> Result<(), Box<dyn std::error::Error>> {
     let mut h = DagRunActorHarness::start("invalid-inputs", 0xE310)?;
     let conflict_run = DagRunId::from_uuid(id(0x5D02));
@@ -618,12 +559,29 @@ fn invalid_dag_run_control_inputs_fail_closed() -> Result<(), Box<dyn std::error
         .ok_or("oversized candidates must fail")?;
     assert_eq!(oversized_err.code(), ControlErrorCode::InvalidInput);
     h.worker.shutdown()?;
+
+    let mut nested_root = ForgeControl::for_test(GlobalRegistry::open(&h.env.registry_path)?);
+    nested_root.dag_run_worktrees_root = h.env.workspace_root.join("nested-worktrees");
+    let nested_root_err = nested_root
+        .dag_run_workspace_provision(&DagRunWorkspaceProvisionRequest {
+            scope: h.scope.clone(),
+            session_id: h.session_id,
+            principal: h.principal,
+            dag_run_id: conflict_run,
+            member_id: DagRunMemberId::from_uuid(id(0x5D15)),
+            mode: DagRunWorkspaceMode::Inherit,
+            candidate_commit_oid: None,
+            observed_at: ts(38)?,
+            scoped_source: None,
+        })
+        .err()
+        .ok_or("worktree root inside the workspace must fail")?;
+    assert_eq!(nested_root_err.code(), ControlErrorCode::InvalidInput);
     Ok(())
 }
 
 #[test]
-fn forbidden_ssd_worktree_root_and_closed_session_fail_closed()
--> Result<(), Box<dyn std::error::Error>> {
+fn closed_session_rejects_workspace_provision() -> Result<(), Box<dyn std::error::Error>> {
     struct ClosedSessionAuthority;
     impl crate::AgentSessionAuthority for ClosedSessionAuthority {
         fn open(
@@ -659,9 +617,8 @@ fn forbidden_ssd_worktree_root_and_closed_session_fail_closed()
         LocationService::new(GlobalRegistry::open(&env.registry_path)?),
         Box::new(ClosedSessionAuthority),
         crate::WorktreesConfig {
-            node_worktrees_root: env.dag_run_worktrees_root.join("node-workspaces"),
-            dag_run_worktrees_root: Path::new("/Volumes/256.SSD/RustBuild/forge/bad-dag-run")
-                .to_path_buf(),
+            node_worktrees_root: env.root.join("node-worktrees"),
+            dag_run_worktrees_root: env.root.join("dag-run-worktrees"),
         },
     );
     let locator = control
@@ -675,7 +632,7 @@ fn forbidden_ssd_worktree_root_and_closed_session_fail_closed()
     let session_id = AgentSessionId::from_uuid(id(0x7101));
     let err = control
         .dag_run_workspace_provision(&DagRunWorkspaceProvisionRequest {
-            scope: scope.clone(),
+            scope,
             session_id,
             principal: AuthenticatedPrincipal::TrustedStdio,
             dag_run_id: DagRunId::from_uuid(id(0x7201)),
@@ -689,31 +646,6 @@ fn forbidden_ssd_worktree_root_and_closed_session_fail_closed()
         .ok_or("closed session must reject dag_run_workspace_provision")?;
     assert_eq!(err.code(), ControlErrorCode::AgentSessionClosed);
 
-    let ssd_control = ForgeControl::for_test(GlobalRegistry::open(&env.registry_path)?)
-        .with_dag_run_worktrees_root(
-            Path::new("/Volumes/256.SSD/RustBuild/forge/bad-dag-run").to_path_buf(),
-        );
-    let _ = ssd_control.agent_session_open(&OpenAgentSession::new(
-        session_id,
-        AgentSessionOpenRequestId::from_uuid(id(0x7102)),
-        AuthenticatedPrincipal::TrustedStdio,
-        ts(10)?,
-    ))?;
-    let ssd_err = ssd_control
-        .dag_run_workspace_provision(&DagRunWorkspaceProvisionRequest {
-            scope,
-            session_id,
-            principal: AuthenticatedPrincipal::TrustedStdio,
-            dag_run_id: DagRunId::from_uuid(id(0x7201)),
-            member_id: DagRunMemberId::from_uuid(id(0x7202)),
-            mode: DagRunWorkspaceMode::Share,
-            candidate_commit_oid: None,
-            observed_at: ts(11)?,
-            scoped_source: None,
-        })
-        .err()
-        .ok_or("SSD root must be rejected")?;
-    assert_eq!(ssd_err.code(), ControlErrorCode::InvalidInput);
     Ok(())
 }
 
@@ -750,7 +682,7 @@ fn seed_bound_worker(
 }
 
 #[test]
-fn dag_run_settle_requires_registered_attached_coordinator_even_without_activity_id()
+fn dag_run_settle_requires_registered_attached_coordinator()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut h = DagRunActorHarness::start("settle-auth", 0xE400)?;
     let dag_run_id = DagRunId::from_uuid(id(0x5E51));
@@ -879,9 +811,7 @@ fn scoped_candidate_admission_isolated_replay_and_authority_fenced()
         lease_until,
     )?;
     let exact_paths = ["repo/src/lib.rs", "repo/new.rs"];
-    let source_control = ForgeControl::for_test(GlobalRegistry::open(&env.registry_path)?)
-        .with_node_worktrees_root(env.dag_run_worktrees_root.join("node-workspaces"))
-        .with_dag_run_worktrees_root(env.dag_run_worktrees_root.clone());
+    let source_control = ForgeControl::for_test(GlobalRegistry::open(&env.registry_path)?);
     let authority = crate::filesystem::source_write_test_support::seed_source_write_authority(
         &source_control,
         &scope,

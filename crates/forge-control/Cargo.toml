@@ -22,6 +22,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+forge-control = { path = ".", features = ["test-support"] }
 forge-persistence = { path = "../forge-persistence", features = ["test-support"] }
 rusqlite.workspace = true
 

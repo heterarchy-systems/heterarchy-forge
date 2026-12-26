@@ -236,6 +236,7 @@ name = "forge-control"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "forge-control",
  "forge-domain",
  "forge-persistence",
  "forge-wire",

@@ -1193,9 +1193,7 @@ mod tests {
     }
 
     fn test_tree(label: &str) -> TestResult<TestTree> {
-        let configured = std::env::var_os("HETERARCHY_TEST_WORKTREE_ROOT")
-            .ok_or("SSD test worktree root was not configured")?;
-        let root = PathBuf::from(configured).join(format!(
+        let root = std::env::temp_dir().join(format!(
             "forge-scoped-source-{}-{}-{label}",
             std::process::id(),
             Uuid::now_v7()

@@ -61,7 +61,7 @@ Forge prints its bound numeric address. Both endpoints are loopback-only. The
 host accepts at most 64 KiB of configuration and 4 KiB per credential file, with
 an optional single trailing LF or CRLF. Registry and credential paths must be
 absolute; unknown configuration fields and nil identities are rejected. The
-required absolute non-SSD `node_worktrees_root` and `dag_run_worktrees_root`
+required absolute `node_worktrees_root` and `dag_run_worktrees_root`
 paths are passed explicitly by the host and are never accepted in an HTTP
 command payload.
 

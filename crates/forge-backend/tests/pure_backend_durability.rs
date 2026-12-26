@@ -438,6 +438,14 @@ struct OutageGuards {
     state: forge_backend::AppState,
 }
 
+impl Drop for OutageGuards {
+    fn drop(&mut self) {
+        let _ = self.worker.shutdown();
+        let _ = self.lease_worker.shutdown();
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
 /// Compose the outage scenario: a real Workspace whose control and lease
 /// authorities are the given remote authority, served over loopback.
 async fn build_outage_fixture()

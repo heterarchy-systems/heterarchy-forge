@@ -1008,8 +1008,8 @@ mod tests {
     impl CandidateFixture {
         fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
             let serial = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
-            let root = PathBuf::from(format!(
-                "/var/tmp/heterarchy-forge-candidate-settlement-{label}-{}-{serial}",
+            let root = std::env::temp_dir().join(format!(
+                "heterarchy-forge-candidate-settlement-{label}-{}-{serial}",
                 std::process::id()
             ));
             let workspace_root = root.join("workspace");

@@ -1,9 +1,8 @@
-//! External DAG run worktree path confinement, `/Volumes/256.SSD/RustBuild` forbidden-root
-//! enforcement (lexical, normalized, and symlink-traversal), and `<workspace_root>`
-//! non-nesting validation.
+//! External DAG run worktree path confinement and `<workspace_root>` non-nesting validation.
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use forge_domain::{DagRunId, DagRunMemberId, WorkspaceId};
@@ -11,9 +10,6 @@ use forge_domain::{DagRunId, DagRunMemberId, WorkspaceId};
 use super::DagRunWorkspaceError;
 use crate::ExistingWorkspaceStateLayout;
 use crate::dag_git_store::{WORKTREE_DIR_NAME, resolve_workspace_scope_segment};
-
-const FORBIDDEN_SSD_COMPONENTS: [&str; 3] = ["Volumes", "256.SSD", "RustBuild"];
-const MAX_SYMLINK_HOPS: usize = 40;
 
 pub(super) fn resolve_dag_run_scope_dir(
     layout: &ExistingWorkspaceStateLayout,
@@ -47,21 +43,8 @@ pub(super) fn validate_external_worktree_root(
     root: &Path,
     workspace_root: &Path,
 ) -> Result<(), DagRunWorkspaceError> {
-    if !root.is_absolute() {
-        return Err(DagRunWorkspaceError::InvalidExternalWorktreeRoot {
-            path: root.to_path_buf(),
-            reason: "external worktrees root must be an absolute path",
-        });
-    }
-    if root.as_os_str().is_empty() {
-        return Err(DagRunWorkspaceError::InvalidExternalWorktreeRoot {
-            path: root.to_path_buf(),
-            reason: "external worktrees root must not be empty",
-        });
-    }
-    reject_forbidden_ssd_path(root)?;
+    reject_malformed_external_path(root)?;
     let canonical_root = resolve_path_with_existing_prefix(root)?;
-    reject_forbidden_ssd_path(&canonical_root)?;
     let canonical_ws = resolve_path_with_existing_prefix(workspace_root)?;
     if is_same_or_child(root, workspace_root) || is_same_or_child(&canonical_root, &canonical_ws) {
         return Err(DagRunWorkspaceError::WorktreeInsideWorkspaceRoot {
@@ -76,20 +59,14 @@ pub(super) fn validate_external_worktree_path(
     path: &Path,
     workspace_root: &Path,
 ) -> Result<(), DagRunWorkspaceError> {
-    if !path.is_absolute() {
-        return Err(DagRunWorkspaceError::InvalidExternalWorktreeRoot {
-            path: path.to_path_buf(),
-            reason: "worktree path must be absolute",
-        });
-    }
-    reject_forbidden_ssd_path(path)?;
+    reject_malformed_external_path(path)?;
     let canonical_path = resolve_path_with_existing_prefix(path)?;
-    reject_forbidden_ssd_path(&canonical_path)?;
     let canonical_ws = resolve_path_with_existing_prefix(workspace_root)?;
     if is_same_or_child(path, workspace_root)
         || is_same_or_child(&canonical_path, &canonical_ws)
         || is_same_or_child(workspace_root, path)
         || is_same_or_child(&canonical_ws, &canonical_path)
+        || is_physically_inside(&canonical_path, &canonical_ws)?
     {
         return Err(DagRunWorkspaceError::WorktreeInsideWorkspaceRoot {
             path: path.to_path_buf(),
@@ -99,6 +76,51 @@ pub(super) fn validate_external_worktree_path(
     Ok(())
 }
 
+/// `..` is refused because the OS resolves a preceding symlink first, so collapsing it
+/// textually can hide a path inside the workspace.
+fn reject_malformed_external_path(path: &Path) -> Result<(), DagRunWorkspaceError> {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err(DagRunWorkspaceError::InvalidExternalWorktreeRoot {
+            path: path.to_path_buf(),
+            reason: "external worktree path must be absolute without `..` components",
+        });
+    }
+    Ok(())
+}
+
+/// Whether the deepest existing ancestor of `path` lies physically inside `workspace_root`.
+/// Follows real parents by identity: `canonicalize` leaves some spellings distinct, such as
+/// macOS firmlinks and `/.vol`, and their textual ancestors need not include the workspace.
+fn is_physically_inside(path: &Path, workspace_root: &Path) -> Result<bool, DagRunWorkspaceError> {
+    let io_error = |source| DagRunWorkspaceError::Io {
+        context: "inspecting DAG run external worktree path identity",
+        source,
+    };
+    let identity = |path: &Path| fs::metadata(path).map(|found| (found.dev(), found.ino()));
+    let workspace = identity(workspace_root).map_err(io_error)?;
+
+    let mut cursor = path.to_path_buf();
+    let mut current = loop {
+        match identity(&cursor) {
+            Ok(found) => break found,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && cursor.pop() => {}
+            Err(source) => return Err(io_error(source)),
+        }
+    };
+    // Terminates: each step lengthens the path, so the OS path-length limit refuses any cycle.
+    loop {
+        if current == workspace {
+            return Ok(true);
+        }
+        cursor.push("..");
+        let parent = identity(&cursor).map_err(io_error)?;
+        if parent == current {
+            return Ok(false);
+        }
+        current = parent;
+    }
+}
+
 fn is_same_or_child(candidate: &Path, parent: &Path) -> bool {
     let norm_candidate = normalize_lexical_absolute(candidate);
     let norm_parent = normalize_lexical_absolute(parent);
@@ -106,65 +128,6 @@ fn is_same_or_child(candidate: &Path, parent: &Path) -> bool {
         (Some(c), Some(p)) => c == p || c.starts_with(&p),
         _ => candidate == parent || candidate.starts_with(parent),
     }
-}
-
-fn reject_forbidden_ssd_path(path: &Path) -> Result<(), DagRunWorkspaceError> {
-    if is_forbidden_ssd_path(path) {
-        return Err(DagRunWorkspaceError::ForbiddenSsdWorktreeRoot {
-            path: path.to_path_buf(),
-        });
-    }
-    Ok(())
-}
-
-pub(super) fn is_forbidden_ssd_path(path: &Path) -> bool {
-    has_forbidden_ssd_components(path)
-        || normalize_lexical_absolute(path).is_some_and(|norm| has_forbidden_ssd_components(&norm))
-        || path.ancestors().any(symlink_chain_reaches_forbidden_root)
-}
-
-fn has_forbidden_ssd_components(path: &Path) -> bool {
-    let mut normal = path.components().filter_map(|component| match component {
-        Component::Normal(part) => part.to_str(),
-        _ => None,
-    });
-    matches!(
-        (normal.next(), normal.next(), normal.next()),
-        (Some(first), Some(second), Some(third))
-            if first.eq_ignore_ascii_case(FORBIDDEN_SSD_COMPONENTS[0])
-                && second.eq_ignore_ascii_case(FORBIDDEN_SSD_COMPONENTS[1])
-                && third.eq_ignore_ascii_case(FORBIDDEN_SSD_COMPONENTS[2])
-    )
-}
-
-fn symlink_chain_reaches_forbidden_root(path: &Path) -> bool {
-    let mut current = path.to_path_buf();
-    for _ in 0..MAX_SYMLINK_HOPS {
-        let Ok(meta) = fs::symlink_metadata(&current) else {
-            break;
-        };
-        if !meta.file_type().is_symlink() {
-            break;
-        }
-        let Ok(target) = fs::read_link(&current) else {
-            break;
-        };
-        let resolved = if target.is_absolute() {
-            target
-        } else {
-            current
-                .parent()
-                .map_or_else(|| target.clone(), |parent| parent.join(&target))
-        };
-        if has_forbidden_ssd_components(&resolved)
-            || normalize_lexical_absolute(&resolved)
-                .is_some_and(|norm| has_forbidden_ssd_components(&norm))
-        {
-            return true;
-        }
-        current = resolved;
-    }
-    false
 }
 
 fn normalize_lexical_absolute(path: &Path) -> Option<PathBuf> {

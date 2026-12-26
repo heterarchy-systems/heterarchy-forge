@@ -512,22 +512,6 @@ impl ForgeControl {
         )
     }
 
-    /// Override the external worktrees root used for DAG node isolation.
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn with_node_worktrees_root(mut self, root: std::path::PathBuf) -> Self {
-        self.node_worktrees_root = root;
-        self
-    }
-
-    /// Override the external worktrees root used for DAG run member isolation.
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn with_dag_run_worktrees_root(mut self, root: std::path::PathBuf) -> Self {
-        self.dag_run_worktrees_root = root;
-        self
-    }
-
     /// List the bounded registered Location identities needed to begin a
     /// remote-safe Workspace discovery sequence. Native roots remain private.
     pub fn location_list(&self) -> Result<Vec<RegisteredLocation>, ControlError> {

@@ -229,10 +229,6 @@ impl AgentSessionCatalog {
         Self::open(canonical_path).map(Some)
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// Issue a new logical session, or return the durable session already
     /// associated with this principal and retry nonce.  A retry may propose a
     /// different random ID; the first committed ID remains authoritative.

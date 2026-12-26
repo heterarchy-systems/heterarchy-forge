@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -7,7 +7,6 @@ use forge_domain::{TimestampMillis, WorkspaceId};
 use uuid::Uuid;
 
 use super::manifests::dag_run_metadata_dir;
-use super::path_policy::is_forbidden_ssd_path;
 use super::sha256::Sha256State;
 use super::*;
 use crate::dag_git_store::{encode_hex, run_git_in_workdir};
@@ -16,8 +15,8 @@ use crate::{ExistingWorkspaceStateLayout, WorkspaceStateLayout};
 static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(1);
 
 struct DagRunWorkspaceTestHarness {
-    ssd_temp_root: PathBuf,
-    non_ssd_worktree_root: PathBuf,
+    root: PathBuf,
+    worktrees_root: PathBuf,
     workspace_root: PathBuf,
     layout: ExistingWorkspaceStateLayout,
     workspace_id: WorkspaceId,
@@ -30,25 +29,14 @@ impl DagRunWorkspaceTestHarness {
         initial_files: &[(&str, &str)],
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let id = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
-        let ssd_temp_root = std::env::temp_dir().join(format!(
+        let root = std::env::temp_dir().join(format!(
             "heterarchy-forge-dag-run-ws-{label}-{}-{id}",
             std::process::id()
         ));
-        let non_ssd_base = {
-            let ambient = std::env::temp_dir();
-            if is_forbidden_ssd_path(&ambient) {
-                PathBuf::from("/var/tmp")
-            } else {
-                ambient
-            }
-        };
-        let non_ssd_worktree_root = non_ssd_base.join(format!(
-            "heterarchy-forge-dag-run-ext-{label}-{}-{id}",
-            std::process::id()
-        ));
-        let workspace_root = ssd_temp_root.join("location").join("workspace-0");
+        let worktrees_root = root.join("worktrees");
+        let workspace_root = root.join("location").join("workspace-0");
         fs::create_dir_all(&workspace_root)?;
-        fs::create_dir_all(&non_ssd_worktree_root)?;
+        fs::create_dir_all(&worktrees_root)?;
         for (rel_path, content) in initial_files {
             let target = workspace_root.join(rel_path);
             if let Some(parent) = target.parent() {
@@ -60,8 +48,8 @@ impl DagRunWorkspaceTestHarness {
         let layout = WorkspaceStateLayout::inspect_existing(&workspace_root)?
             .ok_or("missing workspace state layout")?;
         Ok(Self {
-            ssd_temp_root,
-            non_ssd_worktree_root,
+            root,
+            worktrees_root,
             workspace_root,
             layout,
             workspace_id: WorkspaceId::from_uuid(Uuid::from_u128(0xCC00 + u128::from(id))),
@@ -76,9 +64,9 @@ impl DagRunWorkspaceTestHarness {
         candidate_commit_oid: Option<&str>,
         at_ms: i64,
     ) -> Result<DagRunWorkspaceReceipt, DagRunWorkspaceError> {
-        provision_dag_run_member_workspace_in(
+        provision_dag_run_member_workspace_scoped_in(
             &self.layout,
-            &self.non_ssd_worktree_root,
+            &self.worktrees_root,
             self.workspace_id,
             self.dag_run_id,
             member_id,
@@ -88,14 +76,14 @@ impl DagRunWorkspaceTestHarness {
                 path: self.workspace_root.clone(),
                 reason: "invalid test timestamp",
             })?,
+            None,
         )
     }
 }
 
 impl Drop for DagRunWorkspaceTestHarness {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.ssd_temp_root);
-        let _ = fs::remove_dir_all(&self.non_ssd_worktree_root);
+        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -125,66 +113,83 @@ fn sha256_matches_nist_test_vectors() {
 }
 
 #[test]
-fn external_worktree_root_forbids_rustbuild_ssd_symlinks_and_workspace_nesting()
--> Result<(), Box<dyn std::error::Error>> {
-    let harness = DagRunWorkspaceTestHarness::new("paths", &[("lib.rs", "fn main() {}\n")])?;
-    let verifier = member(1);
+fn external_worktree_root_inside_workspace_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+    let harness = DagRunWorkspaceTestHarness::new("paths", &[("sub/lib.rs", "fn main() {}\n")])?;
+    let workspace_alias = harness.root.join("workspace-alias");
+    symlink(&harness.workspace_root, &workspace_alias)?;
+    let mut bases = vec![harness.workspace_root.clone(), workspace_alias];
+    // macOS spellings inside the workspace that `canonicalize` may not normalize.
+    let workspace = harness.layout.workspace_root();
+    let identity = fs::metadata(workspace)?;
+    let subdirectory = fs::metadata(workspace.join("sub"))?;
+    for spelling in [
+        Path::new("/System/Volumes/Data").join(workspace.strip_prefix("/")?),
+        PathBuf::from(format!("/.vol/{}/{}", identity.dev(), identity.ino())),
+        PathBuf::from(format!(
+            "/.vol/{}/{}",
+            subdirectory.dev(),
+            subdirectory.ino()
+        )),
+    ] {
+        if spelling.is_dir()
+            && !fs::canonicalize(&spelling).is_ok_and(|path| path.starts_with(workspace))
+        {
+            bases.push(spelling);
+        } else {
+            eprintln!("SKIPPED row, no distinct spelling: {}", spelling.display());
+        }
+    }
+    for base in &bases {
+        let nested = provision_dag_run_member_workspace_scoped_in(
+            &harness.layout,
+            &base.join("nested-worktrees"),
+            harness.workspace_id,
+            harness.dag_run_id,
+            member(1),
+            DagRunWorkspaceMode::Share,
+            None,
+            TimestampMillis::new(1_000)?,
+            None,
+        );
+        assert!(
+            matches!(
+                nested,
+                Err(DagRunWorkspaceError::WorktreeInsideWorkspaceRoot { .. })
+            ),
+            "{}: {nested:?}",
+            base.display()
+        );
+    }
+    Ok(())
+}
 
-    // 1. Explicit /Volumes/256.SSD/RustBuild root is rejected fail-closed.
-    let ssd_err = provision_dag_run_member_workspace_in(
-        &harness.layout,
-        Path::new("/Volumes/256.SSD/RustBuild/forbidden-dag-run"),
-        harness.workspace_id,
-        harness.dag_run_id,
-        verifier,
-        DagRunWorkspaceMode::Share,
-        None,
-        TimestampMillis::new(1_000)?,
-    );
-    assert!(matches!(
-        ssd_err,
-        Err(DagRunWorkspaceError::ForbiddenSsdWorktreeRoot { .. })
-    ));
-
-    // 2. Symlink pointing into /Volumes/256.SSD/RustBuild is rejected fail-closed.
-    let link_root = harness.non_ssd_worktree_root.join("ssd-symlink-trap");
-    symlink(Path::new("/Volumes/256.SSD/RustBuild"), &link_root)?;
-    let symlink_err = provision_dag_run_member_workspace_in(
-        &harness.layout,
-        &link_root,
-        harness.workspace_id,
-        harness.dag_run_id,
-        verifier,
-        DagRunWorkspaceMode::Share,
-        None,
-        TimestampMillis::new(1_000)?,
-    );
-    assert!(matches!(
-        symlink_err,
-        Err(DagRunWorkspaceError::ForbiddenSsdWorktreeRoot { .. })
-    ));
-
-    // 3. Worktree root inside <workspace_root> is rejected fail-closed (test against non-SSD workspace).
-    let non_ssd_ws = harness.non_ssd_worktree_root.join("non-ssd-ws");
-    fs::create_dir_all(&non_ssd_ws)?;
-    let _ = WorkspaceStateLayout::initialize(&non_ssd_ws)?;
-    let non_ssd_layout = WorkspaceStateLayout::inspect_existing(&non_ssd_ws)?
-        .ok_or("missing non-ssd workspace state layout")?;
-    let nested_root = non_ssd_ws.join("nested-worktrees");
-    let nested_err = provision_dag_run_member_workspace_in(
-        &non_ssd_layout,
-        &nested_root,
-        harness.workspace_id,
-        harness.dag_run_id,
-        verifier,
-        DagRunWorkspaceMode::Share,
-        None,
-        TimestampMillis::new(1_000)?,
-    );
-    assert!(matches!(
-        nested_err,
-        Err(DagRunWorkspaceError::WorktreeInsideWorkspaceRoot { .. })
-    ));
+#[test]
+fn malformed_external_worktree_root_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+    let harness = DagRunWorkspaceTestHarness::new("malformed", &[("sub/lib.rs", "\n")])?;
+    let alias = harness.root.join("alias");
+    symlink(harness.workspace_root.join("sub"), &alias)?;
+    // The OS resolves `alias/..` to the workspace root; a textual `..` collapse does not.
+    for root in [PathBuf::from("relative/worktrees"), alias.join("..")] {
+        let result = provision_dag_run_member_workspace_scoped_in(
+            &harness.layout,
+            &root,
+            harness.workspace_id,
+            harness.dag_run_id,
+            member(1),
+            DagRunWorkspaceMode::Share,
+            None,
+            TimestampMillis::new(1_000)?,
+            None,
+        );
+        assert!(
+            matches!(
+                result,
+                Err(DagRunWorkspaceError::InvalidExternalWorktreeRoot { .. })
+            ),
+            "{}: {result:?}",
+            root.display()
+        );
+    }
     Ok(())
 }
 
@@ -198,11 +203,7 @@ fn inherit_mode_enforces_immutability_and_forbids_convergence_candidate()
     let verifier = member(10);
     let receipt = harness.provision(verifier, DagRunWorkspaceMode::Inherit, None, 1_000)?;
     assert_eq!(receipt.mode(), DagRunWorkspaceMode::Inherit);
-    assert!(
-        receipt
-            .worktree_path()
-            .starts_with(&harness.non_ssd_worktree_root)
-    );
+    assert!(receipt.worktree_path().starts_with(&harness.worktrees_root));
 
     // Clean read-only capture succeeds with non-divergent output_commit_oid == input_commit_oid.
     let clean_capture = capture_dag_run_member_output(
@@ -321,7 +322,7 @@ fn parallel_share_and_branch_three_way_merge_convergence_and_preimage_cas_settle
 
     purge_dag_run_workspaces(
         &harness.layout,
-        &harness.non_ssd_worktree_root,
+        &harness.worktrees_root,
         harness.workspace_id,
         harness.dag_run_id,
     )?;
@@ -496,7 +497,7 @@ fn capture_member_output_rejects_hardlink_and_purges_scratch_target()
     // Hardlink escape inside Share external worktree fails closed without completing.
     let m_hardlink = member(401);
     let ws_hardlink = harness.provision(m_hardlink, DagRunWorkspaceMode::Share, None, 1_000)?;
-    let outside_secret = harness.non_ssd_worktree_root.join("secret-id.key");
+    let outside_secret = harness.worktrees_root.join("secret-id.key");
     fs::write(&outside_secret, "SECRET_MATERIAL\n")?;
     fs::hard_link(
         &outside_secret,

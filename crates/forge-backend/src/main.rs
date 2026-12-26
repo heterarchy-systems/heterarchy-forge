@@ -11,7 +11,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use forge_backend::config::BackendConfig;
@@ -53,6 +53,7 @@ enum HostError {
     ConfigRead,
     ConfigMalformed,
     ConfigPathNotAbsolute(&'static str),
+    ConfigPathParentComponent(&'static str),
     RegistryInitPathNotAbsolute,
     RegistryUnavailable,
     RegistryInit,
@@ -91,6 +92,9 @@ impl fmt::Display for HostError {
             Self::ConfigMalformed => "backend configuration is not valid strict JSON",
             Self::ConfigPathNotAbsolute(field) => {
                 return write!(formatter, "{field} must be an absolute path");
+            }
+            Self::ConfigPathParentComponent(field) => {
+                return write!(formatter, "{field} must not contain `..`");
             }
             Self::RegistryInitPathNotAbsolute => {
                 return formatter.write_str("the registry path must be an absolute path");
@@ -358,17 +362,16 @@ fn validate_config_paths(config: &HostConfig) -> Result<(), HostError> {
     if config.destination_id.is_nil() {
         return Err(HostError::BackendConfig);
     }
-    if !config.node_worktrees_root.is_absolute() {
-        return Err(HostError::ConfigPathNotAbsolute("node_worktrees_root"));
-    }
-    if forge_workspace::is_forbidden_ssd_worktree_path(&config.node_worktrees_root) {
-        return Err(HostError::BackendConfig);
-    }
-    if !config.dag_run_worktrees_root.is_absolute() {
-        return Err(HostError::ConfigPathNotAbsolute("dag_run_worktrees_root"));
-    }
-    if forge_workspace::is_forbidden_ssd_worktree_path(&config.dag_run_worktrees_root) {
-        return Err(HostError::BackendConfig);
+    for (field, root) in [
+        ("node_worktrees_root", &config.node_worktrees_root),
+        ("dag_run_worktrees_root", &config.dag_run_worktrees_root),
+    ] {
+        if !root.is_absolute() {
+            return Err(HostError::ConfigPathNotAbsolute(field));
+        }
+        if root.components().any(|part| part == Component::ParentDir) {
+            return Err(HostError::ConfigPathParentComponent(field));
+        }
     }
     if !config.registry_path.is_absolute() {
         return Err(HostError::ConfigPathNotAbsolute("registry_path"));
@@ -696,6 +699,32 @@ mod tests {
         );
         drop(forge_backend::ServeFence::acquire(&registry)?);
         std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn startup_rejects_parent_components_in_either_worktree_root()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for field in ["node_worktrees_root", "dag_run_worktrees_root"] {
+            let mut config = serde_json::json!({
+                "listen": "127.0.0.1:0",
+                "registry_path": "/state/registry.sqlite3",
+                "node_worktrees_root": "/state/node-worktrees",
+                "dag_run_worktrees_root": "/state/dag-run-worktrees",
+                "backend_id": uuid::Uuid::now_v7(),
+                "issuer_id": uuid::Uuid::now_v7(),
+                "destination_id": uuid::Uuid::now_v7(),
+                "api_bearer_file": "/state/api.secret",
+                "session_authority": "127.0.0.1:1",
+                "session_bearer_file": "/state/session.secret",
+            });
+            super::validate_config_paths(&serde_json::from_value(config.clone())?)?;
+            config[field] = "/state/link/../worktrees".into();
+            assert!(matches!(
+                super::validate_config_paths(&serde_json::from_value(config)?),
+                Err(super::HostError::ConfigPathParentComponent(rejected)) if rejected == field
+            ));
+        }
         Ok(())
     }
 

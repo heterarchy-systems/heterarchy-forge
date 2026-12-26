@@ -61,7 +61,7 @@ impl ForgeControl {
     ///
     /// # Errors
     /// Rejects unresolved/closed sessions, stale scopes, malformed OIDs/IDs,
-    /// forbidden SSD roots, and conflicting re-provisioning.
+    /// worktree roots inside the workspace, and conflicting re-provisioning.
     pub fn dag_run_workspace_provision(
         &self,
         request: &DagRunWorkspaceProvisionRequest,
@@ -1093,8 +1093,7 @@ pub(crate) fn map_dag_run_workspace_error(error: DagRunWorkspaceError) -> Contro
                 ControlErrorCode::PersistenceFailure
             }
         },
-        DagRunWorkspaceError::ForbiddenSsdWorktreeRoot { .. }
-        | DagRunWorkspaceError::WorktreeInsideWorkspaceRoot { .. }
+        DagRunWorkspaceError::WorktreeInsideWorkspaceRoot { .. }
         | DagRunWorkspaceError::InvalidExternalWorktreeRoot { .. } => {
             ControlErrorCode::InvalidInput
         }

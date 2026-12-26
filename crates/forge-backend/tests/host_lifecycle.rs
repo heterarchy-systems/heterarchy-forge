@@ -81,7 +81,7 @@ async fn wait_for_exit(child: &mut OwnedChild) -> Result<ExitStatus, Box<dyn std
 async fn standalone_sigterm_drains_all_owners_and_releases_the_restart_fence()
 -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture(std::env::temp_dir().join(format!("forge-host-{}", Uuid::now_v7())));
-    fs::create_dir_all(fixture.0.join("product-cache"))?;
+    fs::create_dir_all(&fixture.0)?;
     let registry_path = fixture.0.join("registry.sqlite3");
     drop(GlobalRegistry::open(&registry_path)?);
     for (name, secret) in [
@@ -95,16 +95,14 @@ async fn standalone_sigterm_drains_all_owners_and_releases_the_restart_fence()
             .open(fixture.0.join(name))?
             .write_all(secret.as_bytes())?;
     }
-    let worktree_ns = PathBuf::from(format!("/var/tmp/forge-host-wt-{}", Uuid::now_v7()));
-    let _worktree_cleanup = Fixture(worktree_ns.clone());
     let config = fixture.0.join("backend.json");
     fs::write(
         &config,
         serde_json::to_vec(&json!({
             "listen": "127.0.0.1:0",
             "registry_path": registry_path,
-            "node_worktrees_root": worktree_ns.join("node-worktrees"),
-            "dag_run_worktrees_root": worktree_ns.join("dag-run-worktrees"),
+            "node_worktrees_root": fixture.0.join("node-worktrees"),
+            "dag_run_worktrees_root": fixture.0.join("dag-run-worktrees"),
             "backend_id": Uuid::now_v7(),
             "issuer_id": Uuid::now_v7(),
             "destination_id": Uuid::now_v7(),

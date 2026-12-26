@@ -21,10 +21,11 @@ const SECRET: &str = "test-issuer-secret";
 async fn http_connection_limit_sheds_excess_sockets_and_recovers_capacity()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::AsyncWriteExt;
+    let live = common::LiveTestHandles::start("adapter")?;
     let state = AppState::new(
         config(0)?.with_http_connection_limit(2),
         fake_executor(8, QueueBehavior::Complete),
-        adapter_live_handles()?,
+        live.handles(),
     );
     let address = serve(state.clone()).await?;
     let mut occupied = Vec::new();
@@ -73,10 +74,11 @@ async fn http_connection_limit_sheds_excess_sockets_and_recovers_capacity()
 async fn http_trickled_headers_have_an_absolute_deadline() -> Result<(), Box<dyn std::error::Error>>
 {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let live = common::LiveTestHandles::start("adapter")?;
     let state = AppState::new(
         config(0)?.with_http_input_deadline(Duration::from_millis(100)),
         fake_executor(8, QueueBehavior::Complete),
-        adapter_live_handles()?,
+        live.handles(),
     );
     let address = serve(state.clone()).await?;
     let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -126,7 +128,8 @@ async fn http_header_and_body_size_limits_reject_before_application_admission()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let executor = fake_executor(8, QueueBehavior::Complete);
-    let state = AppState::new(config(0)?, executor.clone(), adapter_live_handles()?);
+    let live = common::LiveTestHandles::start("adapter")?;
+    let state = AppState::new(config(0)?, executor.clone(), live.handles());
     let address = serve(state.clone()).await?;
     let mut stream = tokio::net::TcpStream::connect(address).await?;
     let mut headers =
@@ -172,10 +175,11 @@ async fn http_incomplete_body_times_out_before_application_admission()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let executor = fake_executor(8, QueueBehavior::Complete);
+    let live = common::LiveTestHandles::start("adapter")?;
     let state = AppState::new(
         config(0)?.with_http_input_deadline(Duration::from_millis(100)),
         executor.clone(),
-        adapter_live_handles()?,
+        live.handles(),
     );
     let address = serve(state.clone()).await?;
     let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -207,7 +211,8 @@ async fn http_shutdown_stops_partial_body_without_admitting_a_command()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::AsyncWriteExt;
     let executor = fake_executor(8, QueueBehavior::Complete);
-    let state = AppState::new(config(0)?, executor.clone(), adapter_live_handles()?);
+    let live = common::LiveTestHandles::start("adapter")?;
+    let state = AppState::new(config(0)?, executor.clone(), live.handles());
     let address = serve(state.clone()).await?;
     let mut stream = tokio::net::TcpStream::connect(address).await?;
     stream.write_all(b"POST /api/v1/commands/location.list HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{").await?;
@@ -423,10 +428,11 @@ fn body_of(response: &str) -> String {
 
 async fn spawn_server(
     executor: Arc<FakeExecutor>,
-) -> Result<(std::net::SocketAddr, AppState), Box<dyn std::error::Error>> {
-    let state = AppState::new(config(0)?, executor, adapter_live_handles()?);
+) -> Result<(std::net::SocketAddr, AppState, common::LiveTestHandles), Box<dyn std::error::Error>> {
+    let live = common::LiveTestHandles::start("adapter")?;
+    let state = AppState::new(config(0)?, executor, live.handles());
     let address = serve(state.clone()).await?;
-    Ok((address, state))
+    Ok((address, state, live))
 }
 
 fn envelope_body(op: &str, payload: &str) -> String {
@@ -505,7 +511,7 @@ const WORKSPACE: Uuid = Uuid::from_u128(0x50);
 async fn envelope_and_op_contract_rejects_mismatches_and_unknown_ops()
 -> Result<(), Box<dyn std::error::Error>> {
     let executor = fake_executor(8, QueueBehavior::Complete);
-    let (address, _state) = spawn_server(Arc::clone(&executor)).await?;
+    let (address, _state, _live) = spawn_server(Arc::clone(&executor)).await?;
 
     // URL/body op mismatch is rejected before admission.
     let (status, response) = http_request(
@@ -549,7 +555,8 @@ async fn envelope_and_op_contract_rejects_mismatches_and_unknown_ops()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_read_planning_conflict_is_http_409_not_unknown_outcome()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (address, _state) = spawn_server(fake_executor(8, QueueBehavior::GoalConflict)).await?;
+    let (address, _state, _live) =
+        spawn_server(fake_executor(8, QueueBehavior::GoalConflict)).await?;
 
     let body = envelope_body(
         "goal.read",
@@ -574,7 +581,7 @@ async fn goal_read_planning_conflict_is_http_409_not_unknown_outcome()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bearer_gate_all_non_health_endpoints() -> Result<(), Box<dyn std::error::Error>> {
-    let (address, _state) = spawn_server(fake_executor(8, QueueBehavior::Complete)).await?;
+    let (address, _state, _live) = spawn_server(fake_executor(8, QueueBehavior::Complete)).await?;
 
     // Health stays unauthenticated.
     let (status, _) = http_request(address, "GET", "/healthz", None, None).await?;
@@ -600,10 +607,11 @@ async fn bearer_gate_all_non_health_endpoints() -> Result<(), Box<dyn std::error
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inflight_saturation_and_shutdown_phase_order() -> Result<(), Box<dyn std::error::Error>> {
     let executor = fake_executor(1, QueueBehavior::Stall);
+    let live = common::LiveTestHandles::start("adapter")?;
     let state = AppState::new(
         config(0)?,
         Arc::clone(&executor) as Arc<dyn CommandExecutor>,
-        adapter_live_handles()?,
+        live.handles(),
     );
     let address = serve(state.clone()).await?;
     assert_eq!(state.phase(), ShutdownPhase::Admitting);
@@ -674,7 +682,7 @@ async fn inflight_saturation_and_shutdown_phase_order() -> Result<(), Box<dyn st
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn capability_and_health_shape() -> Result<(), Box<dyn std::error::Error>> {
     let executor = fake_executor(1, QueueBehavior::Stall);
-    let (address, state) = spawn_server(executor).await?;
+    let (address, state, _live) = spawn_server(executor).await?;
     assert!(matches!(serve(state.clone()).await,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists));
     let (status, _) = http_request(address, "GET", "/healthz", None, None).await?;
@@ -703,7 +711,7 @@ async fn capability_and_health_shape() -> Result<(), Box<dyn std::error::Error>>
 async fn binding_rejection_http_rejects_source_owned_or_unknown_input()
 -> Result<(), Box<dyn std::error::Error>> {
     let executor = fake_executor(8, QueueBehavior::Complete);
-    let (address, state) = spawn_server(Arc::clone(&executor)).await?;
+    let (address, state, _live) = spawn_server(Arc::clone(&executor)).await?;
     let mut payload = binding_rejection_payload();
     payload["reserved_at_ms"] = serde_json::json!(30);
     let (status, response) = http_request(
@@ -729,10 +737,11 @@ async fn binding_rejection_http_rejects_source_owned_or_unknown_input()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn binding_rejection_lost_reply_preserves_exact_get_selector()
 -> Result<(), Box<dyn std::error::Error>> {
+    let live = common::LiveTestHandles::start("adapter")?;
     let state = AppState::new(
         config(0)?.with_command_deadline(Duration::from_millis(20)),
         fake_executor(8, QueueBehavior::Stall),
-        adapter_live_handles()?,
+        live.handles(),
     );
     let address = serve(state.clone()).await?;
     let (status, response) = http_request(
@@ -782,7 +791,7 @@ async fn binding_rejection_lost_reply_preserves_exact_get_selector()
 async fn admitted_command_missing_deadline_result_maps_to_unknown_outcome()
 -> Result<(), Box<dyn std::error::Error>> {
     let executor = fake_executor(8, QueueBehavior::Stall);
-    let (address, _state) = spawn_server(executor).await?;
+    let (address, _state, _live) = spawn_server(executor).await?;
     let body = envelope_body(
         "goal.read",
         r#"{"scope":{"workspace_id":"00000000-0000-0000-0000-000000000050","workspace_revision":1,"locator":{"location_id":"00000000-0000-0000-0000-000000000001","expected_revision":1,"relative_root":"."}},"activity_id":"00000000-0000-0000-0000-000000000002","goal_id":"00000000-0000-0000-0000-000000000004"}"#,
@@ -818,10 +827,11 @@ async fn admitted_workspace_registration_unknown_outcome_carries_request_readbac
     let expected_root_fingerprint = "0123456789abcdef0123456789abcdef";
 
     for behavior in [QueueBehavior::Stall, QueueBehavior::CommittedUnconfirmed] {
+        let live = common::LiveTestHandles::start("adapter")?;
         let state = AppState::new(
             config(0)?.with_command_deadline(Duration::from_millis(20)),
             fake_executor(8, behavior),
-            adapter_live_handles()?,
+            live.handles(),
         );
         let address = serve(state.clone()).await?;
         let payload = serde_json::json!({
@@ -875,10 +885,11 @@ async fn assert_mutation_readback(
     behavior: QueueBehavior,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let executor = fake_executor(8, behavior);
+    let live = common::LiveTestHandles::start("adapter")?;
     let state = AppState::new(
         config(0)?.with_command_deadline(Duration::from_millis(20)),
         executor,
-        adapter_live_handles()?,
+        live.handles(),
     );
     let address = serve(state.clone()).await?;
     let authority = &serde_json::json!({
@@ -1031,16 +1042,4 @@ async fn assert_planning_readback(
     assert_eq!(hint["draft_digest"].as_str().map(str::len), Some(64));
     assert_eq!(reply["error"]["retryable"], false);
     Ok(())
-}
-
-fn adapter_live_handles()
--> Result<forge_backend::http::LiveRuntimeHandles, Box<dyn std::error::Error>> {
-    static LIVE: std::sync::OnceLock<common::LiveTestHandles> = std::sync::OnceLock::new();
-    if let Some(live) = LIVE.get() {
-        return Ok(live.handles());
-    }
-    let live = common::LiveTestHandles::start("adapter")?;
-    let handles = live.handles();
-    let _ = LIVE.set(live);
-    Ok(handles)
 }

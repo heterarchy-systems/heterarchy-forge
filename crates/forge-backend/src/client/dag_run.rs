@@ -52,9 +52,8 @@ mod tests {
     impl HttpDagRunTestEnv {
         fn new(label: &str) -> Result<Self, Box<dyn Error>> {
             let seq = NEXT_HTTP_DAG_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
-            // Must remain outside /Volumes/256.SSD/RustBuild so Forge path_policy allows worktrees.
-            let root = PathBuf::from(format!(
-                "/var/tmp/heterarchy-forge-backend-dag-run-{label}-{}-{seq}",
+            let root = std::env::temp_dir().join(format!(
+                "heterarchy-forge-backend-dag-run-{label}-{}-{seq}",
                 std::process::id()
             ));
             fs::create_dir_all(&root)?;

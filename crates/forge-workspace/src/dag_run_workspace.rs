@@ -3,8 +3,8 @@
 //!
 //! - Uses the Forge-owned bare store (`dag-store.git`) with refs under
 //!   `refs/forge/dag-run/<dag_run_id>/{base,member/<member_id>,converged}`.
-//! - Materializes external worktrees outside `<workspace_root>` and never under
-//!   `/Volumes/256.SSD/RustBuild` (checked lexically, normalized, and across symlinks).
+//! - Materializes external worktrees outside `<workspace_root>` (checked lexically and
+//!   after canonicalization).
 //! - Enforces read-only `Inherit` verification, isolated `Share`/`Branch` mutation,
 //!   and `Prepared -> Applied` journaled settlement against `baseline_tree_blake3`.
 
@@ -286,11 +286,6 @@ pub enum DagRunConvergenceOutcome {
         conflicting_member_id: DagRunMemberId,
         details: Vec<String>,
     },
-}
-
-/// Return whether `path` resolves inside the forbidden `/Volumes/256.SSD/RustBuild` root.
-pub fn is_forbidden_ssd_worktree_path(path: &Path) -> bool {
-    path_policy::is_forbidden_ssd_path(path)
 }
 
 /// Durable per-path settlement receipt for one explicitly approved scoped candidate.
@@ -576,8 +571,6 @@ pub enum DagRunWorkspaceError {
         "unsupported filesystem entry {path:?} in DAG run workspace tree (symlinks, hardlinks, cross-device, oversized, reserved, and special entries are forbidden)"
     )]
     UnsupportedWorkspaceEntry { path: String },
-    #[error("DAG run runtime worktree root {} is forbidden under /Volumes/256.SSD/RustBuild", path.display())]
-    ForbiddenSsdWorktreeRoot { path: PathBuf },
     #[error(
         "DAG run runtime worktree path {} must remain outside workspace root {}",
         path.display(),
@@ -695,36 +688,11 @@ impl Drop for TempDirGuard {
     }
 }
 
-/// Provision an isolated DAG run member workspace under an explicit external worktrees root.
+/// Provision an isolated DAG run member workspace under an explicit external worktrees root,
+/// optionally from an explicitly scoped multi-repository input.
 ///
-/// Rejects any path resolving inside `/Volumes/256.SSD/RustBuild` or inside `<workspace_root>`.
-#[allow(clippy::too_many_arguments)]
-pub fn provision_dag_run_member_workspace_in(
-    layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: &Path,
-    workspace_id: WorkspaceId,
-    dag_run_id: DagRunId,
-    member_id: DagRunMemberId,
-    mode: DagRunWorkspaceMode,
-    candidate_commit_oid: Option<&str>,
-    observed_at: TimestampMillis,
-) -> Result<DagRunWorkspaceReceipt, DagRunWorkspaceError> {
-    provision_dag_run_member_workspace_scoped_in(
-        layout,
-        external_worktrees_root,
-        workspace_id,
-        dag_run_id,
-        member_id,
-        mode,
-        candidate_commit_oid,
-        observed_at,
-        None,
-    )
-}
-
-/// Provision a DAG-run member from an explicitly scoped multi-repository input.
-/// Scoped workspaces are read-only until Forge can bind each writer to a durable
-/// member-owned Writer Lease fence.
+/// Rejects any worktree path resolving inside `<workspace_root>`. Scoped workspaces are
+/// read-only until Forge can bind each writer to a durable member-owned Writer Lease fence.
 #[allow(clippy::too_many_arguments)]
 pub fn provision_dag_run_member_workspace_scoped_in(
     layout: &ExistingWorkspaceStateLayout,
