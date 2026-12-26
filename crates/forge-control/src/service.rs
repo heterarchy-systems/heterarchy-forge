@@ -90,7 +90,7 @@ impl ForgeControl {
         let layout = WorkspaceStateLayout::inspect_existing(candidate.absolute_root())
             .map_err(map_state_layout_error)?
             .ok_or_else(|| ControlError::new(ControlErrorCode::WorkspaceNotInitialized))?;
-        let observed_binding = layout.root_binding().map_err(map_state_layout_error)?;
+        let fingerprint = layout.root_fingerprint().map_err(map_state_layout_error)?;
         let workspace = WorkspaceStore::inspect_existing_identity_live_read_only(&layout)
             .map_err(map_store_error)?;
         if workspace.location_id() != location_id {
@@ -99,8 +99,7 @@ impl ForgeControl {
             ));
         }
         if workspace.root().as_path() != candidate.absolute_root()
-            || (workspace.root_fingerprint() != observed_binding.stable_fingerprint()
-                && workspace.root_fingerprint() != observed_binding.legacy_fingerprint())
+            || workspace.root_fingerprint() != fingerprint
         {
             return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
         }
@@ -173,21 +172,16 @@ pub(crate) fn map_state_layout_error(error: forge_workspace::StateLayoutError) -
 
 pub(crate) fn map_store_error(error: WorkspaceStoreError) -> ControlError {
     let code = match &error {
-        WorkspaceStoreError::OutdatedSchema { .. }
-        | WorkspaceStoreError::UnsupportedForReadOnly { .. } => {
+        WorkspaceStoreError::UnsupportedSchemaVersion { .. } => {
             ControlErrorCode::WorkspaceSchemaOutdated
         }
-        WorkspaceStoreError::ReadOnlyWalActive { .. }
-        | WorkspaceStoreError::DatabaseSidecarPairMismatch { .. }
+        WorkspaceStoreError::DatabaseSidecarPairMismatch { .. }
         | WorkspaceStoreError::MissingDatabase(_)
         | WorkspaceStoreError::FreshDatabase
         | WorkspaceStoreError::UnownedDatabase
         | WorkspaceStoreError::DamagedSchema { .. }
         | WorkspaceStoreError::DatabaseOwnershipMismatch { .. } => {
             ControlErrorCode::WorkspaceStateUnavailable
-        }
-        WorkspaceStoreError::WorkspaceRevisionConflict { .. } => {
-            ControlErrorCode::WorkspaceRevisionConflict
         }
         WorkspaceStoreError::WorkspaceRootBindingConflict { .. }
         | WorkspaceStoreError::ExistingWorkspaceBindingMismatch { .. }

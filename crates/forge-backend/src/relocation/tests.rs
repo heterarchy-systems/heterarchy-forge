@@ -1,7 +1,6 @@
 use super::*;
 use forge_domain::{
-    ActivityId, CreateActivity, EstablishWorkspace, LocationName, RegisterLocation, WorkspaceId,
-    WorkspaceRevision, WorkspaceRoot,
+    EstablishWorkspace, LocationName, RegisterLocation, WorkspaceId, WorkspaceRoot,
 };
 use forge_workspace::LocationRepository;
 use std::fs;
@@ -18,9 +17,9 @@ fn fixture() -> Result<(std::path::PathBuf, Plan), Box<dyn std::error::Error>> {
     let location = Uuid::now_v7();
     let workspace = Uuid::now_v7();
     let fingerprint = layout.root_fingerprint()?;
-    let mut store = WorkspaceStore::open(
+    let store = WorkspaceStore::open(
         &layout,
-        EstablishWorkspace::new(
+        &EstablishWorkspace::new(
             WorkspaceId::from_uuid(workspace),
             LocationId::from_uuid(location),
             WorkspaceRoot::from_canonical(source.clone())?,
@@ -28,12 +27,6 @@ fn fixture() -> Result<(std::path::PathBuf, Plan), Box<dyn std::error::Error>> {
             TimestampMillis::new(1)?,
         ),
     )?;
-    store.create_activity(&CreateActivity::new(
-        ActivityId::from_uuid(Uuid::from_u128(17)),
-        WorkspaceId::from_uuid(workspace),
-        WorkspaceRevision::INITIAL,
-        TimestampMillis::new(2)?,
-    ))?;
     drop(store);
     let registry_path = root.join("registry.sqlite3");
     let mut registry = GlobalRegistry::open(&registry_path)?;
@@ -65,13 +58,21 @@ fn fixture() -> Result<(std::path::PathBuf, Plan), Box<dyn std::error::Error>> {
 #[test]
 fn relocate_preserves_identity_content_and_replays_after_each_interruption()
 -> Result<(), Box<dyn std::error::Error>> {
-    for phase in [
-        Phase::Prepared,
-        Phase::Renamed,
-        Phase::WorkspaceRebound,
-        Phase::RegistryRebound,
+    for (phase, version_79) in [
+        (Phase::Prepared, false),
+        (Phase::Renamed, true),
+        (Phase::WorkspaceRebound, false),
+        (Phase::RegistryRebound, true),
     ] {
         let (root, plan) = fixture()?;
+        if version_79 {
+            rusqlite::Connection::open(plan.source.join(".heterarchy-forge/state.sqlite3"))?
+                .execute_batch(
+                    "CREATE TABLE writer_leases (state INTEGER);
+                     INSERT INTO writer_leases VALUES (0);
+                     PRAGMA user_version = 79;",
+                )?;
+        }
         assert!(relocate(&plan, Some(phase)).is_err());
         assert!(ensure_complete(&plan.registry_path).is_err());
         relocate(&plan, None)?;
@@ -83,10 +84,9 @@ fn relocate_preserves_identity_content_and_replays_after_each_interruption()
             "preserved research\n"
         );
         let layout = WorkspaceStateLayout::inspect_existing(&plan.destination)?.ok_or("layout")?;
-        let store = WorkspaceStore::open_existing(&layout)?;
-        assert_eq!(store.workspace()?.id().into_uuid(), plan.workspace_id);
-        assert_eq!(store.workspace()?.revision().get(), 2);
-        drop(store);
+        let workspace = WorkspaceStore::inspect_existing_identity_live_read_only(&layout)?;
+        assert_eq!(workspace.id().into_uuid(), plan.workspace_id);
+        assert_eq!(workspace.revision().get(), 2);
         fs::remove_dir_all(root)?;
     }
     Ok(())

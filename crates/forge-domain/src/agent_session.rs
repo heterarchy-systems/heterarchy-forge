@@ -1,8 +1,7 @@
 //! Durable application-global identity for one logical agent session.
 //!
 //! An [`AgentSessionId`] exists before any Workspace attachment and is separate
-//! from [`crate::AgentInstanceId`], the attachment record inside a Workspace. No
-//! bearer credential or Workspace state lives here.
+//! from any attachment record. No bearer credential or Workspace state lives here.
 
 use std::fmt;
 use std::str::FromStr;

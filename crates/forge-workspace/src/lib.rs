@@ -1,66 +1,23 @@
 //! Owner-approved Location discovery and explicit Workspace resolution.
 
-mod canonical_verification;
-mod confinement;
-mod dag_git_store;
-mod dag_run_workspace;
-mod diff_artifact;
 mod discovery;
 mod git_safety;
-mod node_workspace;
 mod root_fingerprint;
 mod service;
 mod state_gate;
 mod state_layout;
 
-pub use canonical_verification::{
-    CanonicalVerificationError, CanonicalVerificationWorktree, MAX_VERIFICATION_SLOT_FILE_BYTES,
-    VerificationFileChange, VerificationFileState, VerificationManifestEntry, VerificationPreimage,
-};
-pub use confinement::{
-    ConfinedFileRead, ConfinedFilesystemError, ConfinedWorkspace, ConfinedWorkspaceWriteGuard,
-    FilesystemOperation, MAX_FILE_PATH_COMPONENTS, MAX_HASHED_FILE_BYTES, WorkspaceStateRemoval,
-};
-pub use dag_run_workspace::{
-    DagRunCandidateAdmissionReceipt, DagRunCandidatePreparation,
-    DagRunCandidateSettlementPathReceipt, DagRunCandidateSettlementPathState,
-    DagRunCandidateSettlementPreparation, DagRunCandidateSettlementReceipt,
-    DagRunConvergenceOutcome, DagRunId, DagRunMemberId, DagRunMemberOutputReceipt,
-    DagRunSettlementReceipt, DagRunWorkspaceError, DagRunWorkspaceMode, DagRunWorkspaceReceipt,
-    SettlementJournalState, capture_dag_run_member_output, converge_dag_run_candidates,
-    inspect_dag_run_candidate_admission, inspect_dag_run_candidate_settlement,
-    inspect_dag_run_member_workspace, inspect_dag_run_scoped_source, inspect_dag_run_settlement,
-    prepare_dag_run_candidate_settlement, prepare_dag_run_member_candidate,
-    provision_dag_run_member_workspace_scoped_in, publish_dag_run_candidate_settlement,
-    publish_dag_run_member_candidate, purge_dag_run_workspaces, settle_dag_run_workspace,
-    verify_dag_run_scoped_source_unchanged,
-};
-pub use diff_artifact::{
-    DiffArtifactExpectation, DiffArtifactInventory, DiffArtifactOperation, DiffArtifactStore,
-    DiffArtifactStoreError, MAX_DIFF_COMPRESSED_BYTES, MAX_DIFF_RENDERED_BYTES,
-};
 pub use discovery::{
     WorkspaceCandidate, WorkspaceCandidateKey, WorkspaceCandidateKind, WorkspaceDiscovery,
     WorkspaceDiscoveryDisposition, WorkspaceDiscoveryError, WorkspaceDiscoveryObservation,
     WorkspaceDiscoveryReason, WorkspaceKeyResolveError, WorkspaceLocator, WorkspaceLocatorError,
     WorkspaceSignals,
 };
-pub use git_safety::{FORGE_GIT_PROGRAM, GitSafetyError};
-pub use node_workspace::{
-    DagSettlementJournalState, DagSettlementReceipt, MAX_NODE_WORKSPACE_MANIFEST_DELTA_PATHS,
-    NodeWorkspaceCandidateReceipt, NodeWorkspaceCompletedState, NodeWorkspaceCompletionReceipt,
-    NodeWorkspaceError, NodeWorkspaceManifestDelta, NodeWorkspaceManifestFileChange,
-    NodeWorkspaceManifestFileState, NodeWorkspaceReceipt, NodeWorkspaceWriteScopeCheck,
-    complete_and_handoff_node_workspace_in, handoff_verified_node_downstreams_in,
-    inspect_dag_settlement, inspect_node_workspace, inspect_node_workspace_candidate_delta,
-    inspect_node_workspace_manifest_delta, promote_verified_candidate_manifest_in,
-    provision_node_workspace_in, seal_node_workspace_candidate_in, settle_dag_revision_workspace,
-    validate_node_workspace_candidate_write_scope, verify_dag_revision_settled,
-};
+pub use git_safety::FORGE_GIT_PROGRAM;
 pub use root_fingerprint::{
     ObservedRootBinding, RootFingerprintError, VolumeIdentity, VolumeIdentityKind,
-    derive_legacy_root_fingerprint, derive_stable_root_fingerprint, observe_root_binding,
-    observe_root_binding_from_fd, observe_root_fingerprint, observe_root_fingerprint_from_fd,
+    derive_stable_root_fingerprint, observe_root_binding, observe_root_binding_from_fd,
+    observe_root_fingerprint, observe_root_fingerprint_from_fd,
 };
 pub use service::{
     BoxedRepositoryError, LocationRepository, LocationRepositoryError, LocationService,
@@ -70,6 +27,5 @@ pub use state_gate::{
     WorkspaceStateExclusiveGate, WorkspaceStateGateError, WorkspaceStateSharedGate,
 };
 pub use state_layout::{
-    ExistingWorkspaceStateLayout, GitLocalState, GitLocalStateDoctor, StateLayoutError,
-    WorkspaceStateLayout,
+    ExistingWorkspaceStateLayout, GitLocalState, StateLayoutError, WorkspaceStateLayout,
 };

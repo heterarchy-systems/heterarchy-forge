@@ -144,7 +144,7 @@ impl ControlRecoveryAction {
                 "Refresh the registered Location and resolve the exact Workspace with current revisions."
             }
             Self::InspectWorkspace => {
-                "Inspect the registered Workspace and supported migration or recovery path; do not delete or reinitialize state."
+                "Inspect the registered Workspace and its database; do not delete or reinitialize state."
             }
             Self::ReadBack => {
                 "Read back durable state and inspect recovery status before any further write; the previous outcome is not confirmed."
@@ -164,7 +164,7 @@ pub enum ControlOperationOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlErrorDetails {
     None,
-    /// Registration/upgrade may have changed state before its failing reply.
+    /// Registration may have changed state before its failing reply.
     WorkspaceRegistrationUnknown,
 }
 

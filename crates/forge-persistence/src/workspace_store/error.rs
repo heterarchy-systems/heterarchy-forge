@@ -1,134 +1,21 @@
-use super::{
-    ActivityId, ActivityLeaseRevision, ActivityRevision, ActivityState,
-    ActivitySuccessorStoreError, AgentDagStoreError, AgentEventStoreError, AgentStoreError,
-    ApprovalStoreError, CoordinatorStoreError, DiffStoreError, Error, ExecutionStoreError,
-    GoalStoreError, LocationId, PathBuf, RecoveryStoreError, RuntimeInstanceId, StateLayoutError,
-    TimestampMillis, Uuid, VerificationStoreError, WorkspaceId, WorkspaceQueueSettingsStoreError,
-    WorkspaceRevision, WorkspaceRootFingerprint, WorkspaceStateGateError,
-    WorkspaceStateRemovalBlocker, WriterLeaseStoreError, io, workspace_goal_deletion,
-};
+use std::io;
+use std::path::PathBuf;
 
+use forge_domain::{LocationId, WorkspaceRevision, WorkspaceRootFingerprint};
+use forge_workspace::{StateLayoutError, WorkspaceStateGateError};
+use thiserror::Error;
+
+/// Errors raised by one Workspace database.
 #[derive(Debug, Error)]
 pub enum WorkspaceStoreError {
     #[error("Workspace relocation blocked: {0}")]
     RelocationBlocked(&'static str),
     #[error(transparent)]
-    RecoveryRun(#[from] crate::workspace_recovery_runs::RecoveryRunStoreError),
-
-    #[error(transparent)]
-    AgentBindingReservation(#[from] crate::AgentBindingReservationError),
-    #[error("Agent binding reservation {request_id} commit requires durable readback")]
-    AgentBindingReservationCommittedUnconfirmed {
-        request_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error(transparent)]
-    AgentOperationsDelegation(#[from] crate::AgentOperationsDelegationError),
-    #[error("Agent operations delegation {migration_id} commit requires durable readback")]
-    AgentOperationsDelegationCommittedUnconfirmed {
-        migration_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error(transparent)]
-    AgentBindingActivation(#[from] crate::AgentBindingActivationError),
-    #[error(transparent)]
-    AgentBindingRejection(#[from] crate::AgentBindingRejectionStoreError),
-    #[error("Agent binding rejection {request_id} commit requires durable readback")]
-    AgentBindingRejectionCommittedUnconfirmed {
-        request_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error(transparent)]
-    AgentDepartureReconciliation(#[from] crate::AgentDepartureReconciliationError),
-    #[error("Agent departure reconciliation {request_id} commit requires durable readback")]
-    AgentDepartureReconciliationReadbackRequired {
-        request_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error("Agent binding activation {request_id} commit requires durable readback")]
-    AgentBindingActivationCommittedUnconfirmed {
-        request_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error(transparent)]
-    EffectFactOutbox(#[from] crate::EffectFactOutboxError),
-    #[error(transparent)]
-    SemanticEvents(#[from] crate::SemanticEventError),
-    #[error(transparent)]
-    AdmissionEnvelope(#[from] crate::workspace_admission_envelopes::AdmissionEnvelopeError),
-    #[error(
-        "Agent operations freeze committed, but its live binding could not be confirmed; read the same migration identity"
-    )]
-    AgentOperationsMigrationCommittedUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error(transparent)]
-    AgentOperationsMigration(#[from] crate::AgentOperationsMigrationError),
-    #[error("Writer Lease committed, but its live binding could not be confirmed")]
-    WriterLeaseCommittedUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error("planning committed, but its live binding could not be confirmed")]
-    PlanningCommittedUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error("Agent assignment committed, but its live binding could not be confirmed")]
-    AgentAssignmentCommittedUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error("evaluation source evidence persistence failed")]
-    EvaluationEvidence(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
-    #[error(transparent)]
-    HomeTransfer(#[from] crate::HomeTransferStoreError),
-    #[error(transparent)]
-    AgentAssignment(#[from] crate::AgentAssignmentStoreError),
-    #[error(transparent)]
-    GoalDeletion(#[from] workspace_goal_deletion::GoalDeletionStoreError),
-    #[error("recovery classification original Workspace binding changed")]
-    RecoveryClassificationBindingConflict,
-    #[error("recovery classification may have committed; exact readback is required")]
-    RecoveryClassificationCommittedUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error("recovery classification rollback could not be confirmed")]
-    RecoveryClassificationRollbackUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-        rollback: rusqlite::Error,
-    },
-    #[error(transparent)]
     StateGate(#[from] WorkspaceStateGateError),
-    #[error("Workspace state belongs to Location {actual}, not requested Location {expected}")]
-    StateRemovalLocationMismatch {
-        expected: LocationId,
-        actual: LocationId,
-    },
-    #[error("Workspace state removal is blocked by durable {0:?}")]
-    StateRemovalBlocked(WorkspaceStateRemovalBlocker),
-    #[error("Workspace state database path has no parent directory: {0}")]
-    MissingParent(PathBuf),
-    #[error("failed to create Workspace state database parent directory {path}")]
-    CreateParent {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
     #[error("Workspace state database is missing: {0}")]
     MissingDatabase(PathBuf),
     #[error("Workspace state database is fresh and has not been established")]
     FreshDatabase,
-    #[error("Workspace Doctor snapshot is {actual} bytes; maximum is {maximum}")]
-    DoctorSnapshotTooLarge { actual: u64, maximum: u64 },
     #[error("failed to open Workspace state database {path}")]
     Open {
         path: PathBuf,
@@ -137,38 +24,6 @@ pub enum WorkspaceStoreError {
     },
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
-    #[error(transparent)]
-    Diff(#[from] DiffStoreError),
-    #[error(transparent)]
-    Execution(#[from] ExecutionStoreError),
-    #[error(transparent)]
-    Verification(#[from] VerificationStoreError),
-    #[error(transparent)]
-    Approval(#[from] ApprovalStoreError),
-    #[error(transparent)]
-    Goal(#[from] GoalStoreError),
-    #[error(transparent)]
-    GoalMutation(#[from] crate::GoalMutationStoreError),
-    #[error(transparent)]
-    Dag(#[from] crate::DagStoreError),
-    #[error(transparent)]
-    DagNodeEvidence(#[from] crate::DagNodeEvidenceError),
-    #[error(transparent)]
-    Recovery(#[from] RecoveryStoreError),
-    #[error(transparent)]
-    Agent(#[from] AgentStoreError),
-    #[error(transparent)]
-    AgentEvents(#[from] AgentEventStoreError),
-    #[error(transparent)]
-    WriterLease(#[from] WriterLeaseStoreError),
-    #[error(transparent)]
-    Coordinator(#[from] CoordinatorStoreError),
-    #[error(transparent)]
-    AgentDag(#[from] AgentDagStoreError),
-    #[error(transparent)]
-    ActivitySuccessor(#[from] ActivitySuccessorStoreError),
-    #[error(transparent)]
-    WorkspaceQueueSettings(#[from] WorkspaceQueueSettingsStoreError),
     #[error("Workspace database has application id {actual:#x}; expected {expected:#x}")]
     DatabaseOwnershipMismatch { actual: i64, expected: i64 },
     #[error("Workspace database is non-empty but has no Forge ownership marker")]
@@ -176,28 +31,12 @@ pub enum WorkspaceStoreError {
     #[error("Workspace schema is damaged: {detail}")]
     DamagedSchema { detail: String },
     #[error(
-        "Workspace schema version {actual} is newer than supported version {maximum_supported}"
+        "Workspace schema version {actual} is not supported; this build accepts versions {oldest} to {newest}"
     )]
-    UnsupportedSchemaVersion { actual: i64, maximum_supported: i64 },
-    #[error(
-        "Workspace schema version {actual} is outdated; current supported version is {current}"
-    )]
-    OutdatedSchema { actual: i64, current: i64 },
-    #[error(
-        "Workspace schema version {actual} is unsupported for read-only inspection; maximum is {maximum_supported}"
-    )]
-    UnsupportedForReadOnly { actual: i64, maximum_supported: i64 },
-    #[error("Workspace {object} SQL is {actual} bytes; maximum is {maximum}")]
-    SchemaSqlTooLarge {
-        object: &'static str,
-        actual: usize,
-        maximum: usize,
-    },
-    #[error("Workspace {object} metadata has {actual} rows/bytes; maximum is {maximum}")]
-    SchemaMetadataTooLarge {
-        object: &'static str,
-        actual: usize,
-        maximum: usize,
+    UnsupportedSchemaVersion {
+        actual: i64,
+        oldest: i64,
+        newest: i64,
     },
     #[error("persisted Workspace field {field} is {actual} bytes; maximum is {maximum}")]
     PersistedFieldTooLarge {
@@ -211,6 +50,8 @@ pub enum WorkspaceStoreError {
         actual: usize,
         expected: usize,
     },
+    #[error("persisted Workspace field {field} is invalid: {detail}")]
+    CorruptRecord { field: &'static str, detail: String },
     #[error("input Workspace root is {actual} bytes; maximum is {maximum}")]
     InputRootTooLarge { actual: usize, maximum: usize },
     #[error("Workspace database path is a symbolic link: {0}")]
@@ -225,23 +66,10 @@ pub enum WorkspaceStoreError {
         #[source]
         source: io::Error,
     },
-    #[error("Workspace database path invariant failed for {path}: {detail}")]
-    DatabasePathInvariant { path: PathBuf, detail: &'static str },
-    #[error("read-only Doctor snapshot {operation} failed for {path}: {source}")]
-    DoctorSnapshotIo {
-        operation: &'static str,
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
     #[error("Workspace database sidecar exists without its main database: {0}")]
     DatabaseSidecarWithoutMain(PathBuf),
     #[error("Workspace database WAL/SHM sidecars are incomplete: WAL {wal}, SHM {shm}")]
     DatabaseSidecarPairMismatch { wal: PathBuf, shm: PathBuf },
-    #[error(
-        "Workspace database has an active WAL; read-only inspection requires a quiescent database"
-    )]
-    ReadOnlyWalActive { wal: PathBuf, shm: PathBuf },
     #[error("Workspace database path identity changed: {0}")]
     DatabasePathChanged(PathBuf),
     #[error("Workspace state root is a symbolic link: {0}")]
@@ -316,129 +144,6 @@ pub enum WorkspaceStoreError {
         stored_fingerprint: WorkspaceRootFingerprint,
         observed_fingerprint: WorkspaceRootFingerprint,
     },
-    #[error("Workspace revision conflict: expected {expected}, actual {actual}")]
-    WorkspaceRevisionConflict {
-        expected: WorkspaceRevision,
-        actual: WorkspaceRevision,
-    },
     #[error("Workspace revision overflow at {current}")]
     WorkspaceRevisionOverflow { current: WorkspaceRevision },
-    #[error("Activity identity already exists: {0}")]
-    ActivityIdConflict(ActivityId),
-    #[error("Activity {0} was not found")]
-    ActivityNotFound(ActivityId),
-    #[error("Activity {0} is terminal and cannot be revived")]
-    ActivityTerminal(ActivityId),
-    #[error("Activity {0} has no live lease and cannot be attached; mint a new ActivityId")]
-    ActivityLeaseUnavailable(ActivityId),
-    #[error(
-        "Activity {id} lease expired at {lease_until:?}; reconcile it before minting a new ActivityId (observed {observed_at:?})"
-    )]
-    ExpiredRecoveryRequired {
-        id: ActivityId,
-        lease_until: TimestampMillis,
-        observed_at: TimestampMillis,
-    },
-    #[error("Activity {0} has an owned lease; use the explicit owner command")]
-    ActivityLeaseRequired(ActivityId),
-    #[error("invalid Activity transition for {id}: {from:?} -> {to:?}")]
-    InvalidActivityTransition {
-        id: ActivityId,
-        from: ActivityState,
-        to: ActivityState,
-    },
-    #[error(
-        "Activity {id} is already live under runtime instance {owner_id} until {lease_until:?}"
-    )]
-    AlreadyLive {
-        id: ActivityId,
-        owner_id: RuntimeInstanceId,
-        lease_until: TimestampMillis,
-    },
-    #[error("Activity {id} lease owner mismatch: expected {expected}, actual {actual:?}")]
-    LeaseOwnerMismatch {
-        id: ActivityId,
-        expected: RuntimeInstanceId,
-        actual: Option<RuntimeInstanceId>,
-    },
-    #[error("Activity {id} lease expired at {lease_until:?} before observation {observed_at:?}")]
-    LeaseExpired {
-        id: ActivityId,
-        lease_until: TimestampMillis,
-        observed_at: TimestampMillis,
-    },
-    #[error(
-        "Activity lease window is invalid: expiry {lease_until:?} must be after observation {observed_at:?}"
-    )]
-    InvalidLeaseWindow {
-        observed_at: TimestampMillis,
-        lease_until: TimestampMillis,
-    },
-    #[error("Activity lease revision conflict for {id}: expected {expected}, actual {actual}")]
-    LeaseRevisionConflict {
-        id: ActivityId,
-        expected: ActivityLeaseRevision,
-        actual: ActivityLeaseRevision,
-    },
-    #[error("Activity lease revision overflow for {id} at {current}")]
-    ActivityLeaseRevisionOverflow {
-        id: ActivityId,
-        current: ActivityLeaseRevision,
-    },
-    #[error(transparent)]
-    ActivityLeaseBatchLimit(#[from] forge_domain::ActivityLeaseBatchLimitError),
-    #[error("Activity lease batch owner mismatch: expected {expected}, actual {actual}")]
-    ActivityLeaseBatchOwnerMismatch {
-        expected: RuntimeInstanceId,
-        actual: RuntimeInstanceId,
-    },
-    #[error("Activity {0} appears more than once in one lease batch")]
-    ActivityLeaseBatchDuplicate(ActivityId),
-    #[error("Activity lease batch produced no result for one input command")]
-    ActivityBatchInvariant,
-    #[error("Activity {id} is not terminal and cannot receive a successor: {state:?}")]
-    ActivitySuccessorPredecessorNotTerminal {
-        id: ActivityId,
-        state: ActivityState,
-    },
-    #[error(
-        "Activity successor conflict for predecessor {predecessor}: existing {existing_successor}, requested {requested_successor}"
-    )]
-    ActivitySuccessorConflict {
-        predecessor: ActivityId,
-        existing_successor: ActivityId,
-        requested_successor: ActivityId,
-    },
-    #[error("Activity successor target already exists: {0}")]
-    ActivitySuccessorTargetAlreadyExists(ActivityId),
-    #[error("Activity successor relation is missing for predecessor {0}")]
-    ActivitySuccessorMissing(ActivityId),
-    #[error(
-        "Activity successor timestamp for predecessor {predecessor} is before terminal update {predecessor_updated_at:?}: observed {observed_at:?}"
-    )]
-    ActivitySuccessorTimestampOrder {
-        predecessor: ActivityId,
-        predecessor_updated_at: TimestampMillis,
-        observed_at: TimestampMillis,
-    },
-    #[error("Activity successor relation or successor projection is corrupt for predecessor {0}")]
-    ActivitySuccessorCorrupt(ActivityId),
-    #[error("Activity belongs to Workspace {actual}, expected {expected}")]
-    ActivityWorkspaceMismatch {
-        expected: WorkspaceId,
-        actual: WorkspaceId,
-    },
-    #[error("Activity revision conflict for {id}: expected {expected}, actual {actual}")]
-    ActivityRevisionConflict {
-        id: ActivityId,
-        expected: ActivityRevision,
-        actual: ActivityRevision,
-    },
-    #[error("Activity revision overflow for {id} at {current}")]
-    ActivityRevisionOverflow {
-        id: ActivityId,
-        current: ActivityRevision,
-    },
-    #[error("corrupt Workspace field {field}: {detail}")]
-    CorruptRecord { field: &'static str, detail: String },
 }

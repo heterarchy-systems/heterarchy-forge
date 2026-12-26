@@ -111,7 +111,7 @@ pub enum WorkspaceRegistrationError {
 }
 
 /// Observe the current candidate and durable identity without creating state,
-/// changing Git excludes, upgrading a schema or migrating a database.
+/// changing Git excludes or writing a database.
 pub(crate) fn probe_workspace_registration<R: LocationRepository>(
     service: &LocationService<R>,
     locator: &WorkspaceLocator,
@@ -121,16 +121,14 @@ pub(crate) fn probe_workspace_registration<R: LocationRepository>(
         locator.expected_revision(),
         &locator.candidate_key(),
     )?;
-    let binding = WorkspaceStateLayout::observe_root_binding(candidate.absolute_root())?;
-    let fingerprint = binding.stable_fingerprint();
+    let fingerprint = WorkspaceStateLayout::observe_root_fingerprint(candidate.absolute_root())?;
     let workspace = WorkspaceStateLayout::inspect_existing(candidate.absolute_root())?
         .map(|layout| WorkspaceStore::inspect_existing_identity_live_read_only(&layout))
         .transpose()?;
     if workspace.as_ref().is_some_and(|record| {
         record.location_id() != locator.location_id()
             || record.root().as_path() != candidate.absolute_root()
-            || (record.root_fingerprint() != fingerprint
-                && record.root_fingerprint() != binding.legacy_fingerprint())
+            || record.root_fingerprint() != fingerprint
     }) {
         return Err(WorkspaceRegistrationError::BindingConflict);
     }

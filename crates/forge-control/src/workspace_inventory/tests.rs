@@ -264,11 +264,18 @@ fn snapshot(path: &Path) -> Result<FileSnapshot, Box<dyn std::error::Error>> {
 fn inventory_is_read_only_for_workspace_database_bytes() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = fixture("read-only")?;
     let workspace_id = WorkspaceId::from_uuid(Uuid::from_u128(0x4001));
-    establish_workspace(&fixture, "workspace", workspace_id, fixture.location_id)?;
+    let workspace = establish_workspace(&fixture, "workspace", workspace_id, fixture.location_id)?;
     let workspace_root = fixture.location_root.join("workspace");
-    let layout =
-        WorkspaceStateLayout::inspect_existing(&workspace_root)?.ok_or("layout missing")?;
-    let active_store = WorkspaceStore::open_existing(&layout)?;
+    let active_store = WorkspaceStore::open(
+        &WorkspaceStateLayout::initialize(&workspace_root)?,
+        &EstablishWorkspace::new(
+            workspace_id,
+            fixture.location_id,
+            workspace.root().clone(),
+            workspace.root_fingerprint(),
+            timestamp(2)?,
+        ),
+    )?;
     let state_database = workspace_root.join(".heterarchy-forge/state.sqlite3");
     let before = [
         snapshot(&state_database)?,

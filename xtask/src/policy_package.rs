@@ -67,20 +67,16 @@ fn verify_workspace_policy_binding(root: &Path) -> Result<(), String> {
         return Err("Forge policy patch must contain only the exact vendor policy path".to_owned());
     }
 
-    for crate_path in [
-        "crates/forge-control/Cargo.toml",
-        "crates/forge-persistence/Cargo.toml",
-    ] {
-        let manifest = super::read_toml_file(&root.join(crate_path), crate_path)?;
-        let inherited = super::toml_at(&manifest, &["dependencies", NAME])
-            .and_then(toml::Value::as_table)
-            .and_then(|table| table.get("workspace"))
-            .and_then(toml::Value::as_bool);
-        if inherited != Some(true) {
-            return Err(format!(
-                "{crate_path} must inherit the Forge workspace policy dependency"
-            ));
-        }
+    let crate_path = "crates/forge-control/Cargo.toml";
+    let manifest = super::read_toml_file(&root.join(crate_path), crate_path)?;
+    let inherited = super::toml_at(&manifest, &["dependencies", NAME])
+        .and_then(toml::Value::as_table)
+        .and_then(|table| table.get("workspace"))
+        .and_then(toml::Value::as_bool);
+    if inherited != Some(true) {
+        return Err(format!(
+            "{crate_path} must inherit the Forge workspace policy dependency"
+        ));
     }
     Ok(())
 }
@@ -568,22 +564,20 @@ mod tests {
     }
 
     fn write_workspace_binding_fixture(root: &Path) -> Result<(), String> {
-        for crate_name in ["forge-control", "forge-persistence"] {
-            let path = root.join("crates").join(crate_name).join("Cargo.toml");
-            fs::create_dir_all(path.parent().ok_or("crate manifest parent missing")?)
-                .map_err(|error| error.to_string())?;
-            fs::write(
-                path,
-                format!(
-                    "[package]\nname='{crate_name}'\nversion='0.1.0'\n[dependencies]\n{NAME}={{workspace=true}}\n"
-                ),
-            )
+        let path = root.join("crates/forge-control/Cargo.toml");
+        fs::create_dir_all(path.parent().ok_or("crate manifest parent missing")?)
             .map_err(|error| error.to_string())?;
-        }
+        fs::write(
+            path,
+            format!(
+                "[package]\nname='forge-control'\nversion='0.1.0'\n[dependencies]\n{NAME}={{workspace=true}}\n"
+            ),
+        )
+        .map_err(|error| error.to_string())?;
         fs::write(
             root.join("Cargo.toml"),
             format!(
-                "[workspace]\nmembers=['crates/forge-control','crates/forge-persistence']\n[workspace.dependencies]\n{NAME}={{version='=0.1.0'}}\n[patch.crates-io]\n{NAME}={{path='{IMPORT_PATH}'}}\n"
+                "[workspace]\nmembers=['crates/forge-control']\n[workspace.dependencies]\n{NAME}={{version='=0.1.0'}}\n[patch.crates-io]\n{NAME}={{path='{IMPORT_PATH}'}}\n"
             ),
         )
         .map_err(|error| error.to_string())
@@ -595,33 +589,15 @@ mod tests {
         let fixture = Fixture::new()?;
         let (files, inventory) = package();
         write_package(&fixture.0.join(IMPORT_PATH), &files, &inventory)?;
-        for crate_name in ["forge-control", "forge-persistence"] {
-            let path = fixture.0.join("crates").join(crate_name).join("Cargo.toml");
-            fs::create_dir_all(path.parent().ok_or("crate manifest parent missing")?)
-                .map_err(|error| error.to_string())?;
-            fs::write(
-                path,
-                format!(
-                    "[package]\nname='{crate_name}'\nversion='0.1.0'\n[dependencies]\n{NAME}={{workspace=true}}\n"
-                ),
-            )
-            .map_err(|error| error.to_string())?;
-        }
+        write_workspace_binding_fixture(&fixture.0)?;
         let workspace = fixture.0.join("Cargo.toml");
-        fs::write(
-            &workspace,
-            format!(
-                "[workspace]\nmembers=['crates/forge-control','crates/forge-persistence']\n[workspace.dependencies]\n{NAME}={{version='=0.1.0'}}\n[patch.crates-io]\n{NAME}={{path='{IMPORT_PATH}'}}\n"
-            ),
-        )
-        .map_err(|error| error.to_string())?;
 
         verify_workspace_policy_binding(&fixture.0)?;
 
         fs::write(
             &workspace,
             format!(
-                "[workspace]\nmembers=['crates/forge-control','crates/forge-persistence']\n[workspace.dependencies]\n{NAME}={{version='=0.2.0'}}\n[patch.crates-io]\n{NAME}={{path='{IMPORT_PATH}'}}\n"
+                "[workspace]\nmembers=['crates/forge-control']\n[workspace.dependencies]\n{NAME}={{version='=0.2.0'}}\n[patch.crates-io]\n{NAME}={{path='{IMPORT_PATH}'}}\n"
             ),
         )
         .map_err(|error| error.to_string())?;
@@ -630,7 +606,7 @@ mod tests {
         fs::write(
             &workspace,
             format!(
-                "[workspace]\nmembers=['crates/forge-control','crates/forge-persistence']\n[workspace.dependencies]\n{NAME}={{version='=0.1.0'}}\n[patch.crates-io]\n{NAME}={{path='vendor/other-policy'}}\n"
+                "[workspace]\nmembers=['crates/forge-control']\n[workspace.dependencies]\n{NAME}={{version='=0.1.0'}}\n[patch.crates-io]\n{NAME}={{path='vendor/other-policy'}}\n"
             ),
         )
         .map_err(|error| error.to_string())?;

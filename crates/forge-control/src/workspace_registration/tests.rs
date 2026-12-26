@@ -101,7 +101,7 @@ fn post_commit_replacement_never_initializes_the_replacement_root()
     let moved_layout = WorkspaceStateLayout::initialize(&moved)?;
     let store = WorkspaceStore::open(
         &moved_layout,
-        EstablishWorkspace::new(
+        &EstablishWorkspace::new(
             fixture.request.proposed_workspace_id,
             fixture.request.locator.location_id(),
             WorkspaceRoot::from_canonical(moved_layout.workspace_root().to_path_buf())?,

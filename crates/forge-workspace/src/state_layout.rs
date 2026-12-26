@@ -38,22 +38,6 @@ pub enum GitLocalState {
     LocalExcludeVerified,
 }
 
-/// Read-only diagnostic projection of a Workspace's local Git state.
-///
-/// This projection never grants effect authority and deliberately carries no
-/// Git error text or path data.  A caller that needs remediation can use the
-/// status to choose a separate, explicit initialization or recovery action.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GitLocalStateDoctor {
-    NotGitRepository,
-    Verified,
-    MissingLocalExclude,
-    TrackedStateConflict,
-    StateVisibleToGit,
-    Unavailable,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceStateLayout {
     workspace_root: PathBuf,
@@ -74,10 +58,6 @@ pub struct WorkspaceStateLayout {
 pub struct ExistingWorkspaceStateLayout {
     workspace_root: PathBuf,
     state_root: PathBuf,
-    diffs: PathBuf,
-    checkpoints: PathBuf,
-    artifacts: PathBuf,
-    recovery: PathBuf,
 }
 
 #[derive(Debug)]
@@ -178,11 +158,7 @@ impl WorkspaceStateLayout {
 
         Ok(Some(ExistingWorkspaceStateLayout {
             workspace_root,
-            state_root: state_root.clone(),
-            diffs: state_root.join("diffs"),
-            checkpoints: state_root.join("checkpoints"),
-            artifacts: state_root.join("artifacts"),
-            recovery: state_root.join("recovery"),
+            state_root,
         }))
     }
 
@@ -215,43 +191,20 @@ impl WorkspaceStateLayout {
         observe_root_fingerprint(workspace_root)
     }
 
-    /// Observe both the stable v2 physical binding and legacy v1 fingerprint of this root.
+    /// Observe this root's physical binding.
     pub fn root_binding(&self) -> Result<ObservedRootBinding, StateLayoutError> {
         Self::observe_root_binding(&self.workspace_root)
     }
 
-    /// Observe a canonical Workspace root's complete physical binding (v2 + legacy v1).
+    /// Observe a canonical Workspace root's physical binding.
     pub fn observe_root_binding(
         workspace_root: &Path,
     ) -> Result<ObservedRootBinding, StateLayoutError> {
         observe_root_binding(workspace_root)
     }
 
-    pub fn diffs(&self) -> &Path {
-        &self.diffs
-    }
-
-    pub fn checkpoints(&self) -> &Path {
-        &self.checkpoints
-    }
-
-    pub fn artifacts(&self) -> &Path {
-        &self.artifacts
-    }
-
-    pub fn recovery(&self) -> &Path {
-        &self.recovery
-    }
-
     pub const fn git_local_state(&self) -> GitLocalState {
         self.git_local_state
-    }
-
-    /// Inspect local Git visibility without changing Git or Workspace state.
-    pub fn inspect_git_local_state_read_only(
-        &self,
-    ) -> Result<GitLocalStateDoctor, StateLayoutError> {
-        inspect_git_local_state_read_only(&self.workspace_root)
     }
 
     fn ensure_subdirectories(&self) -> Result<(), StateLayoutError> {
@@ -281,102 +234,14 @@ impl ExistingWorkspaceStateLayout {
         self.state_root.join("state.sqlite3")
     }
 
-    pub fn diffs(&self) -> &Path {
-        &self.diffs
-    }
-
-    pub fn checkpoints(&self) -> &Path {
-        &self.checkpoints
-    }
-
-    pub fn artifacts(&self) -> &Path {
-        &self.artifacts
-    }
-
-    pub fn recovery(&self) -> &Path {
-        &self.recovery
-    }
-
     /// Re-observe the canonical Workspace root's stable physical identity.
     pub fn root_fingerprint(&self) -> Result<WorkspaceRootFingerprint, StateLayoutError> {
         WorkspaceStateLayout::observe_root_fingerprint(&self.workspace_root)
     }
 
-    /// Re-observe both the stable v2 physical binding and legacy v1 fingerprint.
+    /// Re-observe the root's physical binding.
     pub fn root_binding(&self) -> Result<ObservedRootBinding, StateLayoutError> {
         WorkspaceStateLayout::observe_root_binding(&self.workspace_root)
-    }
-
-    /// Inspect local Git visibility without changing Git or Workspace state.
-    pub fn inspect_git_local_state_read_only(
-        &self,
-    ) -> Result<GitLocalStateDoctor, StateLayoutError> {
-        inspect_git_local_state_read_only(&self.workspace_root)
-    }
-}
-
-fn inspect_git_local_state_read_only(
-    workspace_root: &Path,
-) -> Result<GitLocalStateDoctor, StateLayoutError> {
-    let expected_fingerprint = observe_root_fingerprint(workspace_root)?;
-    let result = inspect_git_local_state_at_root(workspace_root);
-    let observed_fingerprint = observe_root_fingerprint(workspace_root)?;
-    if expected_fingerprint != observed_fingerprint {
-        return Err(StateLayoutError::WorkspaceRootFingerprintChanged {
-            expected: expected_fingerprint,
-            observed: observed_fingerprint,
-        });
-    }
-    Ok(result)
-}
-
-fn inspect_git_local_state_at_root(workspace_root: &Path) -> GitLocalStateDoctor {
-    let Some(is_git) = inspect_git_repository_read_only(workspace_root) else {
-        return GitLocalStateDoctor::Unavailable;
-    };
-    if !is_git {
-        return GitLocalStateDoctor::NotGitRepository;
-    }
-
-    let Ok(Some(_context)) = discover_git_local_context(workspace_root) else {
-        return GitLocalStateDoctor::Unavailable;
-    };
-    if let Err(error) = reject_tracked_state_directory(workspace_root) {
-        return match error {
-            StateLayoutError::TrackedStateConflict(_) => GitLocalStateDoctor::TrackedStateConflict,
-            _ => GitLocalStateDoctor::Unavailable,
-        };
-    }
-    if let Err(error) = verify_local_exclude_rule(workspace_root) {
-        return match error {
-            StateLayoutError::LocalIgnoreVerificationFailed { .. } => {
-                GitLocalStateDoctor::MissingLocalExclude
-            }
-            _ => GitLocalStateDoctor::Unavailable,
-        };
-    }
-    match verify_state_is_git_invisible(workspace_root) {
-        Ok(()) => GitLocalStateDoctor::Verified,
-        Err(StateLayoutError::StateVisibleToGit { .. }) => GitLocalStateDoctor::StateVisibleToGit,
-        Err(_) => GitLocalStateDoctor::Unavailable,
-    }
-}
-
-fn inspect_git_repository_read_only(workspace_root: &Path) -> Option<bool> {
-    let output = run_git(workspace_root, &["rev-parse", "--is-inside-work-tree"]).ok()?;
-    if output.status.success() {
-        return bounded_stdout(&output, "detect Git repository")
-            .ok()
-            .map(|stdout| trim_ascii(stdout) == b"true");
-    }
-    let stderr = output.stderr.as_slice();
-    if stderr
-        .windows(b"not a git repository".len())
-        .any(|window| window == b"not a git repository")
-    {
-        Some(false)
-    } else {
-        None
     }
 }
 
@@ -1605,9 +1470,8 @@ mod tests {
     use crate::FORGE_GIT_PROGRAM;
 
     use super::{
-        GitLocalState, GitLocalStateDoctor, INITIALIZATION_LOCK_NAME, LOCAL_EXCLUDE_COMMENT,
-        STATE_DIRECTORY_NAME, STATE_FORMAT, STATE_FORMAT_FILE_NAME, StateLayoutError,
-        WorkspaceStateLayout,
+        GitLocalState, INITIALIZATION_LOCK_NAME, STATE_DIRECTORY_NAME, STATE_FORMAT,
+        STATE_FORMAT_FILE_NAME, StateLayoutError, WorkspaceStateLayout,
     };
 
     #[test]
@@ -1622,10 +1486,10 @@ mod tests {
         assert_eq!(first.git_local_state(), GitLocalState::NotGitRepository);
         assert!(first.database_path().ends_with("state.sqlite3"));
         for path in [
-            first.diffs(),
-            first.checkpoints(),
-            first.artifacts(),
-            first.recovery(),
+            first.diffs,
+            first.checkpoints,
+            first.artifacts,
+            first.recovery,
         ] {
             assert!(path.is_dir());
         }
@@ -1676,157 +1540,15 @@ mod tests {
     }
 
     #[test]
-    fn git_local_state_doctor_reports_verified_without_mutating_any_input()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("git-doctor-verified")?;
-        fs::create_dir_all(&root)?;
-        git(&root, &["init", "--quiet"])?;
-        let gitignore = root.join(".gitignore");
-        fs::write(&gitignore, b"target/\n")?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        let exclude = root.join(".git/info/exclude");
-        let index = root.join(".git/index");
-        let format = layout.state_root().join(STATE_FORMAT_FILE_NAME);
-        let exclude_before = file_snapshot(&exclude)?;
-        let gitignore_before = file_snapshot(&gitignore)?;
-        let index_before = optional_file_snapshot(&index)?;
-        let format_before = file_snapshot(&format)?;
-
-        assert_eq!(
-            layout.inspect_git_local_state_read_only()?,
-            GitLocalStateDoctor::Verified
-        );
-        assert_eq!(file_snapshot(&exclude)?, exclude_before);
-        assert_eq!(file_snapshot(&gitignore)?, gitignore_before);
-        assert_eq!(optional_file_snapshot(&index)?, index_before);
-        assert_eq!(file_snapshot(&format)?, format_before);
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn git_local_state_doctor_distinguishes_non_git_and_missing_exclude()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let non_git = unique_test_root("git-doctor-non-git")?;
-        fs::create_dir_all(&non_git)?;
-        let non_git_layout = WorkspaceStateLayout::initialize(&non_git)?;
-        assert_eq!(
-            non_git_layout.inspect_git_local_state_read_only()?,
-            GitLocalStateDoctor::NotGitRepository
-        );
-        fs::remove_dir_all(non_git)?;
-
-        let missing = unique_test_root("git-doctor-missing-exclude")?;
-        fs::create_dir_all(&missing)?;
-        git(&missing, &["init", "--quiet"])?;
-        let layout = WorkspaceStateLayout::initialize(&missing)?;
-        let exclude = missing.join(".git/info/exclude");
-        let original = fs::read(&exclude)?;
-        let filtered = original
-            .split(|byte| *byte == b'\n')
-            .filter(|line| {
-                *line != b"/.heterarchy-forge/"
-                    && *line != b"/.heterarchy-forge.init.*/"
-                    && *line
-                        != LOCAL_EXCLUDE_COMMENT
-                            .strip_suffix(b"\n")
-                            .unwrap_or_default()
-            })
-            .flat_map(|line| line.iter().copied().chain(std::iter::once(b'\n')))
-            .collect::<Vec<_>>();
-        fs::write(&exclude, filtered)?;
-        let before = file_snapshot(&exclude)?;
-        assert_eq!(
-            layout.inspect_git_local_state_read_only()?,
-            GitLocalStateDoctor::MissingLocalExclude
-        );
-        assert_eq!(file_snapshot(&exclude)?, before);
-
-        fs::remove_dir_all(missing)?;
-        Ok(())
-    }
-
-    #[test]
-    fn git_local_state_doctor_distinguishes_tracked_and_visible_state()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let tracked = unique_test_root("git-doctor-tracked")?;
-        fs::create_dir_all(&tracked)?;
-        git(&tracked, &["init", "--quiet"])?;
-        let tracked_layout = WorkspaceStateLayout::initialize(&tracked)?;
-        let tracked_file = tracked_layout.state_root().join("tracked.txt");
-        fs::write(&tracked_file, b"tracked")?;
-        git(&tracked, &["add", "-f", ".heterarchy-forge/tracked.txt"])?;
-        let tracked_index = tracked.join(".git/index");
-        let tracked_before = optional_file_snapshot(&tracked_index)?;
-        assert_eq!(
-            tracked_layout.inspect_git_local_state_read_only()?,
-            GitLocalStateDoctor::TrackedStateConflict
-        );
-        assert_eq!(optional_file_snapshot(&tracked_index)?, tracked_before);
-        fs::remove_dir_all(tracked)?;
-
-        let visible = unique_test_root("git-doctor-visible")?;
-        fs::create_dir_all(&visible)?;
-        git(&visible, &["init", "--quiet"])?;
-        let visible_layout = WorkspaceStateLayout::initialize(&visible)?;
-        let visible_file = visible_layout.state_root().join("visible.txt");
-        fs::write(&visible_file, b"visible")?;
-        let exclude = visible.join(".git/info/exclude");
-        let exclude_body = fs::read(&exclude)?;
-        let exclude_body = exclude_body
-            .split(|byte| *byte == b'\n')
-            .map(|line| {
-                if line == b"/.heterarchy-forge/" {
-                    b"/.heterarchy-forge/*".as_slice()
-                } else {
-                    line
-                }
-            })
-            .flat_map(|line| line.iter().copied().chain(std::iter::once(b'\n')))
-            .collect::<Vec<_>>();
-        let mut exclude_body = exclude_body;
-        exclude_body.extend_from_slice(b"!/.heterarchy-forge/visible.txt\n");
-        fs::write(&exclude, exclude_body)?;
-        let exclude_before = file_snapshot(&exclude)?;
-        assert_eq!(
-            visible_layout.inspect_git_local_state_read_only()?,
-            GitLocalStateDoctor::StateVisibleToGit
-        );
-        assert_eq!(file_snapshot(&exclude)?, exclude_before);
-        fs::remove_dir_all(visible)?;
-        Ok(())
-    }
-
-    #[test]
-    fn git_local_state_doctor_fails_closed_when_workspace_root_drifts()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let parent = unique_test_root("git-doctor-root-drift")?;
-        let root = parent.join("workspace");
-        let replacement = parent.join("replacement");
-        fs::create_dir_all(&root)?;
-        fs::create_dir_all(&replacement)?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        fs::remove_dir_all(&root)?;
-        symlink(&replacement, &root)?;
-        assert!(matches!(
-            layout.inspect_git_local_state_read_only(),
-            Err(StateLayoutError::WorkspaceFingerprintRootIsSymlink(_))
-        ));
-        fs::remove_dir_all(parent)?;
-        Ok(())
-    }
-
-    #[test]
     fn inspect_existing_rejects_missing_or_symlinked_subdirectories()
     -> Result<(), Box<dyn std::error::Error>> {
         let missing_root = unique_test_root("inspect-missing-subdir")?;
         fs::create_dir_all(&missing_root)?;
         let layout = WorkspaceStateLayout::initialize(&missing_root)?;
-        fs::remove_dir(layout.recovery())?;
+        fs::remove_dir(&layout.recovery)?;
         assert!(matches!(
             WorkspaceStateLayout::inspect_existing(&missing_root),
-            Err(StateLayoutError::StateSubpathMissing(path)) if path == layout.recovery()
+            Err(StateLayoutError::StateSubpathMissing(path)) if path == layout.recovery
         ));
         fs::remove_dir_all(missing_root)?;
 
@@ -1834,11 +1556,11 @@ mod tests {
         let target = symlink_root.join("target");
         fs::create_dir_all(&target)?;
         let symlink_layout = WorkspaceStateLayout::initialize(&symlink_root)?;
-        fs::remove_dir(symlink_layout.recovery())?;
-        symlink(&target, symlink_layout.recovery())?;
+        fs::remove_dir(&symlink_layout.recovery)?;
+        symlink(&target, &symlink_layout.recovery)?;
         assert!(matches!(
             WorkspaceStateLayout::inspect_existing(&symlink_root),
-            Err(StateLayoutError::StatePathIsSymlink(path)) if path == symlink_layout.recovery()
+            Err(StateLayoutError::StatePathIsSymlink(path)) if path == symlink_layout.recovery
         ));
         fs::remove_dir_all(symlink_root)?;
         Ok(())
@@ -2151,10 +1873,10 @@ mod tests {
         for layout in &layouts {
             assert_eq!(layout.state_root(), state_root);
             assert!(layout.state_root().join(STATE_FORMAT_FILE_NAME).is_file());
-            assert!(layout.diffs().is_dir());
-            assert!(layout.checkpoints().is_dir());
-            assert!(layout.artifacts().is_dir());
-            assert!(layout.recovery().is_dir());
+            assert!(layout.diffs.is_dir());
+            assert!(layout.checkpoints.is_dir());
+            assert!(layout.artifacts.is_dir());
+            assert!(layout.recovery.is_dir());
         }
 
         fs::remove_dir_all(root)?;
@@ -2438,23 +2160,6 @@ mod tests {
             .env("LC_ALL", "C")
             .env("PATH", "/usr/bin:/bin")
             .output()?)
-    }
-
-    type FileSnapshot = (Vec<u8>, SystemTime);
-
-    fn file_snapshot(path: &Path) -> Result<FileSnapshot, Box<dyn std::error::Error>> {
-        let metadata = fs::symlink_metadata(path)?;
-        Ok((fs::read(path)?, metadata.modified()?))
-    }
-
-    fn optional_file_snapshot(
-        path: &Path,
-    ) -> Result<Option<FileSnapshot>, Box<dyn std::error::Error>> {
-        match fs::symlink_metadata(path) {
-            Ok(_) => file_snapshot(path).map(Some),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
     }
 
     fn unique_test_root(label: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {

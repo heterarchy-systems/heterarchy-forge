@@ -4,11 +4,8 @@
 //! its directory inode rather than to volatile runtime `st_dev` mount numbers.
 //! On macOS APFS, `st_dev` can shift across reboots when disk enumeration order
 //! changes even though the underlying APFS Volume UUID and directory inode are
-//! unchanged. This module is the single authority for deriving both:
-//! - stable v2 fingerprints (`BLAKE3` over versioned domain separator,
-//!   persistent volume identity, and 64-bit little-endian inode), and
-//! - legacy v1 fingerprints (`[st_dev_le || st_ino_le]`) solely for read-only
-//!   inspection and fail-closed continuity verification of pre-v79 databases.
+//! unchanged. The fingerprint is `BLAKE3` over a versioned domain separator, the
+//! volume identity and the 64-bit little-endian inode.
 
 use std::fs;
 use std::io;
@@ -103,13 +100,14 @@ impl VolumeIdentity {
     }
 }
 
-/// Atomic observation of a Workspace root's stable v2 identity and legacy v1 fingerprint.
+/// Atomic observation of a Workspace root's volume, inode and fingerprint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObservedRootBinding {
     volume: VolumeIdentity,
     inode: u64,
+    /// Volatile mount number, only for detecting a change during observation.
+    device: u64,
     stable: WorkspaceRootFingerprint,
-    legacy: WorkspaceRootFingerprint,
 }
 
 impl ObservedRootBinding {
@@ -123,10 +121,6 @@ impl ObservedRootBinding {
 
     pub const fn stable_fingerprint(&self) -> WorkspaceRootFingerprint {
         self.stable
-    }
-
-    pub const fn legacy_fingerprint(&self) -> WorkspaceRootFingerprint {
-        self.legacy
     }
 }
 
@@ -167,14 +161,6 @@ pub enum RootFingerprintError {
     VolumeIdentityUnavailable { path: PathBuf, detail: String },
 }
 
-/// Derive the legacy v1 `[st_dev_le || st_ino_le]` fingerprint (pre-v79 schemas only).
-pub fn derive_legacy_root_fingerprint(device: u64, inode: u64) -> WorkspaceRootFingerprint {
-    let mut bytes = [0_u8; 16];
-    bytes[..8].copy_from_slice(&device.to_le_bytes());
-    bytes[8..].copy_from_slice(&inode.to_le_bytes());
-    WorkspaceRootFingerprint::from_bytes(bytes)
-}
-
 /// Derive the canonical stable v2 16-byte fingerprint from persistent volume identity + inode.
 pub fn derive_stable_root_fingerprint(
     volume: &VolumeIdentity,
@@ -212,7 +198,7 @@ pub fn observe_root_fingerprint(
     observe_root_binding(workspace_root).map(|binding| binding.stable_fingerprint())
 }
 
-/// Observe a canonical Workspace root's complete physical binding (v2 + legacy v1) from its path.
+/// Observe a canonical Workspace root's complete physical binding from its path.
 pub fn observe_root_binding(
     workspace_root: &Path,
 ) -> Result<ObservedRootBinding, RootFingerprintError> {
@@ -254,8 +240,7 @@ pub fn observe_root_binding(
         source,
     })?;
     let binding = observe_root_binding_from_fd(std::os::fd::AsFd::as_fd(&root_fd), workspace_root)?;
-    let expected_legacy = derive_legacy_root_fingerprint(metadata.dev(), metadata.ino());
-    if binding.legacy_fingerprint() != expected_legacy {
+    if (binding.device, binding.inode) != (metadata.dev(), metadata.ino()) {
         return Err(RootFingerprintError::VolumeIdentityUnavailable {
             path: workspace_root.to_path_buf(),
             detail: "Workspace root changed while observing physical identity".to_owned(),
@@ -299,12 +284,11 @@ pub fn observe_root_binding_from_fd(
 
     let volume = platform::observe_volume_identity(fd, device, workspace_root)?;
     let stable = derive_stable_root_fingerprint(&volume, inode);
-    let legacy = derive_legacy_root_fingerprint(device, inode);
     Ok(ObservedRootBinding {
         volume,
         inode,
+        device,
         stable,
-        legacy,
     })
 }
 
@@ -873,13 +857,12 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        VolumeIdentity, VolumeIdentityKind, derive_legacy_root_fingerprint,
-        derive_stable_root_fingerprint, observe_root_binding, observe_root_fingerprint,
-        parse_uuid_bytes,
+        VolumeIdentity, VolumeIdentityKind, derive_stable_root_fingerprint, observe_root_binding,
+        observe_root_fingerprint, parse_uuid_bytes,
     };
 
     #[test]
-    fn stable_v2_fingerprint_is_deterministic_nonzero_and_independent_of_st_dev() {
+    fn stable_fingerprint_is_deterministic_nonzero_and_bound_to_volume_and_inode() {
         let volume_a = VolumeIdentity::VolumeUuid([0x4B; 16]);
         let volume_b = VolumeIdentity::VolumeUuid([0xF9; 16]);
         let inode = 336_427_876_u64;
@@ -888,15 +871,11 @@ mod tests {
         let fp_a_again = derive_stable_root_fingerprint(&volume_a, inode);
         let fp_b = derive_stable_root_fingerprint(&volume_b, inode);
         let fp_other_ino = derive_stable_root_fingerprint(&volume_a, inode + 1);
-        let legacy_dev1 = derive_legacy_root_fingerprint(16_777_231, inode);
-        let legacy_dev2 = derive_legacy_root_fingerprint(16_777_232, inode);
 
         assert_eq!(fp_a, fp_a_again);
         assert_ne!(fp_a.into_bytes(), [0_u8; 16]);
         assert_ne!(fp_a, fp_b);
         assert_ne!(fp_a, fp_other_ino);
-        assert_ne!(fp_a, legacy_dev1);
-        assert_ne!(legacy_dev1, legacy_dev2);
     }
 
     #[test]
@@ -975,10 +954,6 @@ mod tests {
         let before_binding = observe_root_binding(&original)?;
         let before_meta = fs::symlink_metadata(&original)?;
         assert_eq!(before_binding.inode(), before_meta.ino());
-        assert_eq!(
-            before_binding.legacy_fingerprint(),
-            derive_legacy_root_fingerprint(before_meta.dev(), before_meta.ino())
-        );
         #[cfg(target_os = "macos")]
         assert_eq!(
             before_binding.volume().kind(),

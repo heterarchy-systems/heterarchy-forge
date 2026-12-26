@@ -73,9 +73,16 @@ fn live_resolve_preserves_database_wal_and_git_exclude() -> Result<(), Box<dyn s
         .status()?;
     assert!(init.success());
     let workspace = establish(&fixture, ".")?;
-    let layout = WorkspaceStateLayout::inspect_existing(&fixture.location_root)?
-        .ok_or("Location-root Workspace layout missing")?;
-    let active_store = WorkspaceStore::open_existing(&layout)?;
+    let active_store = WorkspaceStore::open(
+        &WorkspaceStateLayout::initialize(&fixture.location_root)?,
+        &EstablishWorkspace::new(
+            workspace.id(),
+            fixture.location_id,
+            workspace.root().clone(),
+            workspace.root_fingerprint(),
+            timestamp(2)?,
+        ),
+    )?;
     let read = |path: &Path| fs::read(fixture.location_root.join(path));
     let state = Path::new(".heterarchy-forge/state.sqlite3");
     let wal = Path::new(".heterarchy-forge/state.sqlite3-wal");

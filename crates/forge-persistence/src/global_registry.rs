@@ -57,29 +57,29 @@ const EXPECTED_LOCATION_COLUMNS_V2: [(&str, &str, i64, i64); 7] = [
 
 /// Health projection for the global application registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg(any(test, feature = "test-support"))]
-pub struct RegistryHealth {
+#[cfg(test)]
+struct RegistryHealth {
     schema_version: i64,
     application_id: i64,
     journal_mode: String,
     foreign_keys_enabled: bool,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 impl RegistryHealth {
-    pub const fn schema_version(&self) -> i64 {
+    const fn schema_version(&self) -> i64 {
         self.schema_version
     }
 
-    pub const fn application_id(&self) -> i64 {
+    const fn application_id(&self) -> i64 {
         self.application_id
     }
 
-    pub fn journal_mode(&self) -> &str {
+    fn journal_mode(&self) -> &str {
         &self.journal_mode
     }
 
-    pub const fn foreign_keys_enabled(&self) -> bool {
+    const fn foreign_keys_enabled(&self) -> bool {
         self.foreign_keys_enabled
     }
 }
@@ -289,8 +289,8 @@ impl GlobalRegistry {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn health(&self) -> Result<RegistryHealth, RegistryError> {
+    #[cfg(test)]
+    fn health(&self) -> Result<RegistryHealth, RegistryError> {
         self.ensure_live_binding()?;
         validate_owned_database(&self.connection)?;
         let schema_version = schema_version(&self.connection)?;
@@ -533,88 +533,6 @@ impl GlobalRegistry {
                 source: Box::new(source),
             })
     }
-
-    /// Permanently delete one registered Location entry from `registry.sqlite3`
-    /// guarded by its exact current revision. Does not touch or fingerprint
-    /// the Location's root directory on disk, so stale or deleted E2E temp
-    /// directories can always be purged cleanly.
-    pub fn delete_location(
-        &mut self,
-        id: LocationId,
-        expected_revision: LocationRevision,
-    ) -> Result<RegisteredLocation, RegistryError> {
-        self.delete_location_with_hook(id, expected_revision, |_| {})
-    }
-
-    fn delete_location_with_hook<F>(
-        &mut self,
-        id: LocationId,
-        expected_revision: LocationRevision,
-        after_commit: F,
-    ) -> Result<RegisteredLocation, RegistryError>
-    where
-        F: FnOnce(&mut Self),
-    {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current_raw =
-            query_location_row(&transaction, id)?.ok_or(RegistryError::LocationNotFound(id))?;
-        let current = decode_location(current_raw)?;
-        if current.revision() != expected_revision {
-            return Err(RegistryError::RevisionConflict {
-                id,
-                expected: expected_revision,
-                actual: current.revision(),
-            });
-        }
-        let id_bytes = id.into_uuid().into_bytes();
-        let deleted = transaction.execute(
-            "DELETE FROM locations WHERE location_id = ?1 AND revision = ?2",
-            params![id_bytes.as_slice(), expected_revision.get()],
-        )?;
-        if deleted == 0 {
-            return Err(RegistryError::RevisionConflict {
-                id,
-                expected: expected_revision,
-                actual: current.revision(),
-            });
-        }
-        ensure_live_paths(
-            &self.database_parent,
-            self.database_parent_identity,
-            &self.path,
-            self.database_identity,
-            self.wal_identity,
-            self.shm_identity,
-        )?;
-        transaction.commit().map_err(|source| {
-            RegistryError::LocationDeleteCommittedUnconfirmed {
-                id,
-                expected_revision,
-                source: Box::new(source.into()),
-            }
-        })?;
-        after_commit(self);
-        self.confirm_location_delete_commit(id, expected_revision)?;
-        Ok(current)
-    }
-
-    fn confirm_location_delete_commit(
-        &mut self,
-        id: LocationId,
-        expected_revision: LocationRevision,
-    ) -> Result<(), RegistryError> {
-        self.ensure_live_binding()
-            .and_then(|()| self.capture_sidecar_identities())
-            .and_then(|()| self.ensure_live_binding())
-            .map_err(|source| RegistryError::LocationDeleteCommittedUnconfirmed {
-                id,
-                expected_revision,
-                source: Box::new(source),
-            })
-    }
 }
 
 impl LocationRepository for GlobalRegistry {
@@ -648,15 +566,6 @@ impl LocationRepository for GlobalRegistry {
     ) -> Result<RegisteredLocation, LocationRepositoryError> {
         GlobalRegistry::set_location_state(self, command)
             .map_err(|error| map_repository_error("set_location_state", error))
-    }
-
-    fn delete_location(
-        &mut self,
-        id: LocationId,
-        expected_revision: LocationRevision,
-    ) -> Result<RegisteredLocation, LocationRepositoryError> {
-        GlobalRegistry::delete_location(self, id, expected_revision)
-            .map_err(|error| map_repository_error("delete_location", error))
     }
 }
 
@@ -791,16 +700,6 @@ fn map_repository_error(operation: &'static str, error: RegistryError) -> Locati
             desired_state: Some(desired_state),
             source: Box::new(*source),
         },
-        RegistryError::LocationDeleteCommittedUnconfirmed {
-            id,
-            expected_revision,
-            source,
-        } => LocationRepositoryError::CommittedUnconfirmed {
-            id,
-            expected_revision,
-            desired_state: None,
-            source: Box::new(*source),
-        },
         error => LocationRepositoryError::Backend {
             operation,
             source: Box::new(error),
@@ -866,7 +765,7 @@ fn inspect_database(connection: &Connection) -> Result<DatabaseOwnership, Regist
     Ok(DatabaseOwnership::Current)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn validate_owned_database(connection: &Connection) -> Result<(), RegistryError> {
     match inspect_database(connection)? {
         DatabaseOwnership::Current => validate_schema_shape(connection),
@@ -1033,14 +932,14 @@ where
 }
 
 #[derive(Debug)]
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 struct RuntimePolicy {
     journal_mode: String,
     foreign_keys_enabled: bool,
     synchronous: i64,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn runtime_policy(connection: &Connection) -> Result<RuntimePolicy, RegistryError> {
     let journal_mode = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
     let foreign_keys: i64 =
@@ -1053,7 +952,7 @@ fn runtime_policy(connection: &Connection) -> Result<RuntimePolicy, RegistryErro
     })
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn validate_runtime_policy(policy: &RuntimePolicy) -> Result<(), RegistryError> {
     if !policy.journal_mode.eq_ignore_ascii_case("wal") {
         return Err(RegistryError::UnhealthyConfiguration {
@@ -1079,7 +978,7 @@ fn validate_runtime_policy(policy: &RuntimePolicy) -> Result<(), RegistryError> 
     Ok(())
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 const fn synchronous_label(value: i64) -> &'static str {
     match value {
         0 => "OFF",
@@ -1392,13 +1291,6 @@ pub enum RegistryError {
         id: LocationId,
         expected_revision: LocationRevision,
         desired_state: LocationState,
-        #[source]
-        source: Box<RegistryError>,
-    },
-    #[error("Location delete commit for {id} requires durable readback")]
-    LocationDeleteCommittedUnconfirmed {
-        id: LocationId,
-        expected_revision: LocationRevision,
         #[source]
         source: Box<RegistryError>,
     },
@@ -2788,96 +2680,6 @@ mod tests {
 
     fn location_id(value: u128) -> LocationId {
         LocationId::from_uuid(Uuid::from_u128(value))
-    }
-
-    #[test]
-    fn delete_location_removes_ghost_with_revision_cas_and_maps_post_commit_uncertainty()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("delete-location")?;
-        let live_dir = root.join("live-workspace");
-        let ghost_enabled_dir = root.join("ghost-enabled");
-        let ghost_disabled_dir = root.join("ghost-disabled");
-        fs::create_dir_all(&live_dir)?;
-        fs::create_dir_all(&ghost_enabled_dir)?;
-        fs::create_dir_all(&ghost_disabled_dir)?;
-
-        let db_path = root.join("registry.sqlite3");
-        let mut registry = GlobalRegistry::open(&db_path)?;
-        let live = registry.register_location(&RegisterLocation::new(
-            location_id(0xAA01),
-            LocationName::new("Live")?,
-            LocationRoot::from_canonical(fs::canonicalize(&live_dir)?)?,
-            TimestampMillis::new(1)?,
-        ))?;
-        let ghost_enabled = registry.register_location(&RegisterLocation::new(
-            location_id(0xAA02),
-            LocationName::new("GhostEnabled")?,
-            LocationRoot::from_canonical(fs::canonicalize(&ghost_enabled_dir)?)?,
-            TimestampMillis::new(2)?,
-        ))?;
-        let ghost_disabled = registry.register_location(&RegisterLocation::new(
-            location_id(0xAA03),
-            LocationName::new("GhostDisabled")?,
-            LocationRoot::from_canonical(fs::canonicalize(&ghost_disabled_dir)?)?,
-            TimestampMillis::new(3)?,
-        ))?;
-        let ghost_disabled = registry.set_location_state(&SetLocationState::new(
-            ghost_disabled.id(),
-            ghost_disabled.revision(),
-            LocationState::Disabled,
-            TimestampMillis::new(4)?,
-        ))?;
-
-        // Delete both ghost directories from disk to simulate orphaned E2E runs.
-        fs::remove_dir_all(&ghost_enabled_dir)?;
-        fs::remove_dir_all(&ghost_disabled_dir)?;
-
-        // Stale revision is rejected fail-closed on explicit delete.
-        assert!(matches!(
-            registry.delete_location(ghost_disabled.id(), LocationRevision::INITIAL),
-            Err(RegistryError::RevisionConflict { .. })
-        ));
-
-        // Explicit delete succeeds at the exact revision without touching disk.
-        let deleted = registry.delete_location(ghost_disabled.id(), ghost_disabled.revision())?;
-        assert_eq!(deleted, ghost_disabled);
-        assert!(registry.get_location(ghost_disabled.id())?.is_none());
-
-        // Post-commit binding failure surfaces LocationDeleteCommittedUnconfirmed -> CommittedUnconfirmed.
-        let replaced_db = root.join("registry.sqlite3.moved");
-        let Err(err) = registry.delete_location_with_hook(
-            ghost_enabled.id(),
-            ghost_enabled.revision(),
-            |reg| {
-                let _ = fs::rename(&reg.path, &replaced_db);
-            },
-        ) else {
-            return Err("post-commit database move must report unconfirmed delete commit".into());
-        };
-        assert!(matches!(
-            &err,
-            RegistryError::LocationDeleteCommittedUnconfirmed { id, expected_revision, .. }
-                if *id == ghost_enabled.id() && *expected_revision == ghost_enabled.revision()
-        ));
-        let repo_err = super::map_repository_error("delete_location", err);
-        assert!(matches!(
-            repo_err,
-            LocationRepositoryError::CommittedUnconfirmed {
-                id,
-                expected_revision,
-                desired_state: None,
-                ..
-            } if id == ghost_enabled.id() && expected_revision == ghost_enabled.revision()
-        ));
-
-        drop(registry);
-        fs::rename(&replaced_db, &db_path)?;
-        let reopened = GlobalRegistry::open_existing(&db_path)?;
-        let remaining = reopened.list_locations(LocationListLimit::DEFAULT)?;
-        assert_eq!(remaining, vec![live]);
-        drop(reopened);
-        fs::remove_dir_all(&root)?;
-        Ok(())
     }
 
     fn unique_test_root(label: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {

@@ -1,10 +1,10 @@
-//! Exact same-physical-root rebind while the offline operator owns its gate.
-use super::{
-    BUSY_TIMEOUT, EstablishWorkspace, ExistingOpenPolicy, ExistingWorkspaceStateLayout,
-    ReadOnlyDoctorDatabase, RegisteredWorkspace, TimestampMillis, WorkspaceRoot,
-    WorkspaceStateExclusiveGate, WorkspaceStore, WorkspaceStoreError, decode_workspace,
-    query_workspace_row, validate_owned_database,
-};
+//! Same-physical-root rebind while the offline operator owns the exclusive gate.
+
+use forge_domain::{EstablishWorkspace, RegisteredWorkspace, TimestampMillis, WorkspaceRoot};
+use forge_workspace::{ExistingWorkspaceStateLayout, WorkspaceStateExclusiveGate};
+
+use super::read_only::read_identity;
+use super::{WorkspaceStore, WorkspaceStoreError, observe_layout, schema};
 
 impl WorkspaceStore {
     /// Read the stored identity across a planned same-inode rename without rebinding.
@@ -12,31 +12,12 @@ impl WorkspaceStore {
         layout: &ExistingWorkspaceStateLayout,
         gate: &WorkspaceStateExclusiveGate,
     ) -> Result<RegisteredWorkspace, WorkspaceStoreError> {
-        let fingerprint = layout
-            .root_fingerprint()
-            .map_err(|source| WorkspaceStoreError::LayoutFingerprintObservation { source })?;
-        gate.ensure_root_binding(layout.workspace_root(), fingerprint)
-            .map_err(WorkspaceStoreError::StateGate)?;
-        let database = ReadOnlyDoctorDatabase::open_under_exclusive(layout, gate)?;
-        validate_owned_database(&database.connection)?;
-        let workspace = query_workspace_row(&database.connection)?
-            .ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)
-            .and_then(decode_workspace)?;
-        if workspace.root_fingerprint() != fingerprint {
-            return Err(WorkspaceStoreError::RelocationBlocked(
-                "physical identity differs",
-            ));
-        }
-        crate::workspace_root_binding::validate_row_matches_binding(
-            &database.connection,
-            &workspace,
-            &database.root_binding,
-        )?;
-        database.ensure_unchanged()?;
-        Ok(workspace)
+        let root = observe_layout(layout.root_binding())?;
+        gate.ensure_root_binding(layout.workspace_root(), root.stable_fingerprint())?;
+        read_identity(layout, root)
     }
 
-    /// Rebind an existing current-schema Workspace without altering semantic work.
+    /// Record the new root path. Only the `workspace` row changes.
     /// The caller retains the new-root exclusive gate throughout this operation.
     pub fn relocate_root_under_exclusive(
         layout: &ExistingWorkspaceStateLayout,
@@ -44,29 +25,15 @@ impl WorkspaceStore {
         expected: &RegisteredWorkspace,
         observed_at: TimestampMillis,
     ) -> Result<RegisteredWorkspace, WorkspaceStoreError> {
-        let fingerprint = layout
-            .root_fingerprint()
-            .map_err(|source| WorkspaceStoreError::LayoutFingerprintObservation { source })?;
-        gate.ensure_root_binding(layout.workspace_root(), fingerprint)
-            .map_err(WorkspaceStoreError::StateGate)?;
+        let root = observe_layout(layout.root_binding())?;
+        let fingerprint = root.stable_fingerprint();
+        gate.ensure_root_binding(layout.workspace_root(), fingerprint)?;
         if fingerprint != expected.root_fingerprint()
             || layout.workspace_root() == expected.root().as_path()
             || observed_at.get() < expected.updated_at().get()
         {
             return Err(WorkspaceStoreError::RelocationBlocked(
                 "root identity or time differs",
-            ));
-        }
-        let mut store = Self::open_existing_with_timeout_and_gate_policy(
-            layout,
-            BUSY_TIMEOUT,
-            None,
-            || Ok(()),
-            ExistingOpenPolicy::Relocation(expected),
-        )?;
-        if !store.list_active_writer_leases()?.is_empty() {
-            return Err(WorkspaceStoreError::RelocationBlocked(
-                "Writer Lease remains",
             ));
         }
         let command = EstablishWorkspace::new(
@@ -77,10 +44,18 @@ impl WorkspaceStore {
             fingerprint,
             observed_at,
         );
-        let updated = store.establish_or_confirm_expected(&command, Some(expected))?;
-        store.ensure_live_binding()?;
-        gate.ensure_root_binding(layout.workspace_root(), fingerprint)
-            .map_err(WorkspaceStoreError::StateGate)?;
+        let mut store = Self::connect(
+            root,
+            layout.workspace_root(),
+            layout.state_root(),
+            layout.database_path(),
+            None,
+        )?;
+        schema::open_existing(&store.connection)?;
+        store.confirm_binding()?;
+        let updated = store.establish(&command, Some(expected))?;
+        store.confirm_binding()?;
+        gate.ensure_root_binding(layout.workspace_root(), fingerprint)?;
         if updated.id() != expected.id()
             || updated.location_id() != expected.location_id()
             || updated.root_fingerprint() != fingerprint
