@@ -586,6 +586,31 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn close_on_a_poisoned_lock_wakes_a_parked_worker() -> Result<(), String> {
+        let queue = QueueMailbox::<u8>::new();
+        let waiter_queue = queue.clone();
+        let waiter = thread::spawn(move || waiter_queue.wait_dequeue(at(1)));
+        // Time for the waiter to park. If it has not, it fails on the poisoned lock instead:
+        // the test then proves less, never something false.
+        thread::sleep(std::time::Duration::from_millis(50));
+
+        let poison_queue = queue.clone();
+        let poisoner = thread::spawn(move || {
+            let Ok(_guard) = poison_queue.inner.state.lock() else {
+                return;
+            };
+            std::panic::resume_unwind(Box::new("intentional queue poison"));
+        });
+        assert!(poisoner.join().is_err());
+        assert_eq!(queue.close(), Err(QueueRuntimeError::Poisoned));
+        assert!(matches!(
+            joined(waiter.join(), "poison waiter joined")?,
+            Err(QueueRuntimeError::Poisoned)
+        ));
+        Ok(())
+    }
+
     fn fill_work(
         queue: &QueueMailbox<u64>,
         attribution: QueueAttribution,

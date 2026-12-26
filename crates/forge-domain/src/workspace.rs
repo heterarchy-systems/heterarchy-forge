@@ -312,6 +312,12 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_root_and_revision_zero_are_rejected() {
+        assert!(WorkspaceRoot::from_canonical(PathBuf::from("relative/path")).is_err());
+        assert!(WorkspaceRevision::new(0).is_err());
+    }
+
+    #[test]
     fn root_binding_confirms_rebinds_or_rejects_without_io()
     -> Result<(), Box<dyn std::error::Error>> {
         let registered = workspace_with(
