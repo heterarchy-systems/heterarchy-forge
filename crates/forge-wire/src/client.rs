@@ -55,6 +55,8 @@ pub enum ForgeHttpServiceCode {
     AuthFailed,
     #[error("workspace confinement denied")]
     WorkspaceConfinementDenied,
+    #[error("workspace not registered")]
+    WorkspaceNotRegistered,
     #[error("stale revision")]
     StaleRevision,
     #[error("source conflict")]
@@ -78,6 +80,7 @@ impl ForgeHttpServiceCode {
             "UNKNOWN_OUTCOME" => Self::UnknownOutcome,
             "AUTH_FAILED" => Self::AuthFailed,
             "WORKSPACE_CONFINEMENT_DENIED" => Self::WorkspaceConfinementDenied,
+            "WORKSPACE_NOT_REGISTERED" => Self::WorkspaceNotRegistered,
             "STALE_REVISION" => Self::StaleRevision,
             "SOURCE_CONFLICT" => Self::SourceConflict,
             "RESYNC_REQUIRED" => Self::ResyncRequired,
@@ -95,6 +98,7 @@ impl ForgeHttpServiceCode {
             Self::UnknownOutcome => "UNKNOWN_OUTCOME",
             Self::AuthFailed => "AUTH_FAILED",
             Self::WorkspaceConfinementDenied => "WORKSPACE_CONFINEMENT_DENIED",
+            Self::WorkspaceNotRegistered => "WORKSPACE_NOT_REGISTERED",
             Self::StaleRevision => "STALE_REVISION",
             Self::SourceConflict => "SOURCE_CONFLICT",
             Self::ResyncRequired => "RESYNC_REQUIRED",

@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
-use forge_domain::{LocationId, LocationRevision, RegisteredLocation};
+use forge_domain::{LocationId, LocationRevision, RegisteredLocation, WorkspaceId};
 use forge_wire::ResolvedWorkspaceScope;
 use forge_workspace::WorkspaceLocator;
 
@@ -80,6 +80,16 @@ impl ForgeControlClient {
         self.submit(|response| ForgeControlRequest::WorkspaceInventory {
             location_id,
             expected_revision,
+            response,
+        })
+    }
+
+    pub fn find_workspace(
+        &self,
+        workspace_id: WorkspaceId,
+    ) -> Result<WorkspaceInventory, ControlClientError> {
+        self.submit(|response| ForgeControlRequest::FindWorkspace {
+            workspace_id,
             response,
         })
     }

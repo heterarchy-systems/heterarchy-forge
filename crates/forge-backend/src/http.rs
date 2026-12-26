@@ -231,6 +231,7 @@ fn reject(request_id: Option<Uuid>, error: &ForgeError) -> Response {
         ErrorCode::ForgeUnavailable
         | ErrorCode::WorkspaceRootConflict
         | ErrorCode::WorkspaceIdentityConflict
+        | ErrorCode::WorkspaceNotRegistered
         | ErrorCode::StaleRevision => StatusCode::CONFLICT,
     };
     (status, Json(reply)).into_response()

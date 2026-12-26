@@ -72,6 +72,7 @@ define_command_ops! {
     WorkspaceRegister => "workspace.register",
     WorkspaceRegistrationProbe => "workspace.registration_probe",
     WorkspaceInventory => "workspace.inventory",
+    WorkspaceFind => "workspace.find",
     LocationRegister => "location.register",
 }
 

@@ -31,6 +31,7 @@ rejected. `GET /api/v1/capability` lists the same operations.
 | `workspace.registration_probe` | `locator` | Read the current root fingerprint and registered identity without writing anything. |
 | `workspace.register` | `locator`, `proposed_workspace_id`, `expected_root_fingerprint`, `observed_at_ms` | Register the root, or reopen its existing registration. |
 | `workspace.inventory` | `location_id`, `expected_revision` | List registered root and direct-child Workspaces, plus diagnostics for broken ones. |
+| `workspace.find` | `workspace_id` | Find one Workspace in all enabled Locations; the reply has the inventory shape with one entry. |
 | `workspace.resolve` | `location_id`, `expected_revision`, `relative_root` | Return the current Workspace ID and revision. |
 
 `locator` is the lossless encoding
@@ -48,6 +49,13 @@ before using it.
 
 `workspace.inventory` omits folders that were never registered and reports
 corrupt, foreign or duplicate identities as `unavailable`.
+
+`workspace.find` prefers a registered match, then the error of an unavailable
+entry with that ID. Without either, it answers `WORKSPACE_NOT_REGISTERED` only
+if every enabled Location could be read, and `FORGE_UNAVAILABLE` otherwise.
+`workspace.resolve` answers `WORKSPACE_NOT_REGISTERED` for an unknown or
+disabled Location and for a folder without Forge state; an old Location
+revision is still `STALE_REVISION`.
 
 ### Location removal
 

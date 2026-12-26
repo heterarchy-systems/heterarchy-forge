@@ -7,7 +7,7 @@ use forge_control::{
     ForgeControlClient, RegisterLocationRequest, WorkspaceLocator, WorkspaceRegistrationRequest,
 };
 use forge_domain::{
-    LocationId, LocationRevision, LocationState, RegisteredLocation, TimestampMillis,
+    LocationId, LocationRevision, LocationState, RegisteredLocation, TimestampMillis, WorkspaceId,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,6 +42,10 @@ pub enum Command {
         location_id: LocationId,
         expected_revision: LocationRevision,
     },
+    WorkspaceFind {
+        request_id: Uuid,
+        workspace_id: WorkspaceId,
+    },
     WorkspaceRegister {
         request_id: Uuid,
         request: WorkspaceRegistrationRequest,
@@ -65,6 +69,7 @@ impl Command {
             | Self::LocationRegister { request_id, .. }
             | Self::LocationRemove { request_id, .. }
             | Self::WorkspaceInventory { request_id, .. }
+            | Self::WorkspaceFind { request_id, .. }
             | Self::WorkspaceRegister { request_id, .. }
             | Self::WorkspaceRegistrationProbe { request_id, .. }
             | Self::WorkspaceResolve { request_id, .. } => *request_id,
@@ -88,6 +93,7 @@ impl Command {
             Self::LocationList { .. }
             | Self::LocationRegister { .. }
             | Self::WorkspaceInventory { .. }
+            | Self::WorkspaceFind { .. }
             | Self::WorkspaceRegistrationProbe { .. }
             | Self::WorkspaceResolve { .. } => None,
         }
@@ -102,6 +108,7 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &Value) -> ParseR
     match op {
         CommandOp::LocationRemove => location_removal::parse(request_id, payload),
         CommandOp::WorkspaceInventory => registry::parse_workspace_inventory(request_id, payload),
+        CommandOp::WorkspaceFind => registry::parse_workspace_find(request_id, payload),
         CommandOp::WorkspaceRegister => registry::parse_workspace_register(request_id, payload),
         CommandOp::WorkspaceRegistrationProbe => {
             registry::parse_workspace_registration_probe(request_id, payload)
@@ -134,6 +141,9 @@ pub(crate) fn execute_on_bridge(
             expected_revision,
             ..
         } => registry::execute_workspace_inventory(client, location_id, expected_revision),
+        Command::WorkspaceFind { workspace_id, .. } => {
+            registry::execute_workspace_find(client, workspace_id)
+        }
         Command::WorkspaceRegister { request, .. } => {
             registry::execute_workspace_register(client, request)
         }

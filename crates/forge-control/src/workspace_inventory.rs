@@ -5,7 +5,10 @@
 
 use std::collections::HashMap;
 
-use forge_domain::{LocationId, LocationRevision, RegisteredWorkspace, WorkspaceId};
+use forge_domain::{
+    LocationId, LocationListLimit, LocationRevision, LocationState, RegisteredWorkspace,
+    WorkspaceId,
+};
 use forge_persistence::WorkspaceStore;
 use forge_wire::{MAX_WORKSPACE_CATALOG_ENTRIES, ResolvedWorkspaceScope};
 use forge_workspace::{WorkspaceCandidate, WorkspaceLocator, WorkspaceStateLayout};
@@ -164,6 +167,54 @@ impl ForgeControl {
             expected_revision,
             entries,
         ))
+    }
+
+    /// Find one registered Workspace by identity across every enabled Location
+    /// and return its Location's inventory reduced to that one entry.
+    ///
+    /// Another Location can report the same folder as a conflict (`/p` and
+    /// `/p/x` both enabled), so a diagnostic decides only after every Location
+    /// was read without a registered match.
+    pub fn find_registered_workspace(
+        &self,
+        workspace_id: WorkspaceId,
+    ) -> Result<WorkspaceInventory, ControlError> {
+        let unavailable =
+            |source| ControlError::with_source(ControlErrorCode::LocationUnavailable, source);
+        let locations = self.location_list().map_err(unavailable)?;
+        // shortcut: a full list page counts as truncated, so 100 or more listed
+        // Locations never prove absence; read further pages once that many exist.
+        let mut unread = u32::try_from(locations.len())
+            .map_or(true, |listed| listed >= LocationListLimit::DEFAULT.get())
+            .then(|| ControlError::new(ControlErrorCode::LocationUnavailable));
+        let mut diagnostic = None;
+        for location in locations {
+            if location.state() == LocationState::Disabled {
+                continue;
+            }
+            let mut inventory =
+                match self.registered_workspace_inventory(location.id(), location.revision()) {
+                    Ok(inventory) => inventory,
+                    Err(source) => {
+                        unread.get_or_insert(unavailable(source));
+                        continue;
+                    }
+                };
+            inventory
+                .entries
+                .retain(|entry| entry.known_workspace_id() == Some(workspace_id));
+            match inventory.entries.first() {
+                Some(WorkspaceInventoryEntry::Registered { .. }) => return Ok(inventory),
+                Some(WorkspaceInventoryEntry::Unavailable { code, .. }) => {
+                    diagnostic.get_or_insert(*code);
+                }
+                None => {}
+            }
+        }
+        Err(diagnostic
+            .map(ControlError::new)
+            .or(unread)
+            .unwrap_or_else(|| ControlError::new(ControlErrorCode::WorkspaceNotRegistered)))
     }
 }
 

@@ -60,6 +60,16 @@ async fn registration_probe_register_replay_and_fences_use_the_application_owner
     assert_eq!(status, 200, "{probe}");
     assert_eq!(probe["result"]["workspace"], Value::Null);
     assert!(!workspace_root.join(".heterarchy-forge").exists());
+    let (_, unregistered) = post_command(
+        address,
+        "workspace.resolve",
+        json!({
+            "location_id": location_id, "expected_revision": 1,
+            "relative_root": relative.to_string_lossy(),
+        }),
+    )
+    .await?;
+    assert_eq!(unregistered["error"]["code"], "WORKSPACE_NOT_REGISTERED");
     let proposed = Uuid::now_v7();
     let request = json!({
         "locator": locator.encode(), "proposed_workspace_id": proposed,

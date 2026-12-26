@@ -295,3 +295,67 @@ fn inventory_is_read_only_for_workspace_database_bytes() -> Result<(), Box<dyn s
     drop(active_store);
     fixture.cleanup()
 }
+
+#[test]
+fn find_prefers_the_registered_match_and_proves_absence_only_from_a_complete_read()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut fixture = fixture("find")?;
+    let outer_id = WorkspaceId::from_uuid(Uuid::from_u128(0x5001));
+    let nested_id = WorkspaceId::from_uuid(Uuid::from_u128(0x5002));
+    let nested_location = LocationId::from_uuid(Uuid::from_u128(0x50f1));
+    let missing_location = LocationId::from_uuid(Uuid::from_u128(0x50f2));
+    let missing_root = fixture.root.join("missing");
+    establish_workspace(&fixture, "outer", outer_id, fixture.location_id)?;
+    establish_workspace(&fixture, "nested", nested_id, nested_location)?;
+    fs::create_dir_all(&missing_root)?;
+    // Names order the read: the outer Location reports the nested Workspace as
+    // a conflict before its own Location is read.
+    for (id, name, selected_path) in [
+        (
+            nested_location,
+            "Nested Location",
+            fixture.location_root.join("nested"),
+        ),
+        (missing_location, "Missing Location", missing_root.clone()),
+    ] {
+        fixture
+            .control
+            .register_location(crate::RegisterLocationRequest {
+                id,
+                name: name.to_owned(),
+                selected_path,
+                observed_at: timestamp(3)?,
+            })?;
+    }
+    fs::remove_dir(&missing_root)?;
+
+    let found = fixture.control.find_registered_workspace(nested_id)?;
+    assert_eq!(found.location_id(), nested_location);
+    assert!(matches!(
+        found.entries(),
+        [WorkspaceInventoryEntry::Registered { workspace, .. }] if workspace.id() == nested_id
+    ));
+
+    let refusal = |control: &ForgeControl, workspace_id| {
+        control
+            .find_registered_workspace(workspace_id)
+            .err()
+            .map(|error| error.code())
+    };
+    let unknown_id = WorkspaceId::from_uuid(Uuid::from_u128(0x5003));
+    assert_eq!(
+        refusal(&fixture.control, unknown_id),
+        Some(ControlErrorCode::LocationUnavailable)
+    );
+
+    for id in [missing_location, fixture.location_id] {
+        let _ = fixture
+            .control
+            .location_remove(id, LocationRevision::INITIAL, timestamp(4)?)?;
+    }
+    assert_eq!(
+        refusal(&fixture.control, outer_id),
+        Some(ControlErrorCode::WorkspaceNotRegistered)
+    );
+    fixture.cleanup()
+}

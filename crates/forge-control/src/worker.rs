@@ -143,6 +143,12 @@ fn dispatch(control: &mut ForgeControl, request: ForgeControlRequest) {
             let _ = response
                 .send(control.registered_workspace_inventory(location_id, expected_revision));
         }
+        ForgeControlRequest::FindWorkspace {
+            workspace_id,
+            response,
+        } => {
+            let _ = response.send(control.find_registered_workspace(workspace_id));
+        }
         ForgeControlRequest::ResolveWorkspace {
             location_id,
             expected_revision,

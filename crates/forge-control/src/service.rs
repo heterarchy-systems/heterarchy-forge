@@ -1,6 +1,6 @@
 use forge_domain::{
-    LocationId, LocationListLimit, LocationRevision, RegisteredLocation, RegisteredWorkspace,
-    TimestampMillis,
+    LocationId, LocationListLimit, LocationRevision, LocationState, RegisteredLocation,
+    RegisteredWorkspace, TimestampMillis,
 };
 use forge_persistence::{GlobalRegistry, WorkspaceStore, WorkspaceStoreError};
 use forge_wire::ResolvedWorkspaceScope;
@@ -61,14 +61,30 @@ impl ForgeControl {
 
     /// Resolve a durable Workspace locator against the current Location
     /// revision, confined root, `SQLite` identity and root fingerprint.
+    /// An unknown or disabled Location and a folder without Forge state are
+    /// `WorkspaceNotRegistered`; a stale Location revision stays a conflict.
     pub fn resolve_workspace(
         &self,
         location_id: LocationId,
         expected_revision: LocationRevision,
         locator: &WorkspaceLocator,
     ) -> Result<ResolvedWorkspaceScope, ControlError> {
-        self.inspect_resolved_workspace(location_id, expected_revision, locator)
-            .map(|(scope, _)| scope)
+        let location = self
+            .locations
+            .get_location(location_id)
+            .map_err(map_location_error)?;
+        if location.is_none_or(|location| {
+            location.revision() == expected_revision && location.state() == LocationState::Disabled
+        }) {
+            return Err(ControlError::new(ControlErrorCode::WorkspaceNotRegistered));
+        }
+        match self.inspect_resolved_workspace(location_id, expected_revision, locator) {
+            Ok((scope, _)) => Ok(scope),
+            Err(error) if error.code() == ControlErrorCode::WorkspaceNotInitialized => {
+                Err(ControlError::new(ControlErrorCode::WorkspaceNotRegistered))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn inspect_resolved_workspace(

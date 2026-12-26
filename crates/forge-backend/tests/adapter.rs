@@ -604,6 +604,7 @@ async fn capability_and_health_shape() -> Result<(), Box<dyn std::error::Error>>
         "workspace.register",
         "workspace.registration_probe",
         "workspace.inventory",
+        "workspace.find",
         "location.register",
     ]
     .map(|op| serde_json::json!({"op": op, "session_bound": false}));

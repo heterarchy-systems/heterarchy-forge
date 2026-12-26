@@ -21,6 +21,7 @@ pub enum ControlErrorCode {
     WorkspaceRootConflict = 1105,
     WorkspaceSchemaOutdated = 1106,
     WorkspaceSchemaTooNew = 1107,
+    WorkspaceNotRegistered = 1108,
     PersistenceFailure = 1300,
     CommittedButUnconfirmed = 1301,
     CapacityExceeded = 1400,
@@ -44,6 +45,7 @@ impl ControlErrorCode {
             Self::WorkspaceRootConflict => "CONTROL_WORKSPACE_ROOT_CONFLICT",
             Self::WorkspaceSchemaOutdated => "CONTROL_WORKSPACE_SCHEMA_OUTDATED",
             Self::WorkspaceSchemaTooNew => "CONTROL_WORKSPACE_SCHEMA_TOO_NEW",
+            Self::WorkspaceNotRegistered => "CONTROL_WORKSPACE_NOT_REGISTERED",
             Self::PersistenceFailure => "CONTROL_PERSISTENCE_FAILURE",
             Self::CommittedButUnconfirmed => "CONTROL_COMMITTED_BUT_UNCONFIRMED",
             Self::CapacityExceeded => "CONTROL_CAPACITY_EXCEEDED",
@@ -68,6 +70,7 @@ impl ControlErrorCode {
             Self::WorkspaceRootConflict => "the Workspace root no longer matches",
             Self::WorkspaceSchemaOutdated => "the Workspace schema is outdated and unsupported",
             Self::WorkspaceSchemaTooNew => "the Workspace schema is newer than this Forge supports",
+            Self::WorkspaceNotRegistered => "the Workspace is not registered",
             Self::PersistenceFailure => "durable persistence failed",
             Self::CommittedButUnconfirmed => {
                 "durable commit completed but could not be revalidated"
@@ -191,7 +194,8 @@ impl ControlErrorCode {
             | Self::WorkspaceIdentityConflict
             | Self::WorkspaceRootConflict
             | Self::WorkspaceSchemaOutdated
-            | Self::WorkspaceSchemaTooNew => ControlErrorCategory::WorkspaceState,
+            | Self::WorkspaceSchemaTooNew
+            | Self::WorkspaceNotRegistered => ControlErrorCategory::WorkspaceState,
             Self::LocationRevisionConflict | Self::WorkspaceRevisionConflict => {
                 ControlErrorCategory::RevisionConflict
             }
@@ -213,7 +217,8 @@ impl ControlErrorCode {
             Self::WorkerClosed | Self::WorkerShuttingDown => ControlRecoveryAction::Reconnect,
             Self::LocationNotFound
             | Self::LocationRevisionConflict
-            | Self::WorkspaceRevisionConflict => ControlRecoveryAction::RefreshWorkspace,
+            | Self::WorkspaceRevisionConflict
+            | Self::WorkspaceNotRegistered => ControlRecoveryAction::RefreshWorkspace,
             Self::LocationUnavailable
             | Self::WorkspaceNotInitialized
             | Self::WorkspaceStateUnavailable

@@ -15,6 +15,7 @@ pub enum ErrorCode {
     AuthFailed,
     WorkspaceRootConflict,
     WorkspaceIdentityConflict,
+    WorkspaceNotRegistered,
     StaleRevision,
     UnknownOutcome,
     InvalidInput,
@@ -28,6 +29,7 @@ impl ErrorCode {
             Self::AuthFailed => "AUTH_FAILED",
             Self::WorkspaceRootConflict => "WORKSPACE_ROOT_CONFLICT",
             Self::WorkspaceIdentityConflict => "WORKSPACE_IDENTITY_CONFLICT",
+            Self::WorkspaceNotRegistered => "WORKSPACE_NOT_REGISTERED",
             Self::StaleRevision => "STALE_REVISION",
             Self::UnknownOutcome => "UNKNOWN_OUTCOME",
             Self::InvalidInput => "INVALID_INPUT",
@@ -177,6 +179,7 @@ impl ForgeError {
             ControlErrorCode::InvalidInput => ErrorCode::InvalidInput,
             ControlErrorCode::WorkspaceRootConflict => ErrorCode::WorkspaceRootConflict,
             ControlErrorCode::WorkspaceIdentityConflict => ErrorCode::WorkspaceIdentityConflict,
+            ControlErrorCode::WorkspaceNotRegistered => ErrorCode::WorkspaceNotRegistered,
             ControlErrorCode::LocationRevisionConflict
             | ControlErrorCode::WorkspaceRevisionConflict => ErrorCode::StaleRevision,
             ControlErrorCode::CapacityExceeded => ErrorCode::CapacityExceeded,

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use forge_control::{ForgeControlClient, RegisterLocationRequest};
-use forge_domain::LocationId;
+use forge_domain::{LocationId, WorkspaceId};
 
 use crate::error::{ForgeError, ReadbackHint};
 
@@ -46,6 +46,33 @@ pub(super) fn execute_workspace_inventory(
     let inventory = client
         .workspace_inventory(location_id, expected_revision)
         .map_err(|error| ForgeError::from_control_client_error(&error))?;
+    Ok(inventory_json(&inventory))
+}
+
+pub(super) fn parse_workspace_find(request_id: Uuid, payload: &Value) -> ParseResult {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        workspace_id: Uuid,
+    }
+    let body: Body = super::parse_body(payload, "workspace.find payload is invalid")?;
+    Ok(Command::WorkspaceFind {
+        request_id,
+        workspace_id: WorkspaceId::from_uuid(body.workspace_id),
+    })
+}
+
+pub(super) fn execute_workspace_find(
+    client: &ForgeControlClient,
+    workspace_id: WorkspaceId,
+) -> Result<Value, ForgeError> {
+    let inventory = client
+        .find_workspace(workspace_id)
+        .map_err(|error| ForgeError::from_control_client_error(&error))?;
+    Ok(inventory_json(&inventory))
+}
+
+fn inventory_json(inventory: &forge_control::WorkspaceInventory) -> Value {
     let entries = inventory.entries().iter().map(|entry| match entry {
         forge_control::WorkspaceInventoryEntry::Registered { scope, workspace, display_name } => json!({
             "status": "registered", "locator": scope.locator().encode(),
@@ -53,11 +80,11 @@ pub(super) fn execute_workspace_inventory(
         }),
         forge_control::WorkspaceInventoryEntry::Unavailable { locator, code, known_workspace_id } => json!({
             "status": "unavailable", "locator": locator.encode(),
-            "reason": code.as_str(), "known_workspace_id": known_workspace_id.map(forge_domain::WorkspaceId::into_uuid),
+            "reason": code.as_str(), "known_workspace_id": known_workspace_id.map(WorkspaceId::into_uuid),
         }),
     }).collect::<Vec<_>>();
-    Ok(json!({ "location_id": inventory.location_id().into_uuid(),
-        "location_revision": inventory.location_revision().get(), "entries": entries }))
+    json!({ "location_id": inventory.location_id().into_uuid(),
+        "location_revision": inventory.location_revision().get(), "entries": entries })
 }
 
 pub(super) fn parse_workspace_register(request_id: Uuid, payload: &Value) -> ParseResult {

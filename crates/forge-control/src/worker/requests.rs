@@ -1,6 +1,6 @@
 use std::sync::mpsc::SyncSender;
 
-use forge_domain::{LocationId, LocationRevision, RegisteredLocation};
+use forge_domain::{LocationId, LocationRevision, RegisteredLocation, WorkspaceId};
 use forge_wire::ResolvedWorkspaceScope;
 use forge_workspace::WorkspaceLocator;
 use heterarchy_orchestration_policy::ServiceClass;
@@ -42,6 +42,10 @@ pub(super) enum ForgeControlRequest {
         expected_revision: LocationRevision,
         response: Response<WorkspaceInventory>,
     },
+    FindWorkspace {
+        workspace_id: WorkspaceId,
+        response: Response<WorkspaceInventory>,
+    },
     ResolveWorkspace {
         location_id: LocationId,
         expected_revision: LocationRevision,
@@ -54,7 +58,9 @@ impl ForgeControlRequest {
     /// Queue partition of the request, derived only from its own identity.
     pub(super) const fn attribution(&self) -> QueueAttribution {
         match self {
-            Self::LocationList { .. } | Self::RegisterLocation { .. } => QueueAttribution::Global,
+            Self::LocationList { .. }
+            | Self::RegisterLocation { .. }
+            | Self::FindWorkspace { .. } => QueueAttribution::Global,
             Self::LocationRemove { id, .. } => QueueAttribution::Location(*id),
             Self::RegisterWorkspace { request, .. } => {
                 QueueAttribution::Location(request.locator().location_id())
@@ -78,6 +84,7 @@ impl ForgeControlRequest {
             | Self::RegisterWorkspace { .. }
             | Self::ProbeWorkspaceRegistration { .. }
             | Self::WorkspaceInventory { .. }
+            | Self::FindWorkspace { .. }
             | Self::ResolveWorkspace { .. } => ServiceClass::Interactive,
         }
     }
@@ -91,7 +98,9 @@ impl ForgeControlRequest {
             }
             Self::RegisterWorkspace { response, .. } => send_shutting_down(&response),
             Self::ProbeWorkspaceRegistration { response, .. } => send_shutting_down(&response),
-            Self::WorkspaceInventory { response, .. } => send_shutting_down(&response),
+            Self::WorkspaceInventory { response, .. } | Self::FindWorkspace { response, .. } => {
+                send_shutting_down(&response);
+            }
             Self::ResolveWorkspace { response, .. } => send_shutting_down(&response),
         }
     }
