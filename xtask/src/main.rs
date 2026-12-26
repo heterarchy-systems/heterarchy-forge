@@ -182,6 +182,8 @@ fn ci(root: &Path) -> Result<(), String> {
 
 fn check(root: &Path) -> Result<(), String> {
     cargo(root, &["check", "--locked", "--workspace", "--all-targets"])?;
+    // Test targets turn on dev-dependency features such as `test-support`; only this run compiles what ships.
+    cargo(root, &["check", "--locked", "--workspace"])?;
     cargo(
         root,
         &[
