@@ -15,7 +15,9 @@ pub(super) fn read_private(path: &Path) -> Result<Vec<u8>, RelocationError> {
         || m.uid() != rustix::process::getuid().as_raw()
         || m.len() > 65536
     {
-        return Err(RelocationError::Conflict("unsafe relocation plan"));
+        return Err(RelocationError::Conflict(
+            "unsafe relocation plan or journal",
+        ));
     }
     let mut bytes = Vec::new();
     let descriptor = open(

@@ -3,14 +3,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use forge_domain::{LocationId, LocationRevision, RegisteredLocation, WorkspaceId};
-use forge_wire::ResolvedWorkspaceScope;
-use forge_workspace::WorkspaceLocator;
+use forge_wire::{ResolvedWorkspaceScope, WorkspaceLocator};
 
 use super::queue_timestamp_micros;
 use super::requests::{ControlClientError, ForgeControlRequest, Response};
-use crate::error::{ControlError, ControlErrorCode};
 use crate::queue::{QueueEnqueueError, QueueMailbox};
 use crate::service::RegisterLocationRequest;
+use crate::{ControlError, ControlErrorCode};
 use crate::{
     WorkspaceInventory, WorkspaceRegistrationOutcome, WorkspaceRegistrationProbe,
     WorkspaceRegistrationRequest,
@@ -120,7 +119,7 @@ impl ForgeControlClient {
         let class = request.service_class();
         let attribution = request.attribution();
         self.queue
-            .try_enqueue_attribution(attribution, class, request, queue_timestamp_micros())
+            .try_enqueue(attribution, class, request, queue_timestamp_micros())
             .map_err(|error| map_queue_enqueue_error(&error))?;
         // An admitted request whose reply is lost has an unknown outcome.
         receiver

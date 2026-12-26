@@ -4,7 +4,7 @@ pub mod error;
 pub mod scope;
 
 pub use error::{
-    ControlError, ControlErrorCategory, ControlErrorCode, ControlErrorDetails, ControlErrorView,
-    ControlOperationOutcome, ControlRecoveryAction,
+    ControlError, ControlErrorCategory, ControlErrorCode, ControlErrorDetails,
+    ControlRecoveryAction,
 };
-pub use scope::{MAX_WORKSPACE_CATALOG_ENTRIES, ResolvedWorkspaceScope};
+pub use scope::ResolvedWorkspaceScope;

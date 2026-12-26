@@ -17,9 +17,7 @@ pub(super) fn workspace_registration_readback_hint(
     ReadbackHint::WorkspaceRegistration {
         locator: request.locator().encode(),
         proposed_workspace_id: request.proposed_workspace_id().into_uuid(),
-        expected_root_fingerprint: super::encode_hex(
-            request.expected_root_fingerprint().as_bytes(),
-        ),
+        expected_root_fingerprint: super::encode_fingerprint(request.expected_root_fingerprint()),
     }
 }
 
@@ -98,18 +96,11 @@ pub(super) fn parse_workspace_register(request_id: Uuid, payload: &Value) -> Par
     }
     let body: Body = super::parse_body(payload, "workspace.register payload is invalid")?;
     let locator = decode_registration_locator(&body.locator)?;
-    if body.expected_root_fingerprint.len() != 32 {
-        return Err(ForgeError::invalid_input(
-            "root fingerprint must be 32 hex characters",
-        ));
-    }
-    let bytes = super::decode_hex(&body.expected_root_fingerprint)?;
-    let bytes = <[u8; 16]>::try_from(bytes.as_slice())
-        .map_err(|_| ForgeError::invalid_input("root fingerprint is invalid"))?;
+    let fingerprint = super::decode_fingerprint(&body.expected_root_fingerprint)?;
     let request = forge_control::WorkspaceRegistrationRequest::new(
         locator,
         forge_domain::WorkspaceId::from_uuid(body.proposed_workspace_id),
-        forge_domain::WorkspaceRootFingerprint::from_bytes(bytes),
+        fingerprint,
         decode_timestamp(body.observed_at_ms)?,
     )
     .map_err(|_| ForgeError::invalid_input("proposed Workspace identity is invalid"))?;
@@ -146,7 +137,7 @@ pub(super) fn execute_workspace_registration_probe(
         .map_err(|error| ForgeError::from_control_client_error(&error))?;
     Ok(json!({
         "locator": probe.locator.encode(),
-        "root_fingerprint": super::encode_hex(probe.root_fingerprint.as_bytes()),
+        "root_fingerprint": super::encode_fingerprint(probe.root_fingerprint),
         "workspace": probe.workspace.as_ref().map(registration_workspace_json),
         "observation": "current_state_not_historical_receipt",
     }))
@@ -187,7 +178,7 @@ fn registration_workspace_json(workspace: &forge_domain::RegisteredWorkspace) ->
         "workspace_revision": workspace.revision().get(),
         "location_id": workspace.location_id().into_uuid(),
         "root_path_base64": URL_SAFE_NO_PAD.encode(workspace.root().as_path().as_os_str().as_bytes()),
-        "root_fingerprint": super::encode_hex(workspace.root_fingerprint().as_bytes()),
+        "root_fingerprint": super::encode_fingerprint(workspace.root_fingerprint()),
         "created_at_ms": workspace.created_at().get(),
         "updated_at_ms": workspace.updated_at().get(),
     })

@@ -1,13 +1,12 @@
 use std::sync::mpsc::SyncSender;
 
 use forge_domain::{LocationId, LocationRevision, RegisteredLocation, WorkspaceId};
-use forge_wire::ResolvedWorkspaceScope;
-use forge_workspace::WorkspaceLocator;
+use forge_wire::{ResolvedWorkspaceScope, WorkspaceLocator};
 use heterarchy_orchestration_policy::ServiceClass;
 
-use crate::error::{ControlError, ControlErrorCode};
 use crate::queue::QueueAttribution;
 use crate::service::RegisterLocationRequest;
+use crate::{ControlError, ControlErrorCode};
 use crate::{
     WorkspaceInventory, WorkspaceRegistrationOutcome, WorkspaceRegistrationProbe,
     WorkspaceRegistrationRequest,

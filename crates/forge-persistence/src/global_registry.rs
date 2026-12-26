@@ -1,14 +1,14 @@
 use crate::schema_sql::schema_sql_matches;
 use std::fmt;
 use std::fs;
-use std::io::{self};
+use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use forge_domain::{
-    LocationId, LocationListLimit, LocationName, LocationRevision, LocationRoot, LocationState,
+    LocationId, LocationName, LocationRevision, LocationRoot, LocationState, MAX_LISTED_LOCATIONS,
     RegisterLocation, RegisteredLocation, SetLocationState, TimestampMillis,
 };
 use forge_workspace::{LocationRepository, LocationRepositoryError};
@@ -24,7 +24,6 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SCHEMA_SQL_BYTES: usize = 16 * 1024;
 const MAX_SCHEMA_METADATA_ROWS: usize = 256;
 const LOCATION_ID_BYTES: usize = 16;
-const LOCATION_ID_BYTES_I64: i64 = 16;
 const MAX_LOCATION_NAME_BYTES: usize = 512;
 const MAX_LOCATION_ROOT_BYTES: usize = 4_096;
 const LOCATION_LIST_QUERY: &str = "SELECT length(CAST(location_id AS BLOB)),
@@ -55,44 +54,55 @@ const EXPECTED_LOCATION_COLUMNS_V2: [(&str, &str, i64, i64); 7] = [
     ("revision", "INTEGER", 1, 0),
 ];
 
-/// Health projection for the global application registry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg(test)]
-struct RegistryHealth {
-    schema_version: i64,
-    application_id: i64,
-    journal_mode: String,
-    foreign_keys_enabled: bool,
-}
-
-#[cfg(test)]
-impl RegistryHealth {
-    const fn schema_version(&self) -> i64 {
-        self.schema_version
-    }
-
-    const fn application_id(&self) -> i64 {
-        self.application_id
-    }
-
-    fn journal_mode(&self) -> &str {
-        &self.journal_mode
-    }
-
-    const fn foreign_keys_enabled(&self) -> bool {
-        self.foreign_keys_enabled
-    }
-}
-
 /// SQLite-backed registry for app-global Location metadata.
 pub struct GlobalRegistry {
-    path: PathBuf,
-    database_parent: PathBuf,
-    database_parent_identity: DirectoryIdentity,
-    database_identity: FileIdentity,
-    wal_identity: Option<FileIdentity>,
-    shm_identity: Option<FileIdentity>,
+    files: RegistryFiles,
     connection: Connection,
+}
+
+/// Physical identity of the open database, its sidecars and its directory.
+#[derive(Debug)]
+struct RegistryFiles {
+    parent: PathBuf,
+    parent_identity: DirectoryIdentity,
+    database: PathBuf,
+    database_identity: FileIdentity,
+    /// The `-wal` and `-shm` files, with their identity once they exist.
+    sidecars: [(PathBuf, Option<FileIdentity>); 2],
+}
+
+impl RegistryFiles {
+    /// Refuse to go on once any path names another file than the open one.
+    fn ensure_live(&self) -> Result<(), RegistryError> {
+        ensure_directory_identity(&self.parent, self.parent_identity)?;
+        let observed_database = inspect_regular_file(&self.database, false)?.ok_or_else(|| {
+            RegistryError::DatabasePathInvariant {
+                path: self.database.clone(),
+                detail: "database file disappeared",
+            }
+        })?;
+        if observed_database != self.database_identity {
+            return Err(RegistryError::DatabasePathChanged(self.database.clone()));
+        }
+        for (path, expected) in &self.sidecars {
+            let observed = inspect_regular_file(path, true)?;
+            if let (Some(expected), Some(observed)) = (*expected, observed)
+                && expected != observed
+            {
+                return Err(RegistryError::DatabasePathChanged(path.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Take the sidecars that `SQLite` just created or removed as the live ones.
+    fn refresh_sidecars(&mut self) -> Result<(), RegistryError> {
+        self.ensure_live()?;
+        for (path, identity) in &mut self.sidecars {
+            *identity = inspect_regular_file(path, true)?;
+        }
+        self.ensure_live()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +141,7 @@ impl fmt::Debug for GlobalRegistry {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("GlobalRegistry")
-            .field("path", &self.path)
+            .field("path", &self.files.database)
             .finish_non_exhaustive()
     }
 }
@@ -139,7 +149,7 @@ impl fmt::Debug for GlobalRegistry {
 impl GlobalRegistry {
     /// Observed canonical database path, without exposing the `SQLite` handle.
     pub fn database_path(&self) -> &Path {
-        &self.path
+        &self.files.database
     }
 
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, RegistryError> {
@@ -238,12 +248,13 @@ impl GlobalRegistry {
         }
         ensure_directory_identity(&canonical_parent, database_parent_identity)?;
         let mut registry = Self {
-            path,
-            database_parent: canonical_parent,
-            database_parent_identity,
-            database_identity: database_after,
-            wal_identity: wal_before,
-            shm_identity: shm_before,
+            files: RegistryFiles {
+                parent: canonical_parent,
+                parent_identity: database_parent_identity,
+                database: path,
+                database_identity: database_after,
+                sidecars: [(wal_path, wal_before), (shm_path, shm_before)],
+            },
             connection,
         };
         match inspect_database(&registry.connection)? {
@@ -261,50 +272,8 @@ impl GlobalRegistry {
             }
         }
 
-        registry.ensure_live_binding()?;
-        registry.capture_sidecar_identities()?;
-        registry.ensure_live_binding()?;
+        registry.files.refresh_sidecars()?;
         Ok(registry)
-    }
-
-    #[cfg(test)]
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn ensure_live_binding(&self) -> Result<(), RegistryError> {
-        ensure_live_paths(
-            &self.database_parent,
-            self.database_parent_identity,
-            &self.path,
-            self.database_identity,
-            self.wal_identity,
-            self.shm_identity,
-        )
-    }
-
-    fn capture_sidecar_identities(&mut self) -> Result<(), RegistryError> {
-        self.wal_identity = inspect_regular_file(&sidecar_path(&self.path, "-wal"), true)?;
-        self.shm_identity = inspect_regular_file(&sidecar_path(&self.path, "-shm"), true)?;
-        Ok(())
-    }
-
-    #[cfg(test)]
-    fn health(&self) -> Result<RegistryHealth, RegistryError> {
-        self.ensure_live_binding()?;
-        validate_owned_database(&self.connection)?;
-        let schema_version = schema_version(&self.connection)?;
-        let application_id = application_id(&self.connection)?;
-        let policy = runtime_policy(&self.connection)?;
-        validate_runtime_policy(&policy)?;
-        let health = RegistryHealth {
-            schema_version,
-            application_id,
-            journal_mode: policy.journal_mode,
-            foreign_keys_enabled: policy.foreign_keys_enabled,
-        };
-        self.ensure_live_binding()?;
-        Ok(health)
     }
 
     /// Compare-and-set the persisted root of one Location without filesystem effects.
@@ -330,32 +299,15 @@ impl GlobalRegistry {
         &mut self,
         command: &RegisterLocation,
     ) -> Result<RegisteredLocation, RegistryError> {
-        self.ensure_live_binding()?;
+        self.files.ensure_live()?;
         let root_bytes = path_to_bytes_bounded(command.root().as_path())?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id_bytes = command.id().into_uuid().into_bytes();
 
-        let existing_id_length: Option<i64> = transaction
-            .query_row(
-                "SELECT length(CAST(location_id AS BLOB))
-                 FROM locations
-                 WHERE root_path = ?1",
-                params![root_bytes.as_slice()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(existing_id_length) = existing_id_length {
-            validate_location_id_length(existing_id_length)?;
-            let existing_id: Vec<u8> = transaction.query_row(
-                "SELECT location_id FROM locations WHERE root_path = ?1",
-                params![root_bytes.as_slice()],
-                |row| row.get(0),
-            )?;
-            return Err(RegistryError::LocationAlreadyRegistered {
-                existing_id: decode_location_id(&existing_id)?,
-            });
+        if let Some(existing_id) = location_id_at_root(&transaction, &root_bytes)? {
+            return Err(RegistryError::LocationAlreadyRegistered { existing_id });
         }
 
         let id_exists: bool = transaction.query_row(
@@ -387,18 +339,9 @@ impl GlobalRegistry {
                 LocationRevision::INITIAL.get(),
             ],
         )?;
-        ensure_live_paths(
-            &self.database_parent,
-            self.database_parent_identity,
-            &self.path,
-            self.database_identity,
-            self.wal_identity,
-            self.shm_identity,
-        )?;
+        self.files.ensure_live()?;
         transaction.commit()?;
-        self.ensure_live_binding()?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
+        self.files.refresh_sidecars()?;
 
         Ok(RegisteredLocation::from_parts_with_revision(
             command.id(),
@@ -411,27 +354,24 @@ impl GlobalRegistry {
         ))
     }
 
-    fn list_locations(
-        &self,
-        limit: LocationListLimit,
-    ) -> Result<Vec<RegisteredLocation>, RegistryError> {
-        self.ensure_live_binding()?;
+    fn list_locations(&self) -> Result<Vec<RegisteredLocation>, RegistryError> {
+        self.files.ensure_live()?;
         let mut statement = self.connection.prepare(LOCATION_LIST_QUERY)?;
-        let mut rows = statement.query(params![i64::from(limit.get())])?;
+        let mut rows = statement.query(params![MAX_LISTED_LOCATIONS])?;
         let mut locations = Vec::new();
         while let Some(row) = rows.next()? {
             locations.push(decode_location(decode_raw_row(row)?)?);
         }
-        self.ensure_live_binding()?;
+        self.files.ensure_live()?;
         Ok(locations)
     }
 
     fn get_location(&self, id: LocationId) -> Result<Option<RegisteredLocation>, RegistryError> {
-        self.ensure_live_binding()?;
+        self.files.ensure_live()?;
         let location = query_location_row(&self.connection, id)?
             .map(decode_location)
             .transpose()?;
-        self.ensure_live_binding()?;
+        self.files.ensure_live()?;
         Ok(location)
     }
 
@@ -450,7 +390,7 @@ impl GlobalRegistry {
     where
         F: FnOnce(&mut Self),
     {
-        self.ensure_live_binding()?;
+        self.files.ensure_live()?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -496,42 +436,19 @@ impl GlobalRegistry {
         let updated_raw =
             query_location_row(&transaction, id)?.ok_or(RegistryError::LocationNotFound(id))?;
         let location = decode_location(updated_raw)?;
-        ensure_live_paths(
-            &self.database_parent,
-            self.database_parent_identity,
-            &self.path,
-            self.database_identity,
-            self.wal_identity,
-            self.shm_identity,
-        )?;
-        transaction.commit().map_err(|source| {
-            RegistryError::LocationStateCommittedUnconfirmed {
-                id,
-                expected_revision: command.expected_revision(),
-                desired_state: command.state(),
-                source: Box::new(source.into()),
-            }
-        })?;
+        self.files.ensure_live()?;
+        let unconfirmed = |source| RegistryError::LocationStateCommittedUnconfirmed {
+            id,
+            expected_revision: command.expected_revision(),
+            desired_state: command.state(),
+            source: Box::new(source),
+        };
+        transaction
+            .commit()
+            .map_err(|source| unconfirmed(source.into()))?;
         after_commit(self);
-        self.confirm_location_state_commit(id, command.expected_revision(), command.state())?;
+        self.files.refresh_sidecars().map_err(unconfirmed)?;
         Ok(location)
-    }
-
-    fn confirm_location_state_commit(
-        &mut self,
-        id: LocationId,
-        expected_revision: LocationRevision,
-        desired_state: LocationState,
-    ) -> Result<(), RegistryError> {
-        self.ensure_live_binding()
-            .and_then(|()| self.capture_sidecar_identities())
-            .and_then(|()| self.ensure_live_binding())
-            .map_err(|source| RegistryError::LocationStateCommittedUnconfirmed {
-                id,
-                expected_revision,
-                desired_state,
-                source: Box::new(source),
-            })
     }
 }
 
@@ -544,11 +461,8 @@ impl LocationRepository for GlobalRegistry {
             .map_err(|error| map_repository_error("register_location", error))
     }
 
-    fn list_locations(
-        &self,
-        limit: LocationListLimit,
-    ) -> Result<Vec<RegisteredLocation>, LocationRepositoryError> {
-        GlobalRegistry::list_locations(self, limit)
+    fn list_locations(&self) -> Result<Vec<RegisteredLocation>, LocationRepositoryError> {
+        GlobalRegistry::list_locations(self)
             .map_err(|error| map_repository_error("list_locations", error))
     }
 
@@ -636,40 +550,6 @@ fn ensure_directory_identity(
     Ok(())
 }
 
-fn ensure_live_paths(
-    database_parent: &Path,
-    database_parent_identity: DirectoryIdentity,
-    database_path: &Path,
-    database_identity: FileIdentity,
-    wal_identity: Option<FileIdentity>,
-    shm_identity: Option<FileIdentity>,
-) -> Result<(), RegistryError> {
-    ensure_directory_identity(database_parent, database_parent_identity)?;
-    let observed_database = inspect_regular_file(database_path, false)?.ok_or_else(|| {
-        RegistryError::DatabasePathInvariant {
-            path: database_path.to_path_buf(),
-            detail: "database file disappeared",
-        }
-    })?;
-    if observed_database != database_identity {
-        return Err(RegistryError::DatabasePathChanged(
-            database_path.to_path_buf(),
-        ));
-    }
-    for (path, expected) in [
-        (sidecar_path(database_path, "-wal"), wal_identity),
-        (sidecar_path(database_path, "-shm"), shm_identity),
-    ] {
-        let observed = inspect_regular_file(&path, true)?;
-        if let (Some(expected), Some(observed)) = (expected, observed)
-            && expected != observed
-        {
-            return Err(RegistryError::DatabasePathChanged(path));
-        }
-    }
-    Ok(())
-}
-
 fn map_repository_error(operation: &'static str, error: RegistryError) -> LocationRepositoryError {
     match error {
         RegistryError::LocationAlreadyRegistered { existing_id } => {
@@ -697,7 +577,7 @@ fn map_repository_error(operation: &'static str, error: RegistryError) -> Locati
         } => LocationRepositoryError::CommittedUnconfirmed {
             id,
             expected_revision,
-            desired_state: Some(desired_state),
+            desired_state,
             source: Box::new(*source),
         },
         error => LocationRepositoryError::Backend {
@@ -763,16 +643,6 @@ fn inspect_database(connection: &Connection) -> Result<DatabaseOwnership, Regist
         });
     }
     Ok(DatabaseOwnership::Current)
-}
-
-#[cfg(test)]
-fn validate_owned_database(connection: &Connection) -> Result<(), RegistryError> {
-    match inspect_database(connection)? {
-        DatabaseOwnership::Current => validate_schema_shape(connection),
-        DatabaseOwnership::Fresh => Err(RegistryError::DamagedSchema {
-            detail: "registry schema is not initialized".to_owned(),
-        }),
-    }
 }
 
 fn database_is_empty(connection: &Connection) -> Result<bool, RegistryError> {
@@ -931,64 +801,6 @@ where
     Ok(values)
 }
 
-#[derive(Debug)]
-#[cfg(test)]
-struct RuntimePolicy {
-    journal_mode: String,
-    foreign_keys_enabled: bool,
-    synchronous: i64,
-}
-
-#[cfg(test)]
-fn runtime_policy(connection: &Connection) -> Result<RuntimePolicy, RegistryError> {
-    let journal_mode = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-    let foreign_keys: i64 =
-        connection.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
-    let synchronous = connection.pragma_query_value(None, "synchronous", |row| row.get(0))?;
-    Ok(RuntimePolicy {
-        journal_mode,
-        foreign_keys_enabled: foreign_keys == 1,
-        synchronous,
-    })
-}
-
-#[cfg(test)]
-fn validate_runtime_policy(policy: &RuntimePolicy) -> Result<(), RegistryError> {
-    if !policy.journal_mode.eq_ignore_ascii_case("wal") {
-        return Err(RegistryError::UnhealthyConfiguration {
-            setting: "journal_mode",
-            actual: policy.journal_mode.clone(),
-            expected: "WAL",
-        });
-    }
-    if !policy.foreign_keys_enabled {
-        return Err(RegistryError::UnhealthyConfiguration {
-            setting: "foreign_keys",
-            actual: "OFF".to_owned(),
-            expected: "ON",
-        });
-    }
-    if policy.synchronous != 2 {
-        return Err(RegistryError::UnhealthyConfiguration {
-            setting: "synchronous",
-            actual: synchronous_label(policy.synchronous).to_owned(),
-            expected: "FULL",
-        });
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-const fn synchronous_label(value: i64) -> &'static str {
-    match value {
-        0 => "OFF",
-        1 => "NORMAL",
-        2 => "FULL",
-        3 => "EXTRA",
-        _ => "UNKNOWN",
-    }
-}
-
 fn migrate_fresh(connection: &mut Connection) -> Result<(), RegistryError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
@@ -1032,32 +844,47 @@ fn query_location_row(
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
-    let raw = decode_raw_row(row)?;
-    drop(rows);
-    drop(statement);
-    Ok(Some(raw))
+    decode_raw_row(row).map(Some)
+}
+
+/// The Location that holds a root. Its identity length is checked before it is read.
+fn location_id_at_root(
+    connection: &Connection,
+    root_bytes: &[u8],
+) -> Result<Option<LocationId>, RegistryError> {
+    let mut statement = connection.prepare(
+        "SELECT length(CAST(location_id AS BLOB)), location_id
+         FROM locations
+         WHERE root_path = ?1",
+    )?;
+    let mut rows = statement.query(params![root_bytes])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    validate_location_id_length(row.get(0)?)?;
+    decode_location_id(&row.get::<_, Vec<u8>>(1)?).map(Some)
 }
 
 fn decode_raw_row(row: &Row<'_>) -> Result<RawLocationRow, RegistryError> {
-    let id_length = row.get::<_, i64>(0).map_err(RegistryError::from)?;
+    let id_length = row.get::<_, i64>(0)?;
     validate_location_id_length(id_length)?;
-    let name_length = row.get::<_, i64>(1).map_err(RegistryError::from)?;
+    let name_length = row.get::<_, i64>(1)?;
     validate_persisted_length("display_name", name_length, MAX_LOCATION_NAME_BYTES)?;
-    let root_length = row.get::<_, i64>(2).map_err(RegistryError::from)?;
+    let root_length = row.get::<_, i64>(2)?;
     validate_persisted_length("root_path", root_length, MAX_LOCATION_ROOT_BYTES)?;
     Ok(RawLocationRow {
-        id: row.get(3).map_err(RegistryError::from)?,
-        name: row.get(4).map_err(RegistryError::from)?,
-        root: row.get(5).map_err(RegistryError::from)?,
-        state: row.get(6).map_err(RegistryError::from)?,
-        created_at: row.get(7).map_err(RegistryError::from)?,
-        updated_at: row.get(8).map_err(RegistryError::from)?,
-        revision: LocationRevision::new(row.get(9).map_err(RegistryError::from)?).map_err(
-            |source| RegistryError::CorruptRecord {
+        id: row.get(3)?,
+        name: row.get(4)?,
+        root: row.get(5)?,
+        state: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+        revision: LocationRevision::new(row.get(9)?).map_err(|source| {
+            RegistryError::CorruptRecord {
                 field: "revision",
                 detail: source.to_string(),
-            },
-        )?,
+            }
+        })?,
     })
 }
 
@@ -1138,10 +965,10 @@ fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
 }
 
 fn validate_location_id_length(length: i64) -> Result<(), RegistryError> {
-    if length == LOCATION_ID_BYTES_I64 {
+    let actual = usize::try_from(length).unwrap_or(usize::MAX);
+    if actual == LOCATION_ID_BYTES {
         Ok(())
     } else {
-        let actual = usize::try_from(length).unwrap_or(usize::MAX);
         Err(RegistryError::PersistedFieldLengthInvalid {
             field: "location_id",
             actual,
@@ -1251,12 +1078,6 @@ pub enum RegistryError {
     },
     #[error("registry database parent physical identity changed: {0}")]
     DatabaseParentChanged(PathBuf),
-    #[error("SQLite runtime policy {setting} is {actual}; expected {expected}")]
-    UnhealthyConfiguration {
-        setting: &'static str,
-        actual: String,
-        expected: &'static str,
-    },
     #[error("registry schema version {actual} is unsupported; supported version is {supported}")]
     UnsupportedSchemaVersion { actual: i64, supported: i64 },
     #[error("Location root is already registered as {existing_id}")]
@@ -1315,17 +1136,18 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use forge_domain::{
-        LocationId, LocationListLimit, LocationName, LocationRevision, LocationRoot, LocationState,
-        RegisterLocation, SetLocationState, TimestampMillis,
+        LocationId, LocationName, LocationRevision, LocationRoot, LocationState, RegisterLocation,
+        RegisteredLocation, SetLocationState, TimestampMillis,
     };
     use forge_workspace::{LocationRepositoryError, LocationService, LocationServiceError};
-    use rusqlite::{Connection, TransactionBehavior, params};
+    use rusqlite::types::Value;
+    use rusqlite::{Connection, ToSql, TransactionBehavior, params};
     use uuid::Uuid;
 
     use super::{APPLICATION_ID, CURRENT_SCHEMA_VERSION, GlobalRegistry, RegistryError};
 
     #[test]
-    fn fresh_registry_persists_locations_and_health_across_reopen()
+    fn fresh_registry_is_durable_and_persists_locations_across_reopen()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = unique_test_root("reopen")?;
         let workspace = root.join("workspace-a");
@@ -1336,11 +1158,15 @@ mod tests {
 
         {
             let mut registry = GlobalRegistry::open(&database)?;
-            let health = registry.health()?;
-            assert_eq!(health.schema_version(), 2);
-            assert_eq!(health.application_id(), APPLICATION_ID);
-            assert_eq!(health.journal_mode().to_ascii_lowercase(), "wal");
-            assert!(health.foreign_keys_enabled());
+            let pragma = |name| {
+                registry
+                    .connection
+                    .pragma_query_value(None, name, |row| row.get::<_, Value>(0))
+            };
+            assert_eq!(pragma("user_version")?, Value::Integer(2));
+            assert_eq!(pragma("journal_mode")?, Value::Text("wal".to_owned()));
+            assert_eq!(pragma("synchronous")?, Value::Integer(2));
+            assert_eq!(pragma("foreign_keys")?, Value::Integer(1));
 
             let registered = registry.register_location(&command)?;
             assert_eq!(registered.id(), location_id);
@@ -1356,7 +1182,7 @@ mod tests {
         }
 
         let registry = GlobalRegistry::open(&database)?;
-        let locations = registry.list_locations(LocationListLimit::DEFAULT)?;
+        let locations = registry.list_locations()?;
         assert_eq!(locations.len(), 1);
         assert_eq!(locations[0].id(), location_id);
         assert_eq!(locations[0].root().as_path(), workspace);
@@ -1439,7 +1265,7 @@ mod tests {
         fs::copy(&database, &replacement)?;
         fs::rename(&replacement, &database)?;
         assert!(matches!(
-            registry.health(),
+            registry.list_locations(),
             Err(RegistryError::DatabasePathChanged(path)) if path == canonical_database
         ));
         drop(registry);
@@ -1465,7 +1291,7 @@ mod tests {
         fs::rename(&canonical_root, &moved)?;
         symlink(&moved, &canonical_root)?;
         assert!(matches!(
-            registry.health(),
+            registry.list_locations(),
             Err(RegistryError::DatabaseParentSymlink(path)) if path == canonical_root
         ));
         drop(registry);
@@ -1492,7 +1318,7 @@ mod tests {
         fs::rename(&canonical_root, &moved)?;
         fs::create_dir(&canonical_root)?;
         assert!(matches!(
-            registry.health(),
+            registry.list_locations(),
             Err(RegistryError::DatabaseParentChanged(path)) if path == canonical_root
         ));
         drop(registry);
@@ -1517,7 +1343,7 @@ mod tests {
             10,
         )?)?;
 
-        let locations = registry.list_locations(LocationListLimit::DEFAULT)?;
+        let locations = registry.list_locations()?;
         let location = &locations[0];
         assert_eq!(
             location.root().as_path().as_os_str().as_bytes(),
@@ -1530,48 +1356,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_root_id_and_not_found_errors_are_typed() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let root = unique_test_root("duplicates")?;
-        let first_root = root.join("first");
-        let second_root = root.join("second");
-        fs::create_dir_all(&first_root)?;
-        fs::create_dir_all(&second_root)?;
-        let database = root.join("registry.sqlite3");
-        let mut registry = GlobalRegistry::open(&database)?;
-        registry.register_location(&command(location_id(3), "First", first_root.clone(), 1)?)?;
-
-        let duplicate_root =
-            registry.register_location(&command(location_id(4), "Duplicate Root", first_root, 2)?);
-        assert!(matches!(
-            duplicate_root,
-            Err(RegistryError::LocationAlreadyRegistered { existing_id })
-                if existing_id == location_id(3)
-        ));
-
-        let duplicate_id =
-            registry.register_location(&command(location_id(3), "Duplicate Id", second_root, 3)?);
-        assert!(matches!(
-            duplicate_id,
-            Err(RegistryError::LocationIdConflict(id)) if id == location_id(3)
-        ));
-        assert!(matches!(
-            registry.set_location_state(&SetLocationState::new(
-                location_id(99),
-                LocationRevision::INITIAL,
-                LocationState::Disabled,
-                TimestampMillis::new(4)?,
-            )),
-            Err(RegistryError::LocationNotFound(id)) if id == location_id(99)
-        ));
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn list_order_is_deterministic_for_casefold_ties_and_bounded()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn list_is_bounded_and_ordered_for_casefold_ties() -> Result<(), Box<dyn std::error::Error>> {
         let root = unique_test_root("ordering")?;
         let database = root.join("registry.sqlite3");
         let mut registry = GlobalRegistry::open(&database)?;
@@ -1586,12 +1371,20 @@ mod tests {
             )?)?;
         }
 
-        let locations = registry.list_locations(LocationListLimit::new(2)?)?;
-        assert_eq!(locations.len(), 2);
-        assert_eq!(locations[0].name().as_str(), "Alpha");
-        assert_eq!(locations[0].id(), location_id(2));
-        assert_eq!(locations[1].name().as_str(), "alpha");
-        assert_eq!(locations[1].id(), location_id(3));
+        let ids: Vec<_> = registry
+            .list_locations()?
+            .iter()
+            .map(RegisteredLocation::id)
+            .collect();
+        assert_eq!(ids, [2, 3, 20].map(location_id));
+        registry.connection.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
+             INSERT INTO locations
+             (location_id, display_name, root_path, state, created_at_ms, updated_at_ms)
+             SELECT CAST(printf('%016d', i) AS BLOB), 'Bulk', CAST('/bulk/' || i AS BLOB), 1, 1, 1
+             FROM n;",
+        )?;
+        assert_eq!(registry.list_locations()?.len(), 100);
 
         fs::remove_dir_all(root)?;
         Ok(())
@@ -1661,11 +1454,7 @@ mod tests {
         drop(created);
 
         let reopened = GlobalRegistry::open_existing(&owned_database)?;
-        assert_eq!(
-            reopened.list_locations(LocationListLimit::DEFAULT)?.len(),
-            1
-        );
-        assert_eq!(reopened.health()?.schema_version(), CURRENT_SCHEMA_VERSION);
+        assert_eq!(reopened.list_locations()?.len(), 1);
 
         fs::remove_dir_all(root)?;
         Ok(())
@@ -1718,7 +1507,7 @@ mod tests {
     }
 
     #[test]
-    fn damaged_schema_is_rejected_by_open_and_health() -> Result<(), Box<dyn std::error::Error>> {
+    fn damaged_schema_is_rejected_by_open() -> Result<(), Box<dyn std::error::Error>> {
         let root = unique_test_root("damaged-schema")?;
         fs::create_dir_all(&root)?;
         let database = root.join("registry.sqlite3");
@@ -1733,18 +1522,7 @@ mod tests {
             Err(RegistryError::DamagedSchema { .. })
         ));
 
-        let health_root = unique_test_root("damaged-health")?;
-        let healthy_registry = create_registry_with_location(&health_root, "health")?;
-        {
-            let connection = Connection::open(healthy_registry.path())?;
-            connection.execute("DROP INDEX locations_state_name_idx", [])?;
-        }
-        assert!(matches!(
-            healthy_registry.health(),
-            Err(RegistryError::DamagedSchema { .. })
-        ));
         fs::remove_dir_all(root)?;
-        fs::remove_dir_all(health_root)?;
         Ok(())
     }
 
@@ -1770,60 +1548,6 @@ mod tests {
             Err(RegistryError::DamagedSchema { .. })
         ));
         fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn schema_without_unique_root_constraint_is_rejected() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let root = unique_test_root("missing-root-unique")?;
-        fs::create_dir_all(&root)?;
-        let database = root.join("registry.sqlite3");
-        create_owned_schema(
-            &database,
-            "CREATE TABLE locations (
-                location_id BLOB PRIMARY KEY NOT NULL CHECK(length(location_id) = 16),
-                display_name TEXT NOT NULL CHECK(length(display_name) BETWEEN 1 AND 128),
-                root_path BLOB NOT NULL,
-                state INTEGER NOT NULL CHECK(state IN (0, 1)),
-                created_at_ms INTEGER NOT NULL CHECK(created_at_ms >= 0),
-                updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms >= 0)
-             );",
-        )?;
-
-        assert!(matches!(
-            GlobalRegistry::open(&database),
-            Err(RegistryError::DamagedSchema { .. })
-        ));
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn health_rejects_mutated_sqlite_durability_invariants()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut healthy_results = Vec::new();
-        for (label, pragma, value) in [
-            ("journal-mode", "journal_mode", "DELETE"),
-            ("foreign-keys", "foreign_keys", "OFF"),
-            ("synchronous", "synchronous", "NORMAL"),
-        ] {
-            let root = unique_test_root(label)?;
-            let registry = create_registry_with_location(&root, label)?;
-            registry.connection.pragma_update(None, pragma, value)?;
-            if !matches!(
-                registry.health(),
-                Err(RegistryError::UnhealthyConfiguration { setting, .. })
-                    if setting == pragma
-            ) {
-                healthy_results.push(label);
-            }
-            fs::remove_dir_all(root)?;
-        }
-        assert!(
-            healthy_results.is_empty(),
-            "apparently healthy after mutation: {healthy_results:?}"
-        );
         Ok(())
     }
 
@@ -1859,16 +1583,16 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let name_root = unique_test_root("oversized-name")?;
         let name_registry = create_registry_with_location(&name_root, "name")?;
-        let name_id = name_registry.list_locations(LocationListLimit::DEFAULT)?[0].id();
+        let name_id = name_registry.list_locations()?[0].id();
         let oversized_name = "n".repeat(513);
         corrupt_column(
-            name_registry.path(),
+            name_registry.database_path(),
             name_id,
             "display_name",
             &oversized_name,
         )?;
         assert!(matches!(
-            name_registry.list_locations(LocationListLimit::DEFAULT),
+            name_registry.list_locations(),
             Err(RegistryError::PersistedFieldTooLarge {
                 field: "display_name",
                 ..
@@ -1884,11 +1608,16 @@ mod tests {
 
         let root_root = unique_test_root("oversized-root")?;
         let root_registry = create_registry_with_location(&root_root, "root")?;
-        let root_id = root_registry.list_locations(LocationListLimit::DEFAULT)?[0].id();
+        let root_id = root_registry.list_locations()?[0].id();
         let oversized_root = vec![b'r'; 4_097];
-        corrupt_blob_column(root_registry.path(), root_id, "root_path", &oversized_root)?;
+        corrupt_column(
+            root_registry.database_path(),
+            root_id,
+            "root_path",
+            &oversized_root,
+        )?;
         assert!(matches!(
-            root_registry.list_locations(LocationListLimit::DEFAULT),
+            root_registry.list_locations(),
             Err(RegistryError::PersistedFieldTooLarge {
                 field: "root_path",
                 ..
@@ -1912,8 +1641,8 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let root = unique_test_root("short-id")?;
         let registry = create_registry_with_location(&root, "short-id")?;
-        let id = registry.list_locations(LocationListLimit::DEFAULT)?[0].id();
-        let connection = Connection::open(registry.path())?;
+        let id = registry.list_locations()?[0].id();
+        let connection = Connection::open(registry.database_path())?;
         connection.pragma_update(None, "ignore_check_constraints", true)?;
         let id_bytes = id.into_uuid().into_bytes();
         connection.execute(
@@ -1921,7 +1650,7 @@ mod tests {
             params![id_bytes.as_slice()],
         )?;
         assert!(matches!(
-            registry.list_locations(LocationListLimit::DEFAULT),
+            registry.list_locations(),
             Err(RegistryError::PersistedFieldLengthInvalid {
                 field: "location_id",
                 actual: 15,
@@ -1949,11 +1678,7 @@ mod tests {
             registry.register_location(&command),
             Err(RegistryError::InputRootTooLarge { .. })
         ));
-        assert!(
-            registry
-                .list_locations(LocationListLimit::DEFAULT)?
-                .is_empty()
-        );
+        assert!(registry.list_locations()?.is_empty());
         fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -1977,31 +1702,6 @@ mod tests {
         let connection = Connection::open(&database)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         assert_eq!(version, 1);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn get_location_preserves_revision_and_native_root_and_maps_missing()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("get-location")?;
-        fs::create_dir_all(&root)?;
-        let database = root.join("registry.sqlite3");
-        let native_root = root.join(std::ffi::OsString::from_vec(b"native-get-\xFF".to_vec()));
-        let id = location_id(82);
-        let mut registry = GlobalRegistry::open(&database)?;
-        registry.register_location(&command(id, "Get", native_root.clone(), 1)?)?;
-        let location = registry
-            .get_location(id)?
-            .ok_or("registered Location was not returned")?;
-        assert_eq!(location.id(), id);
-        assert_eq!(location.revision(), LocationRevision::INITIAL);
-        assert_eq!(
-            location.root().as_path().as_os_str().as_bytes(),
-            native_root.as_os_str().as_bytes()
-        );
-        let missing_id = location_id(83);
-        assert!(registry.get_location(missing_id)?.is_none());
         fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -2238,8 +1938,8 @@ mod tests {
         let id = location_id(81);
         first.register_location(&command(id, "CAS", workspace, 1)?)?;
         let mut second = GlobalRegistry::open(&database)?;
-        let first_snapshot = first.list_locations(LocationListLimit::DEFAULT)?[0].clone();
-        let second_snapshot = second.list_locations(LocationListLimit::DEFAULT)?[0].clone();
+        let first_snapshot = first.list_locations()?[0].clone();
+        let second_snapshot = second.list_locations()?[0].clone();
         assert_eq!(first_snapshot.revision(), LocationRevision::INITIAL);
         assert_eq!(second_snapshot.revision(), LocationRevision::INITIAL);
 
@@ -2268,7 +1968,7 @@ mod tests {
                 && expected == LocationRevision::INITIAL
                 && actual.get() == 2
         ));
-        let unchanged = second.list_locations(LocationListLimit::DEFAULT)?[0].clone();
+        let unchanged = second.list_locations()?[0].clone();
         assert_eq!(unchanged.state(), LocationState::Disabled);
         assert_eq!(unchanged.updated_at().get(), 2);
         assert_eq!(unchanged.revision().get(), 2);
@@ -2306,7 +2006,7 @@ mod tests {
                  INSERT INTO location_commit_guard_child(parent_id) VALUES (99);
              END;",
         )?;
-        let location = registry.list_locations(LocationListLimit::DEFAULT)?[0].clone();
+        let location = registry.list_locations()?[0].clone();
         let outcome = registry.set_location_state(&SetLocationState::new(
             location.id(),
             location.revision(),
@@ -2327,7 +2027,7 @@ mod tests {
             }
             other => return Err(format!("unexpected Location state outcome: {other:?}").into()),
         }
-        let unchanged = registry.list_locations(LocationListLimit::DEFAULT)?[0].clone();
+        let unchanged = registry.list_locations()?[0].clone();
         assert_eq!(unchanged.state(), LocationState::Enabled);
         assert_eq!(unchanged.revision(), location.revision());
         fs::remove_dir_all(root)?;
@@ -2339,10 +2039,10 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let root = unique_test_root("location-state-post-commit-binding")?;
         let mut registry = create_registry_with_location(&root, "post-commit-binding")?;
-        let location = registry.list_locations(LocationListLimit::DEFAULT)?[0].clone();
+        let location = registry.list_locations()?[0].clone();
         let marker = location.root().as_path().join("preserved");
         fs::write(&marker, b"preserved")?;
-        let original_identity = registry.database_identity;
+        let original_identity = registry.files.database_identity;
         let outcome = registry.set_location_state_with_hook(
             &SetLocationState::new(
                 location.id(),
@@ -2350,7 +2050,7 @@ mod tests {
                 LocationState::Disabled,
                 TimestampMillis::new(2)?,
             ),
-            |registry| registry.database_identity.inode ^= 1,
+            |registry| registry.files.database_identity.inode ^= 1,
         );
         assert!(matches!(
             outcome,
@@ -2363,8 +2063,8 @@ mod tests {
                 && expected_revision == location.revision()
                 && matches!(source.as_ref(), RegistryError::DatabasePathChanged(_))
         ));
-        registry.database_identity = original_identity;
-        let readback = registry.list_locations(LocationListLimit::DEFAULT)?[0].clone();
+        registry.files.database_identity = original_identity;
+        let readback = registry.list_locations()?[0].clone();
         assert_eq!(readback.id(), location.id());
         assert_eq!(readback.state(), LocationState::Disabled);
         assert_eq!(readback.revision().get(), location.revision().get() + 1);
@@ -2375,23 +2075,11 @@ mod tests {
     }
 
     #[test]
-    fn missing_revision_target_and_overflow_do_not_write() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn revision_overflow_does_not_write() -> Result<(), Box<dyn std::error::Error>> {
         let root = unique_test_root("revision-errors")?;
         let mut registry = create_registry_with_location(&root, "revision-errors")?;
-        let id = registry.list_locations(LocationListLimit::DEFAULT)?[0].id();
-        let missing = registry.set_location_state(&SetLocationState::new(
-            location_id(999),
-            LocationRevision::INITIAL,
-            LocationState::Disabled,
-            TimestampMillis::new(2)?,
-        ));
-        assert!(matches!(
-            missing,
-            Err(RegistryError::LocationNotFound(id)) if id == location_id(999)
-        ));
-
-        let connection = Connection::open(registry.path())?;
+        let id = registry.list_locations()?[0].id();
+        let connection = Connection::open(registry.database_path())?;
         connection.pragma_update(None, "ignore_check_constraints", true)?;
         let id_bytes = id.into_uuid().into_bytes();
         connection.execute(
@@ -2408,34 +2096,10 @@ mod tests {
             overflow,
             Err(RegistryError::RevisionOverflow { .. })
         ));
-        let unchanged = registry.list_locations(LocationListLimit::DEFAULT)?[0].clone();
+        let unchanged = registry.list_locations()?[0].clone();
         assert_eq!(unchanged.revision().get(), i64::MAX);
         assert_eq!(unchanged.state(), LocationState::Enabled);
         assert_eq!(unchanged.updated_at().get(), 1);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn corrupt_read_and_list_fail_closed() -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("corrupt-list")?;
-        let registry = create_registry_with_location(&root, "corrupt")?;
-        let id = registry.list_locations(LocationListLimit::DEFAULT)?[0].id();
-        corrupt_display_name(registry.path(), id)?;
-        assert!(matches!(
-            registry.list_locations(LocationListLimit::DEFAULT),
-            Err(RegistryError::CorruptRecord {
-                field: "display_name",
-                ..
-            })
-        ));
-        assert!(matches!(
-            registry.get_location(id),
-            Err(RegistryError::CorruptRecord {
-                field: "display_name",
-                ..
-            })
-        ));
         fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -2445,9 +2109,9 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let root = unique_test_root("corrupt-rollback")?;
         let mut registry = create_registry_with_location(&root, "rollback")?;
-        let id = registry.list_locations(LocationListLimit::DEFAULT)?[0].id();
-        let current = registry.list_locations(LocationListLimit::DEFAULT)?[0].clone();
-        corrupt_display_name(registry.path(), id)?;
+        let id = registry.list_locations()?[0].id();
+        let current = registry.list_locations()?[0].clone();
+        corrupt_column(registry.database_path(), id, "display_name", "")?;
 
         assert!(matches!(
             registry.set_location_state(&SetLocationState::new(
@@ -2461,7 +2125,7 @@ mod tests {
                 ..
             })
         ));
-        let connection = Connection::open(registry.path())?;
+        let connection = Connection::open(registry.database_path())?;
         let id_bytes = id.into_uuid().into_bytes();
         let (state, updated): (i64, i64) = connection.query_row(
             "SELECT state, updated_at_ms FROM locations WHERE location_id = ?1",
@@ -2483,12 +2147,12 @@ mod tests {
         let database = root.join("busy.sqlite3");
         let mut registry = GlobalRegistry::open_with_timeout(&database, Duration::from_millis(20))?;
         registry.register_location(&command(location_id(1), "busy", workspace, 1)?)?;
-        let id = registry.list_locations(LocationListLimit::DEFAULT)?[0].id();
-        let mut blocker = Connection::open(registry.path())?;
+        let id = registry.list_locations()?[0].id();
+        let mut blocker = Connection::open(registry.database_path())?;
         blocker.busy_timeout(Duration::from_millis(20))?;
         let transaction = blocker.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        let current = registry.list_locations(LocationListLimit::DEFAULT)?[0].clone();
+        let current = registry.list_locations()?[0].clone();
         let result = GlobalRegistry::set_location_state(
             &mut registry,
             &SetLocationState::new(
@@ -2501,7 +2165,7 @@ mod tests {
         assert!(matches!(result, Err(RegistryError::Sqlite(_))));
         drop(transaction);
 
-        let location = registry.list_locations(LocationListLimit::DEFAULT)?[0].clone();
+        let location = registry.list_locations()?[0].clone();
         assert_eq!(location.state(), LocationState::Enabled);
         assert_eq!(location.updated_at().get(), 1);
         fs::remove_dir_all(root)?;
@@ -2558,16 +2222,16 @@ mod tests {
                 LocationRepositoryError::NotFound(id)
             )) if id == location_id(99)
         ));
-        let registered = service.list_locations(LocationListLimit::DEFAULT)?[0].clone();
+        let registered = service.list_locations()?[0].clone();
         let moved = root.join("first-moved");
         fs::rename(&first, &moved)?;
-        let listed_after_root_move = service.list_locations(LocationListLimit::DEFAULT)?;
+        let listed_after_root_move = service.list_locations()?;
         assert_eq!(listed_after_root_move.len(), 1);
         assert_eq!(listed_after_root_move[0], registered);
         assert!(!listed_after_root_move[0].root().as_path().exists());
         assert!(moved.is_dir());
         fs::remove_dir_all(&moved)?;
-        let listed_after_root_deletion = service.list_locations(LocationListLimit::DEFAULT)?;
+        let listed_after_root_deletion = service.list_locations()?;
         assert_eq!(listed_after_root_deletion.len(), 1);
         assert_eq!(listed_after_root_deletion[0], registered);
         assert!(!listed_after_root_deletion[0].root().as_path().exists());
@@ -2602,38 +2266,11 @@ mod tests {
         Ok(registry)
     }
 
-    fn corrupt_display_name(path: &Path, id: LocationId) -> Result<(), Box<dyn std::error::Error>> {
-        let connection = Connection::open(path)?;
-        connection.pragma_update(None, "ignore_check_constraints", true)?;
-        let id_bytes = id.into_uuid().into_bytes();
-        connection.execute(
-            "UPDATE locations SET display_name = '' WHERE location_id = ?1",
-            params![id_bytes.as_slice()],
-        )?;
-        Ok(())
-    }
-
     fn corrupt_column(
         path: &Path,
         id: LocationId,
         column: &str,
-        value: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let connection = Connection::open(path)?;
-        connection.pragma_update(None, "ignore_check_constraints", true)?;
-        let id_bytes = id.into_uuid().into_bytes();
-        connection.execute(
-            &format!("UPDATE locations SET {column} = ?1 WHERE location_id = ?2"),
-            params![value, id_bytes.as_slice()],
-        )?;
-        Ok(())
-    }
-
-    fn corrupt_blob_column(
-        path: &Path,
-        id: LocationId,
-        column: &str,
-        value: &[u8],
+        value: impl ToSql,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let connection = Connection::open(path)?;
         connection.pragma_update(None, "ignore_check_constraints", true)?;

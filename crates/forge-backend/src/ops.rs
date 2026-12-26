@@ -8,6 +8,7 @@ use forge_control::{
 };
 use forge_domain::{
     LocationId, LocationRevision, LocationState, RegisteredLocation, TimestampMillis, WorkspaceId,
+    WorkspaceRootFingerprint,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,7 +21,6 @@ mod registry;
 mod workspace_catalog;
 
 pub use forge_wire::ops::CommandOp;
-use forge_wire::ops::encode_hex;
 
 /// One typed command ready for the bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +100,6 @@ impl Command {
     }
 }
 
-/// Decode failure while parsing one typed command payload.
 pub type ParseResult = Result<Command, ForgeError>;
 
 /// Parse one typed command from the envelope op + payload.
@@ -193,10 +192,24 @@ fn decode_location_revision(value: i64) -> Result<LocationRevision, ForgeError> 
 }
 
 fn decode_timestamp(value: i64) -> Result<TimestampMillis, ForgeError> {
-    forge_wire::ops::decode_timestamp(value)
-        .map_err(|error| ForgeError::invalid_input(error.message()))
+    TimestampMillis::new(value).map_err(|_| ForgeError::invalid_input("timestamp is invalid"))
 }
 
-fn decode_hex(value: &str) -> Result<Vec<u8>, ForgeError> {
-    forge_wire::ops::decode_hex(value).map_err(|error| ForgeError::invalid_input(error.message()))
+fn encode_fingerprint(fingerprint: WorkspaceRootFingerprint) -> String {
+    format!("{:032x}", u128::from_be_bytes(fingerprint.into_bytes()))
+}
+
+fn decode_fingerprint(value: &str) -> Result<WorkspaceRootFingerprint, ForgeError> {
+    if value.len() != 32 {
+        return Err(ForgeError::invalid_input(
+            "root fingerprint must be 32 hex characters",
+        ));
+    }
+    // `from_str_radix` alone would accept a leading plus sign.
+    if !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(ForgeError::invalid_input("hex encoding is invalid"));
+    }
+    u128::from_str_radix(value, 16)
+        .map(|bits| WorkspaceRootFingerprint::from_bytes(bits.to_be_bytes()))
+        .map_err(|_| ForgeError::invalid_input("hex encoding is invalid"))
 }

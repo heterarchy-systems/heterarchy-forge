@@ -15,7 +15,6 @@ use thiserror::Error;
 /// Held from successful acquisition until process exit or explicit drop.
 #[derive(Debug)]
 pub struct ServeFence {
-    path: PathBuf,
     /// The locked descriptor itself is the fence, so it must stay owned for
     /// the process lifetime.
     descriptor: OwnedFd,
@@ -45,10 +44,7 @@ impl ServeFence {
             source,
         })?;
         match flock(&descriptor, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => Ok(Self {
-                path: fence_path,
-                descriptor,
-            }),
+            Ok(()) => Ok(Self { descriptor }),
             Err(source) if source == Errno::AGAIN || source == Errno::WOULDBLOCK => {
                 Err(ServeFenceError::Busy {
                     path: registry_path.to_path_buf(),
@@ -59,10 +55,6 @@ impl ServeFence {
                 source,
             }),
         }
-    }
-
-    pub const fn path(&self) -> &PathBuf {
-        &self.path
     }
 }
 
@@ -116,13 +108,11 @@ mod tests {
             "a second serve fence must fail closed while the first is live"
         );
         drop(first);
-        let second = ServeFence::acquire(&registry)?;
-        assert_eq!(
-            second.path(),
-            &registry.with_extension("sqlite3.serve-lock"),
+        drop(ServeFence::acquire(&registry)?);
+        assert!(
+            registry.with_extension("sqlite3.serve-lock").exists(),
             "the fence lives on its own sidecar lock file"
         );
-        drop(second);
 
         fs::remove_dir_all(&root)?;
         Ok(())
@@ -144,27 +134,6 @@ mod tests {
         drop(ServeFence::acquire(&registry)?);
 
         drop(copy);
-        fs::remove_dir_all(&root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn the_fence_never_conflicts_with_a_live_sqlite_registry_connection()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "heterarchy-forge-serve-fence-sqlite-{}",
-            uuid::Uuid::now_v7()
-        ));
-        fs::create_dir_all(&root)?;
-        let registry = root.join("registry.sqlite3");
-        let connection = rusqlite::Connection::open(&registry)?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.execute_batch("CREATE TABLE t (x)")?;
-
-        let fence = ServeFence::acquire(&registry)?;
-        drop(fence);
-
-        drop(connection);
         fs::remove_dir_all(&root)?;
         Ok(())
     }

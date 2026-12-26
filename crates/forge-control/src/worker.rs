@@ -6,9 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use forge_domain::TimestampMillis;
 use heterarchy_orchestration_policy::TimestampMicros;
 
-use crate::error::{ControlError, ControlErrorCode};
 use crate::queue::{QueueDequeue, QueueMailbox, QueueRuntimeError};
 use crate::service::ForgeControl;
+use crate::{ControlError, ControlErrorCode};
 
 mod client;
 mod requests;

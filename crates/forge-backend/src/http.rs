@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -29,9 +29,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::auth::IssuerAuth;
-use crate::bridge::ControlBridge;
-use crate::bridge::{BridgeOutcome, CommandExecutor};
+use crate::bridge::{CommandExecutor, ControlBridge};
 use crate::config::BackendConfig;
 use crate::envelope::{Reply, RequestEnvelope};
 use crate::error::{ErrorCode, ForgeError};
@@ -62,7 +60,6 @@ pub struct LiveRuntimeHandles {
 #[derive(Debug, Clone)]
 pub struct AppState {
     config: Arc<BackendConfig>,
-    issuer: Arc<IssuerAuth>,
     executor: Arc<dyn CommandExecutor>,
     runtime: LiveRuntimeHandles,
     ready_probe: Arc<tokio::sync::Semaphore>,
@@ -82,7 +79,6 @@ impl AppState {
         runtime: LiveRuntimeHandles,
     ) -> Self {
         Self {
-            issuer: Arc::new(config.issuer_auth().clone()),
             phase: Arc::new(std::sync::RwLock::new(ShutdownPhase::Admitting)),
             shutdown: CancellationToken::new(),
             server_task: Arc::new(tokio::sync::Mutex::new(shutdown::OwnedServer::default())),
@@ -193,7 +189,7 @@ pub fn assemble(
     control: &forge_control::ForgeControlClient,
     runtime_instance: Uuid,
 ) -> Result<AppState, std::io::Error> {
-    let bridge = ControlBridge::start(control, &config)?;
+    let bridge = ControlBridge::start(control)?;
     Ok(AppState::new(
         config,
         Arc::new(bridge),
@@ -215,7 +211,7 @@ fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), Box<Response>>
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
-    if !state.issuer.verify_bearer(bearer) {
+    if !state.config.issuer_auth().verify_bearer(bearer) {
         return Err(Box::new(reject(None, &ForgeError::auth_failed())));
     }
     Ok(())
@@ -369,7 +365,7 @@ async fn capability(State(state): State<AppState>) -> Response {
 async fn commands(
     State(state): State<AppState>,
     headers: HeaderMap,
-    PathOp { op }: PathOp,
+    uri: Uri,
     body: Result<Json<RequestEnvelope>, JsonRejection>,
 ) -> Response {
     if let Err(response) = authorize(&state, &headers) {
@@ -382,7 +378,7 @@ async fn commands(
         }
     };
     let request_id = envelope.request_id;
-    if !envelope.version_ok() {
+    if envelope.forge_api != crate::config::FORGE_API_VERSION {
         return reject(
             Some(request_id),
             &ForgeError::invalid_input(format!(
@@ -392,13 +388,14 @@ async fn commands(
         );
     }
     // Canonical op resolution: URL op must equal the body op, pre-admission.
+    let op = uri.path().rsplit('/').next().unwrap_or_default();
     if envelope.op != op {
         return reject(
             Some(request_id),
             &ForgeError::invalid_input("URL op and body op must match"),
         );
     }
-    let Some(op_code) = CommandOp::parse(op.as_str()) else {
+    let Some(op_code) = CommandOp::parse(op) else {
         return reject(
             Some(request_id),
             &ForgeError::invalid_input(format!("unsupported op {op}")),
@@ -421,47 +418,16 @@ async fn commands(
     };
     let deadline = state.config().command_deadline();
     match tokio::time::timeout(deadline, receiver).await {
-        Ok(Ok(BridgeOutcome::Completed(result))) => match result {
-            Ok(result) => ok(request_id, result),
-            Err(error) if error.code() == ErrorCode::UnknownOutcome => {
-                let error = error.with_readback(readback);
-                reject(Some(request_id), &error)
-            }
-            Err(error) => reject(Some(request_id), &error),
-        },
+        Ok(Ok(Ok(result))) => ok(request_id, result),
+        Ok(Ok(Err(error))) if error.code() == ErrorCode::UnknownOutcome => {
+            reject(Some(request_id), &error.with_readback(readback))
+        }
+        Ok(Ok(Err(error))) => reject(Some(request_id), &error),
         // The admitted command owns its durable identity. Neither a lost reply
         // nor a deadline proves non-execution.
         Ok(Err(_)) | Err(_) => {
             let error = ForgeError::unknown_outcome(readback);
             reject(Some(request_id), &error)
         }
-    }
-}
-
-/// Extractor wrapper for the `{op}` path segment.
-#[derive(Debug, Clone)]
-struct PathOp {
-    op: String,
-}
-
-impl<S: Send + Sync> axum::extract::FromRequestParts<S> for PathOp {
-    type Rejection = Response;
-
-    #[allow(
-        clippy::unused_async_trait_impl,
-        reason = "The axum extractor trait is async by contract."
-    )]
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _state: &S,
-    ) -> Result<Self, Self::Rejection> {
-        let op = parts
-            .uri
-            .path()
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .to_owned();
-        Ok(Self { op })
     }
 }

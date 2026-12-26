@@ -126,7 +126,7 @@ impl ObservedRootBinding {
 
 /// Typed failures while observing a Workspace root's physical identity.
 #[derive(Debug, Error)]
-pub enum RootFingerprintError {
+pub(crate) enum RootFingerprintError {
     #[error("failed to read Workspace root fingerprint metadata {path}")]
     ReadMetadata {
         path: PathBuf,
@@ -192,14 +192,14 @@ pub fn derive_stable_root_fingerprint(
 }
 
 /// Observe a canonical Workspace root's stable v2 fingerprint from its path.
-pub fn observe_root_fingerprint(
+pub(crate) fn observe_root_fingerprint(
     workspace_root: &Path,
 ) -> Result<WorkspaceRootFingerprint, RootFingerprintError> {
     observe_root_binding(workspace_root).map(|binding| binding.stable_fingerprint())
 }
 
 /// Observe a canonical Workspace root's complete physical binding from its path.
-pub fn observe_root_binding(
+pub(crate) fn observe_root_binding(
     workspace_root: &Path,
 ) -> Result<ObservedRootBinding, RootFingerprintError> {
     let metadata = fs::symlink_metadata(workspace_root).map_err(|source| {
@@ -250,7 +250,7 @@ pub fn observe_root_binding(
 }
 
 /// Observe a Workspace root's stable v2 fingerprint directly from an already-open directory fd.
-pub fn observe_root_fingerprint_from_fd(
+pub(crate) fn observe_root_fingerprint_from_fd(
     fd: BorrowedFd<'_>,
     workspace_root: &Path,
 ) -> Result<WorkspaceRootFingerprint, RootFingerprintError> {
@@ -258,7 +258,7 @@ pub fn observe_root_fingerprint_from_fd(
 }
 
 /// Observe a Workspace root's complete physical binding directly from an open directory fd.
-pub fn observe_root_binding_from_fd(
+fn observe_root_binding_from_fd(
     fd: BorrowedFd<'_>,
     workspace_root: &Path,
 ) -> Result<ObservedRootBinding, RootFingerprintError> {

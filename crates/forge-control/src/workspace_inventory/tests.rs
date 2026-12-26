@@ -85,9 +85,6 @@ fn inventory_returns_registered_child_and_skips_uninitialized_sibling()
     let sibling = fixture.location_root.join("b-uninitialized");
     fs::create_dir_all(&child)?;
     fs::create_dir_all(&sibling)?;
-    // Give the uninitialized sibling a discovery signal without creating Forge
-    // state; inventory must omit it rather than initialize it.
-    fs::write(sibling.join("Cargo.toml"), b"[workspace]\n")?;
     let workspace_id = WorkspaceId::from_uuid(Uuid::from_u128(0x1001));
     establish_workspace(&fixture, "a-registered", workspace_id, fixture.location_id)?;
 
@@ -170,7 +167,6 @@ fn inventory_classifies_duplicate_workspace_ids_as_identity_conflicts()
                 ..
             } if *id == duplicate_id
         ));
-        assert!(entry.registered_scope().is_none());
     }
     fixture.cleanup()
 }

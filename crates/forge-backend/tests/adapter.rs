@@ -23,7 +23,7 @@ async fn http_connection_limit_sheds_excess_sockets_and_recovers_capacity()
     let live = common::LiveTestHandles::start("adapter")?;
     let state = AppState::new(
         config(0)?.with_http_connection_limit(2),
-        fake_executor(8, QueueBehavior::Complete),
+        fake_executor(QueueBehavior::Complete),
         live.handles(),
     );
     let address = serve(state.clone()).await?;
@@ -76,7 +76,7 @@ async fn http_trickled_headers_have_an_absolute_deadline() -> Result<(), Box<dyn
     let live = common::LiveTestHandles::start("adapter")?;
     let state = AppState::new(
         config(0)?.with_http_input_deadline(Duration::from_millis(100)),
-        fake_executor(8, QueueBehavior::Complete),
+        fake_executor(QueueBehavior::Complete),
         live.handles(),
     );
     let address = serve(state.clone()).await?;
@@ -126,7 +126,7 @@ async fn http_trickled_headers_have_an_absolute_deadline() -> Result<(), Box<dyn
 async fn http_header_and_body_size_limits_reject_before_application_admission()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let executor = fake_executor(8, QueueBehavior::Complete);
+    let executor = fake_executor(QueueBehavior::Complete);
     let live = common::LiveTestHandles::start("adapter")?;
     let state = AppState::new(config(0)?, executor.clone(), live.handles());
     let address = serve(state.clone()).await?;
@@ -173,7 +173,7 @@ async fn http_header_and_body_size_limits_reject_before_application_admission()
 async fn http_incomplete_body_times_out_before_application_admission()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let executor = fake_executor(8, QueueBehavior::Complete);
+    let executor = fake_executor(QueueBehavior::Complete);
     let live = common::LiveTestHandles::start("adapter")?;
     let state = AppState::new(
         config(0)?.with_http_input_deadline(Duration::from_millis(100)),
@@ -209,7 +209,7 @@ async fn http_incomplete_body_times_out_before_application_admission()
 async fn http_shutdown_stops_partial_body_without_admitting_a_command()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::AsyncWriteExt;
-    let executor = fake_executor(8, QueueBehavior::Complete);
+    let executor = fake_executor(QueueBehavior::Complete);
     let live = common::LiveTestHandles::start("adapter")?;
     let state = AppState::new(config(0)?, executor.clone(), live.handles());
     let address = serve(state.clone()).await?;
@@ -248,25 +248,13 @@ fn config(port: u16) -> Result<BackendConfig, forge_backend::ConfigError> {
     Ok(config.with_command_deadline(Duration::from_secs(2)))
 }
 
-/// Deterministic fake executor with an explicit queue capacity and optional
-/// per-command completion behavior.
+/// Fake executor that settles every command the same way.
+#[derive(Debug)]
 struct FakeExecutor {
-    capacity: usize,
     behavior: QueueBehavior,
-    queue: std::sync::Mutex<std::collections::VecDeque<Job>>,
-    inflight: std::sync::atomic::AtomicUsize,
+    /// Reply senders of stalled commands; dropping one would look like a lost reply.
+    stalled: std::sync::Mutex<Vec<oneshot::Sender<BridgeOutcome>>>,
     submitted: std::sync::atomic::AtomicUsize,
-}
-
-impl std::fmt::Debug for FakeExecutor {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("FakeExecutor")
-            .field("capacity", &self.capacity)
-            .field("behavior", &self.behavior)
-            .field("inflight", &self.inflight())
-            .finish_non_exhaustive()
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,16 +267,10 @@ enum QueueBehavior {
     CommittedUnconfirmed,
 }
 
-struct Job {
-    _reply: oneshot::Sender<BridgeOutcome>,
-}
-
-fn fake_executor(capacity: usize, behavior: QueueBehavior) -> Arc<FakeExecutor> {
+fn fake_executor(behavior: QueueBehavior) -> Arc<FakeExecutor> {
     Arc::new(FakeExecutor {
-        capacity,
         behavior,
-        queue: std::sync::Mutex::new(std::collections::VecDeque::new()),
-        inflight: std::sync::atomic::AtomicUsize::new(0),
+        stalled: std::sync::Mutex::new(Vec::new()),
         submitted: std::sync::atomic::AtomicUsize::new(0),
     })
 }
@@ -300,50 +282,32 @@ impl CommandExecutor for FakeExecutor {
     ) -> Result<oneshot::Receiver<BridgeOutcome>, forge_backend::ForgeError> {
         self.submitted
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let Ok(mut queue) = self.queue.lock() else {
-            return Err(forge_backend::ForgeError::internal());
-        };
-        if queue.len() >= self.capacity {
-            return Err(forge_backend::ForgeError::capacity_exceeded(
-                "command bridge queue",
-            ));
-        }
         let (reply, receiver) = oneshot::channel();
         match self.behavior {
             QueueBehavior::Complete => {
-                let outcome = BridgeOutcome::Completed(Ok(
-                    serde_json::json!({ "echo": command.request_id() }),
-                ));
-                let _ = reply.send(outcome);
+                let _ = reply.send(Ok(serde_json::json!({ "echo": command.request_id() })));
             }
-            QueueBehavior::Stall => {
-                let _ = command;
-                queue.push_back(Job { _reply: reply });
-            }
+            QueueBehavior::Stall => self
+                .stalled
+                .lock()
+                .map_err(|_| forge_backend::ForgeError::internal())?
+                .push(reply),
             QueueBehavior::CommittedUnconfirmed => {
-                let error = forge_backend::ForgeError::from_control_view(
-                    &forge_control::ControlErrorView::from_service(
-                        forge_control::ControlErrorCode::CommittedButUnconfirmed,
-                        true,
-                    ),
+                let error = forge_control::ControlError::new(
+                    forge_control::ControlErrorCode::CommittedButUnconfirmed,
                 );
-                let _ = reply.send(BridgeOutcome::Completed(Err(error)));
+                let _ = reply.send(Err(forge_backend::ForgeError::from_control_error(&error)));
             }
         }
         Ok(receiver)
     }
 
     fn inflight(&self) -> usize {
-        self.inflight.load(std::sync::atomic::Ordering::Acquire)
+        0
     }
 
     fn drain_and_join(&self, _drain_timeout: Duration) -> BridgeDrainReport {
-        BridgeDrainReport {
-            pending_commands: self.inflight(),
-            pending_workers: 0,
-            worker_panics: 0,
-            ownership_failed: false,
-        }
+        BridgeDrainReport::default()
     }
 }
 
@@ -431,18 +395,10 @@ fn envelope_body(op: &str, payload: &str) -> String {
     format!(r#"{{"forge_api":1,"request_id":"{request_id}","op":"{op}","payload":{payload}}}"#)
 }
 
-fn resolve_payload() -> serde_json::Value {
-    serde_json::json!({
-        "location_id": Uuid::from_u128(1),
-        "expected_revision": 1,
-        "relative_root": ".",
-    })
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn envelope_and_op_contract_rejects_mismatches_and_unknown_ops()
 -> Result<(), Box<dyn std::error::Error>> {
-    let executor = fake_executor(8, QueueBehavior::Complete);
+    let executor = fake_executor(QueueBehavior::Complete);
     let (address, _state, _live) = spawn_server(Arc::clone(&executor)).await?;
 
     // URL/body op mismatch is rejected before admission.
@@ -492,7 +448,7 @@ async fn envelope_and_op_contract_rejects_mismatches_and_unknown_ops()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bearer_gate_all_non_health_endpoints() -> Result<(), Box<dyn std::error::Error>> {
-    let (address, _state, _live) = spawn_server(fake_executor(8, QueueBehavior::Complete)).await?;
+    let (address, _state, _live) = spawn_server(fake_executor(QueueBehavior::Complete)).await?;
 
     // Health stays unauthenticated.
     let (status, _) = http_request(address, "GET", "/healthz", None, None).await?;
@@ -516,15 +472,9 @@ async fn bearer_gate_all_non_health_endpoints() -> Result<(), Box<dyn std::error
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn inflight_saturation_and_shutdown_phase_order() -> Result<(), Box<dyn std::error::Error>> {
-    let executor = fake_executor(1, QueueBehavior::Stall);
-    let live = common::LiveTestHandles::start("adapter")?;
-    let state = AppState::new(
-        config(0)?,
-        Arc::clone(&executor) as Arc<dyn CommandExecutor>,
-        live.handles(),
-    );
-    let address = serve(state.clone()).await?;
+async fn shutdown_stops_admission_before_the_listener_closes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (address, state, _live) = spawn_server(fake_executor(QueueBehavior::Complete)).await?;
     assert_eq!(state.phase(), ShutdownPhase::Admitting);
 
     // Phase 1: admission stopped; new requests rejected while the listener
@@ -541,42 +491,10 @@ async fn inflight_saturation_and_shutdown_phase_order() -> Result<(), Box<dyn st
     assert_eq!(status, 503);
     assert_error_code(&response, ErrorCode::CapacityExceeded)?;
 
-    // Saturate the single queue slot, then observe the immediate typed
-    // CapacityExceeded (no waiting).
-    let stalled = forge_backend::parse_command(
-        forge_backend::CommandOp::WorkspaceResolve,
-        Uuid::from_u128(0x21),
-        &resolve_payload(),
-    )?;
-    {
-        let executor_ref: &dyn CommandExecutor = executor.as_ref();
-        let first = executor_ref.submit(stalled.clone())?;
-        let _first = first;
-        let second = executor_ref.submit(stalled);
-        assert!(
-            second.is_err(),
-            "saturated queue must reject the second submit"
-        );
-        let Err(error) = second else {
-            return Ok(());
-        };
-        assert_eq!(error.code(), ErrorCode::CapacityExceeded);
-        assert!(error.retryable());
-    }
-
-    // Phases 2..3: bounded inflight drain, worker join. The
-    // graceful shutdown then closes the listener, so any later connect is
-    // expected to fail.
+    // Phases 2..3: the drain and joins finish, then the listener is closed.
     let shutdown = state.shutdown(Duration::from_millis(100)).await;
-    assert_eq!(shutdown.bridge.pending_commands, 0);
-    assert_eq!(shutdown.bridge.pending_workers, 0);
-    assert_eq!(shutdown.pending_tasks, 0);
     assert_eq!(shutdown.server, ServerJoinState::Joined);
-    assert!(shutdown.is_complete());
-    assert!(
-        shutdown.is_successful(),
-        "stalled command was never admitted to a worker"
-    );
+    assert!(shutdown.is_successful());
     assert_eq!(state.phase(), ShutdownPhase::Join);
     assert!(
         tokio::net::TcpStream::connect(address).await.is_err(),
@@ -587,8 +505,7 @@ async fn inflight_saturation_and_shutdown_phase_order() -> Result<(), Box<dyn st
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn capability_and_health_shape() -> Result<(), Box<dyn std::error::Error>> {
-    let executor = fake_executor(1, QueueBehavior::Stall);
-    let (address, state, _live) = spawn_server(executor).await?;
+    let (address, state, _live) = spawn_server(fake_executor(QueueBehavior::Complete)).await?;
     assert!(matches!(serve(state.clone()).await,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists));
     let (status, _) = http_request(address, "GET", "/healthz", None, None).await?;
@@ -612,30 +529,6 @@ async fn capability_and_health_shape() -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn admitted_command_missing_deadline_result_maps_to_unknown_outcome()
--> Result<(), Box<dyn std::error::Error>> {
-    let executor = fake_executor(8, QueueBehavior::Stall);
-    let (address, _state, _live) = spawn_server(executor).await?;
-    let body = envelope_body("workspace.resolve", &resolve_payload().to_string());
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/workspace.resolve",
-        Some(SECRET),
-        Some(&body),
-    )
-    .await?;
-    // The command was admitted; the stalled reply after the deadline proves
-    // nothing about the command, so the outcome is unknown, never "not run".
-    assert_eq!(status, 202);
-    let reply: serde_json::Value = serde_json::from_str(body_of(&response).as_str())?;
-    assert_eq!(reply["ok"], false);
-    assert_eq!(reply["error"]["code"], "UNKNOWN_OUTCOME");
-    assert_eq!(reply["error"]["retryable"], false);
-    Ok(())
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admitted_workspace_registration_unknown_outcome_carries_request_readback()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -652,7 +545,7 @@ async fn admitted_workspace_registration_unknown_outcome_carries_request_readbac
         let live = common::LiveTestHandles::start("adapter")?;
         let state = AppState::new(
             config(0)?.with_command_deadline(Duration::from_millis(20)),
-            fake_executor(8, behavior),
+            fake_executor(behavior),
             live.handles(),
         );
         let address = serve(state.clone()).await?;

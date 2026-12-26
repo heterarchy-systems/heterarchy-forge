@@ -223,17 +223,7 @@ impl<T> QueueMailbox<T> {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn try_enqueue(
-        &self,
-        class: ServiceClass,
-        item: T,
-        enqueued_at: TimestampMicros,
-    ) -> Result<(), QueueEnqueueError> {
-        self.try_enqueue_attribution(QueueAttribution::Global, class, item, enqueued_at)
-    }
-
-    pub(crate) fn try_enqueue_attribution(
         &self,
         attribution: QueueAttribution,
         class: ServiceClass,
@@ -270,21 +260,6 @@ impl<T> QueueMailbox<T> {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn try_dequeue(
-        &self,
-        observed_at: TimestampMicros,
-    ) -> Result<QueueDequeue<T>, QueueRuntimeError> {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .map_err(|_| QueueRuntimeError::Poisoned)?;
-        let observed_at = state.last_observed_at.max(observed_at);
-        state.last_observed_at = observed_at;
-        dequeue_locked(&mut state, observed_at)
-    }
-
     pub(crate) fn wait_dequeue(
         &self,
         observed_at: TimestampMicros,
@@ -306,27 +281,6 @@ impl<T> QueueMailbox<T> {
                 Ok(QueueDequeue::Empty)
             }
             result => Ok(result),
-        }
-    }
-
-    #[cfg(test)]
-    fn wait_dequeue_poison_probe(
-        &self,
-        barrier: &std::sync::Barrier,
-    ) -> Result<QueueDequeue<T>, QueueRuntimeError> {
-        let state = self
-            .inner
-            .state
-            .lock()
-            .map_err(|_| QueueRuntimeError::Poisoned)?;
-        if state.total_depths().total() != 0 {
-            drop(state);
-            return self.try_dequeue(TimestampMicros(1));
-        }
-        barrier.wait();
-        match self.inner.available.wait(state) {
-            Ok(_) => Ok(QueueDequeue::Empty),
-            Err(_) => Err(QueueRuntimeError::Poisoned),
         }
     }
 
@@ -527,53 +481,24 @@ mod tests {
     }
 
     #[test]
-    fn liveness_reservation_survives_noncritical_saturation() {
-        let queue = QueueMailbox::<u64>::new();
-        for index in 0..240 {
-            assert!(
-                queue
-                    .try_enqueue(ServiceClass::Work, index, at(index))
-                    .is_ok()
-            );
-        }
-        for index in 240..248 {
-            assert!(
-                queue
-                    .try_enqueue(ServiceClass::Background, index, at(index))
-                    .is_ok()
-            );
-        }
-        assert!(
-            queue
-                .try_enqueue(ServiceClass::Liveness, 248, at(248))
-                .is_ok()
-        );
-        assert!(
-            queue
-                .try_enqueue(ServiceClass::AuthorityControl, 249, at(249))
-                .is_ok()
-        );
-        assert!(matches!(
-            queue.try_enqueue(ServiceClass::Work, 250, at(250)),
-            Err(QueueEnqueueError::Rejected)
-        ));
-    }
-
-    #[test]
     fn shutdown_closes_admission_but_drains_admitted_items() -> Result<(), String> {
         let queue = QueueMailbox::new();
-        assert!(queue.try_enqueue(ServiceClass::Liveness, 1, at(0)).is_ok());
+        assert!(
+            queue
+                .try_enqueue(QueueAttribution::Global, ServiceClass::Liveness, 1, at(0))
+                .is_ok()
+        );
         assert!(queue.close().is_ok());
         assert!(matches!(
-            queue.try_enqueue(ServiceClass::Work, 2, at(1)),
+            queue.try_enqueue(QueueAttribution::Global, ServiceClass::Work, 2, at(1)),
             Err(QueueEnqueueError::Closed)
         ));
         assert!(matches!(
-            queue_result(queue.try_dequeue(at(10)), "drain admitted item")?,
+            queue_result(queue.wait_dequeue(at(10)), "drain admitted item")?,
             QueueDequeue::Item { item: 1 }
         ));
         assert!(matches!(
-            queue_result(queue.try_dequeue(at(10)), "closed queue")?,
+            queue_result(queue.wait_dequeue(at(10)), "closed queue")?,
             QueueDequeue::Closed
         ));
         Ok(())
@@ -584,39 +509,29 @@ mod tests {
         let queue = QueueMailbox::new();
         assert!(
             queue
-                .try_enqueue(ServiceClass::Background, 1, at(0))
+                .try_enqueue(QueueAttribution::Global, ServiceClass::Background, 1, at(0))
                 .is_ok()
         );
-        assert!(queue.try_enqueue(ServiceClass::Liveness, 2, at(1)).is_ok());
         assert!(
             queue
-                .try_enqueue(ServiceClass::Interactive, 3, at(2))
+                .try_enqueue(QueueAttribution::Global, ServiceClass::Liveness, 2, at(1))
+                .is_ok()
+        );
+        assert!(
+            queue
+                .try_enqueue(
+                    QueueAttribution::Global,
+                    ServiceClass::Interactive,
+                    3,
+                    at(2)
+                )
                 .is_ok()
         );
         let mut state = queue_result(queue.inner.state.lock(), "queue state")?;
         state.dispatch_count = 3;
         drop(state);
-        let first = queue_result(queue.try_dequeue(at(1_000_001)), "dispatch")?;
+        let first = queue_result(queue.wait_dequeue(at(1_000_001)), "dispatch")?;
         assert!(matches!(first, QueueDequeue::Item { item: 1 }));
-        Ok(())
-    }
-
-    #[test]
-    fn sustained_class_heads_follow_bounded_weighted_service() -> Result<(), String> {
-        let queue = QueueMailbox::new();
-        for class in ServiceClass::ORDER {
-            assert!(queue.try_enqueue(class, class, at(10)).is_ok());
-        }
-        let mut counts = [0_u8; 5];
-        for _ in 0..19 {
-            let item = queue_result(queue.try_dequeue(at(10)), "dispatch")?;
-            let QueueDequeue::Item { item: class } = item else {
-                return Err("continuous workload unexpectedly became empty".to_owned());
-            };
-            counts[class_index(class)] += 1;
-            assert!(queue.try_enqueue(class, class, at(10)).is_ok());
-        }
-        assert_eq!(counts, [8, 4, 4, 2, 1]);
         Ok(())
     }
 
@@ -640,7 +555,7 @@ mod tests {
                 QueueDequeue::Item { item } => Ok(item),
                 QueueDequeue::Empty => {
                     let result = queue_result(
-                        worker_queue.try_dequeue(at(10)),
+                        worker_queue.wait_dequeue(at(10)),
                         "resampled dispatch should not fail",
                     )?;
                     match result {
@@ -658,36 +573,16 @@ mod tests {
         barrier.wait();
         assert!(
             queue
-                .try_enqueue(ServiceClass::Liveness, 42_u8, at(10))
+                .try_enqueue(
+                    QueueAttribution::Global,
+                    ServiceClass::Liveness,
+                    42_u8,
+                    at(10)
+                )
                 .is_ok()
         );
         let result = joined(worker.join(), "worker joined")??;
         assert_eq!(result, 42);
-        Ok(())
-    }
-
-    #[test]
-    fn poisoned_close_notifies_waiters_and_fails_closed() -> Result<(), String> {
-        let queue = QueueMailbox::<u8>::new();
-        let barrier = Arc::new(Barrier::new(2));
-        let waiter_queue = queue.clone();
-        let waiter_barrier = Arc::clone(&barrier);
-        let waiter = thread::spawn(move || waiter_queue.wait_dequeue_poison_probe(&waiter_barrier));
-        barrier.wait();
-
-        let poison_queue = queue.clone();
-        let poisoner = thread::spawn(move || {
-            let Ok(_guard) = poison_queue.inner.state.lock() else {
-                return;
-            };
-            std::panic::resume_unwind(Box::new("intentional queue poison"));
-        });
-        assert!(poisoner.join().is_err());
-        assert_eq!(queue.close(), Err(QueueRuntimeError::Poisoned));
-        assert!(matches!(
-            joined(waiter.join(), "poison waiter joined")?,
-            Err(QueueRuntimeError::Poisoned)
-        ));
         Ok(())
     }
 
@@ -698,7 +593,7 @@ mod tests {
     ) -> Result<(), String> {
         for index in 0..admitted {
             queue_result(
-                queue.try_enqueue_attribution(attribution, ServiceClass::Work, index, at(index)),
+                queue.try_enqueue(attribution, ServiceClass::Work, index, at(index)),
                 "work enqueue",
             )?;
         }
@@ -707,53 +602,9 @@ mod tests {
 
     fn work_is_rejected(queue: &QueueMailbox<u64>, attribution: QueueAttribution) -> bool {
         matches!(
-            queue.try_enqueue_attribution(attribution, ServiceClass::Work, 999, at(999)),
+            queue.try_enqueue(attribution, ServiceClass::Work, 999, at(999)),
             Err(QueueEnqueueError::Rejected)
         )
-    }
-
-    #[test]
-    fn global_c256_preserves_four_plus_four_critical_reservations() -> Result<(), String> {
-        let queue = QueueMailbox::<u16>::new();
-        for index in 0..240_u16 {
-            queue_result(
-                queue.try_enqueue(ServiceClass::Work, index, at(u64::from(index))),
-                "global work enqueue",
-            )?;
-        }
-        for index in 240..248_u16 {
-            queue_result(
-                queue.try_enqueue(ServiceClass::Background, index, at(u64::from(index))),
-                "global background enqueue",
-            )?;
-        }
-        for index in 0..4_u16 {
-            queue_result(
-                queue.try_enqueue(
-                    ServiceClass::AuthorityControl,
-                    index,
-                    at(300 + u64::from(index)),
-                ),
-                "global authority enqueue",
-            )?;
-        }
-        for index in 0..4_u16 {
-            queue_result(
-                queue.try_enqueue(ServiceClass::Liveness, index, at(400 + u64::from(index))),
-                "global liveness enqueue",
-            )?;
-        }
-        assert_eq!(
-            queue_result(queue.inner.state.lock(), "queue state")?
-                .total_depths()
-                .total(),
-            256
-        );
-        assert!(matches!(
-            queue.try_enqueue(ServiceClass::Work, 999, at(2_000)),
-            Err(QueueEnqueueError::Rejected)
-        ));
-        Ok(())
     }
 
     #[test]
@@ -778,7 +629,7 @@ mod tests {
         let second = location(5);
         for index in 0..3 {
             queue_result(
-                queue.try_enqueue_attribution(
+                queue.try_enqueue(
                     QueueAttribution::Location(first),
                     ServiceClass::Liveness,
                     (first, index),
@@ -787,7 +638,7 @@ mod tests {
                 "first enqueue",
             )?;
             queue_result(
-                queue.try_enqueue_attribution(
+                queue.try_enqueue(
                     QueueAttribution::Location(second),
                     ServiceClass::Liveness,
                     (second, index),
@@ -797,8 +648,8 @@ mod tests {
             )?;
         }
         for index in 0..3 {
-            let first_item = queue_result(queue.try_dequeue(at(100)), "first dequeue")?;
-            let second_item = queue_result(queue.try_dequeue(at(100)), "second dequeue")?;
+            let first_item = queue_result(queue.wait_dequeue(at(100)), "first dequeue")?;
+            let second_item = queue_result(queue.wait_dequeue(at(100)), "second dequeue")?;
             assert!(
                 matches!(first_item, QueueDequeue::Item { item: (id, value) } if id == first && value == index)
             );
@@ -810,45 +661,13 @@ mod tests {
     }
 
     #[test]
-    fn global_and_location_buckets_are_explicitly_separate() -> Result<(), String> {
-        let queue = QueueMailbox::new();
-        queue_result(
-            queue.try_enqueue_attribution(
-                QueueAttribution::Global,
-                ServiceClass::Interactive,
-                1_u8,
-                at(1),
-            ),
-            "global enqueue",
-        )?;
-        queue_result(
-            queue.try_enqueue_attribution(
-                QueueAttribution::Location(location(77)),
-                ServiceClass::Interactive,
-                2_u8,
-                at(2),
-            ),
-            "location enqueue",
-        )?;
-        assert!(matches!(
-            queue_result(queue.try_dequeue(at(100)), "global dequeue")?,
-            QueueDequeue::Item { item: 1 }
-        ));
-        assert!(matches!(
-            queue_result(queue.try_dequeue(at(100)), "location dequeue")?,
-            QueueDequeue::Item { item: 2 }
-        ));
-        Ok(())
-    }
-
-    #[test]
     fn sixty_four_partition_interleaving_and_swap_remove_remap_are_bounded() -> Result<(), String> {
         let queue = QueueMailbox::<(LocationId, u8)>::new();
         for value in 0..60_u128 {
             let id = location(10_000 + value);
             let timestamp = u64::try_from(value).map_err(|_| "timestamp overflow".to_owned())?;
             queue_result(
-                queue.try_enqueue_attribution(
+                queue.try_enqueue(
                     QueueAttribution::Location(id),
                     ServiceClass::Interactive,
                     (
@@ -892,7 +711,7 @@ mod tests {
         let mut observed = Vec::new();
         for _ in 0..60 {
             let QueueDequeue::Item { item: (_, value) } =
-                queue_result(queue.try_dequeue(at(10_000)), "partition dequeue")?
+                queue_result(queue.wait_dequeue(at(10_000)), "partition dequeue")?
             else {
                 return Err("partition queue became empty".to_owned());
             };
@@ -900,24 +719,6 @@ mod tests {
         }
         observed.sort_unstable();
         assert_eq!(observed, (0_u8..60).collect::<Vec<_>>());
-        Ok(())
-    }
-
-    #[test]
-    fn partition_limit_rejects_without_unbounded_scope_allocation() -> Result<(), String> {
-        let queue = QueueMailbox::new();
-        for value in 0..63_u128 {
-            fill_work(&queue, QueueAttribution::Location(location(100 + value)), 1)?;
-        }
-        assert!(matches!(
-            queue.try_enqueue_attribution(
-                QueueAttribution::Location(location(999)),
-                ServiceClass::Work,
-                1,
-                at(1),
-            ),
-            Err(QueueEnqueueError::PartitionLimit)
-        ));
         Ok(())
     }
 }

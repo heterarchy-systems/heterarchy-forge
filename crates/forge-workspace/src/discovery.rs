@@ -1,170 +1,37 @@
-use std::borrow::Cow;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use forge_domain::{LocationId, LocationState, RegisteredLocation};
+use forge_wire::WorkspaceLocator;
 use thiserror::Error;
 
 const MAX_WORKSPACE_CANDIDATES: usize = 256;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WorkspaceCandidateKind {
-    LocationRoot,
-    DirectChild,
-}
-
-/// Read-only classification of one filesystem observation during Workspace discovery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WorkspaceDiscoveryDisposition {
-    Candidate,
-    Ignored,
-    NotWorkspace,
-}
-
-/// Deterministic reason for a discovery disposition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WorkspaceDiscoveryReason {
-    RegisteredLocationRoot,
-    ForgeState,
-    CargoWorkspace,
-    GitRepository,
-    AgentInstructions,
-    VcsMetadata,
-    ForgeInternalState,
-    BuildOutput,
-    DependencyCache,
-    FrameworkCache,
-    CoverageOutput,
-    Cache,
-    Temporary,
-    PythonCache,
-    VirtualEnvironment,
-    HiddenMetadata,
-    NoWorkspaceSignals,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum SignalPresence {
-    #[default]
-    Absent,
-    Present,
-}
-
-impl SignalPresence {
-    const fn from_bool(value: bool) -> Self {
-        if value { Self::Present } else { Self::Absent }
-    }
-
-    const fn is_present(self) -> bool {
-        matches!(self, Self::Present)
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct WorkspaceSignals {
-    cargo_workspace: SignalPresence,
-    git_repository: SignalPresence,
-    agent_instructions: SignalPresence,
-    forge_state: SignalPresence,
-}
-
-impl WorkspaceSignals {
-    pub const fn cargo_workspace(self) -> bool {
-        self.cargo_workspace.is_present()
-    }
-
-    pub const fn git_repository(self) -> bool {
-        self.git_repository.is_present()
-    }
-
-    pub const fn agent_instructions(self) -> bool {
-        self.agent_instructions.is_present()
-    }
-
-    pub const fn forge_state(self) -> bool {
-        self.forge_state.is_present()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceCandidate {
-    location_id: LocationId,
-    kind: WorkspaceCandidateKind,
-    relative_root: PathBuf,
-    absolute_root: PathBuf,
-    display_name: OsString,
-    signals: WorkspaceSignals,
-}
+/// Directories that are never a Workspace, besides every hidden one.
+const GENERATED_DIRECTORIES: [&str; 8] = [
+    "target",
+    "dist",
+    "build",
+    "node_modules",
+    "coverage",
+    "tmp",
+    "__pycache__",
+    "venv",
+];
 
 /// Bounded, read-only filesystem observation. Possession of this value never
 /// grants Workspace registration or write authority.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceDiscoveryObservation {
-    candidate: WorkspaceCandidate,
-    disposition: WorkspaceDiscoveryDisposition,
-    reason: WorkspaceDiscoveryReason,
+pub struct WorkspaceCandidate {
+    relative_root: PathBuf,
+    absolute_root: PathBuf,
+    display_label: String,
 }
-
-impl WorkspaceDiscoveryObservation {
-    fn new(
-        candidate: WorkspaceCandidate,
-        disposition: WorkspaceDiscoveryDisposition,
-        reason: WorkspaceDiscoveryReason,
-    ) -> Self {
-        Self {
-            candidate,
-            disposition,
-            reason,
-        }
-    }
-
-    pub fn key(&self) -> WorkspaceCandidateKey {
-        self.candidate.key()
-    }
-
-    pub const fn kind(&self) -> WorkspaceCandidateKind {
-        self.candidate.kind()
-    }
-
-    pub fn relative_root(&self) -> &Path {
-        self.candidate.relative_root()
-    }
-
-    pub fn display_name(&self) -> &OsStr {
-        self.candidate.display_name()
-    }
-
-    pub fn display_label(&self) -> Cow<'_, str> {
-        self.candidate.display_label()
-    }
-
-    pub const fn signals(&self) -> WorkspaceSignals {
-        self.candidate.signals()
-    }
-
-    pub const fn disposition(&self) -> WorkspaceDiscoveryDisposition {
-        self.disposition
-    }
-
-    pub const fn reason(&self) -> WorkspaceDiscoveryReason {
-        self.reason
-    }
-}
-
-pub use forge_wire::{WorkspaceCandidateKey, WorkspaceLocator, WorkspaceLocatorError};
 
 impl WorkspaceCandidate {
-    pub fn key(&self) -> WorkspaceCandidateKey {
-        WorkspaceCandidateKey::from_discovered_parts(self.location_id, self.relative_root.clone())
-    }
-
-    pub const fn kind(&self) -> WorkspaceCandidateKind {
-        self.kind
-    }
-
     pub fn relative_root(&self) -> &Path {
         &self.relative_root
     }
@@ -173,91 +40,57 @@ impl WorkspaceCandidate {
         &self.absolute_root
     }
 
-    pub fn display_name(&self) -> &OsStr {
-        &self.display_name
-    }
-
-    pub fn display_label(&self) -> Cow<'_, str> {
-        self.display_name.to_string_lossy()
-    }
-
-    pub const fn signals(&self) -> WorkspaceSignals {
-        self.signals
+    pub fn display_label(&self) -> &str {
+        &self.display_label
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceDiscovery {
-    location_id: LocationId,
-    location_root: PathBuf,
-    candidates: Vec<WorkspaceCandidate>,
-    observations: Vec<WorkspaceDiscoveryObservation>,
-}
-
-impl WorkspaceDiscovery {
-    pub fn scan(location: &RegisteredLocation) -> Result<Self, WorkspaceDiscoveryError> {
-        let location_root = validate_location_root(location)?;
-        let root_candidate = build_root_candidate(location, &location_root);
-        let child_observations = scan_direct_children(location.id(), &location_root)?;
-
-        let mut candidates = Vec::with_capacity(child_observations.len() + 1);
-        candidates.push(root_candidate.clone());
-        candidates.extend(
-            child_observations
-                .iter()
-                .filter(|observation| {
-                    observation.disposition() != WorkspaceDiscoveryDisposition::Ignored
-                })
-                .map(|observation| observation.candidate.clone()),
-        );
-
-        let mut observations = Vec::with_capacity(child_observations.len() + 1);
-        observations.push(WorkspaceDiscoveryObservation::new(
-            root_candidate,
-            WorkspaceDiscoveryDisposition::Candidate,
-            WorkspaceDiscoveryReason::RegisteredLocationRoot,
-        ));
-        observations.extend(child_observations);
-
-        Ok(Self {
-            location_id: location.id(),
-            location_root,
-            candidates,
-            observations,
-        })
-    }
-
-    pub fn candidates(&self) -> &[WorkspaceCandidate] {
-        &self.candidates
-    }
-
-    pub fn observations(&self) -> &[WorkspaceDiscoveryObservation] {
-        &self.observations
-    }
-
-    pub fn resolve_key(
-        &self,
-        key: &WorkspaceCandidateKey,
-    ) -> Result<&WorkspaceCandidate, WorkspaceKeyResolveError> {
-        if key.location_id() != self.location_id {
-            return Err(WorkspaceKeyResolveError::LocationMismatch {
-                expected: self.location_id,
-                actual: key.location_id(),
+/// List the Location root, then its direct children in native-byte order.
+pub(crate) fn scan_location(
+    location: &RegisteredLocation,
+) -> Result<Vec<WorkspaceCandidate>, WorkspaceDiscoveryError> {
+    let location_root = validate_location_root(location)?;
+    let mut candidates = vec![root_candidate(location, location_root)];
+    let entries =
+        fs::read_dir(location_root).map_err(|source| WorkspaceDiscoveryError::ReadLocation {
+            path: location_root.to_path_buf(),
+            source,
+        })?;
+    let mut directories = 1;
+    for entry in entries {
+        let entry = entry.map_err(|source| WorkspaceDiscoveryError::ReadEntry {
+            path: location_root.to_path_buf(),
+            source,
+        })?;
+        let file_type =
+            entry
+                .file_type()
+                .map_err(|source| WorkspaceDiscoveryError::InspectEntry {
+                    path: entry.path(),
+                    source,
+                })?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        if directories == MAX_WORKSPACE_CANDIDATES {
+            return Err(WorkspaceDiscoveryError::TooManyCandidates {
+                maximum: MAX_WORKSPACE_CANDIDATES,
             });
         }
-        self.candidates
-            .iter()
-            .find(|candidate| candidate.relative_root == key.relative_root())
-            .ok_or_else(|| WorkspaceKeyResolveError::NotFound {
-                location_id: key.location_id(),
-                relative_root: key.relative_root().to_path_buf(),
-            })
+        directories += 1;
+        if !is_ignored_directory(&entry.file_name()) {
+            candidates.push(child_candidate(location_root, &entry.file_name())?);
+        }
     }
+    candidates[1..].sort_unstable_by(|left, right| {
+        left.relative_root
+            .as_os_str()
+            .cmp(right.relative_root.as_os_str())
+    });
+    Ok(candidates)
 }
 
-fn validate_location_root(
-    location: &RegisteredLocation,
-) -> Result<PathBuf, WorkspaceDiscoveryError> {
+fn validate_location_root(location: &RegisteredLocation) -> Result<&Path, WorkspaceDiscoveryError> {
     if location.state() != LocationState::Enabled {
         return Err(WorkspaceDiscoveryError::LocationDisabled(location.id()));
     }
@@ -287,7 +120,7 @@ fn validate_location_root(
             observed: observed_root,
         });
     }
-    Ok(stored_root.to_path_buf())
+    Ok(stored_root)
 }
 
 pub(crate) fn resolve_locator_candidate(
@@ -296,104 +129,39 @@ pub(crate) fn resolve_locator_candidate(
 ) -> Result<Option<WorkspaceCandidate>, WorkspaceDiscoveryError> {
     let location_root = validate_location_root(location)?;
     if locator.relative_root() == Path::new(".") {
-        return Ok(Some(build_root_candidate(location, &location_root)));
+        return Ok(Some(root_candidate(location, location_root)));
     }
 
     let child_path = location_root.join(locator.relative_root());
-    let metadata = match fs::symlink_metadata(&child_path) {
-        Ok(metadata) => metadata,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(WorkspaceDiscoveryError::InspectEntry {
-                path: child_path,
-                source,
-            });
+    match fs::symlink_metadata(&child_path) {
+        Ok(metadata) if metadata.is_dir() => {
+            child_candidate(location_root, locator.relative_root().as_os_str()).map(Some)
         }
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Ok(None);
+        Ok(_) => Ok(None),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(WorkspaceDiscoveryError::InspectEntry {
+            path: child_path,
+            source,
+        }),
     }
-    build_child_candidate(
-        location.id(),
-        &location_root,
-        locator.relative_root().as_os_str().to_os_string(),
-        &child_path,
-    )
-    .map(Some)
 }
 
-fn build_root_candidate(location: &RegisteredLocation, location_root: &Path) -> WorkspaceCandidate {
+fn root_candidate(location: &RegisteredLocation, location_root: &Path) -> WorkspaceCandidate {
     WorkspaceCandidate {
-        location_id: location.id(),
-        kind: WorkspaceCandidateKind::LocationRoot,
         relative_root: PathBuf::from("."),
         absolute_root: location_root.to_path_buf(),
-        display_name: OsString::from(location.name().as_str()),
-        signals: inspect_signals(location_root),
+        display_label: location.name().as_str().to_owned(),
     }
 }
 
-fn scan_direct_children(
-    location_id: LocationId,
+fn child_candidate(
     location_root: &Path,
-) -> Result<Vec<WorkspaceDiscoveryObservation>, WorkspaceDiscoveryError> {
-    let entries =
-        fs::read_dir(location_root).map_err(|source| WorkspaceDiscoveryError::ReadLocation {
-            path: location_root.to_path_buf(),
-            source,
-        })?;
-    let mut observations = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|source| WorkspaceDiscoveryError::ReadEntry {
-            path: location_root.to_path_buf(),
-            source,
-        })?;
-        let file_type =
-            entry
-                .file_type()
-                .map_err(|source| WorkspaceDiscoveryError::InspectEntry {
-                    path: entry.path(),
-                    source,
-                })?;
-        if !file_type.is_dir() || file_type.is_symlink() {
-            continue;
-        }
-        if observations.len() >= MAX_WORKSPACE_CANDIDATES - 1 {
-            return Err(WorkspaceDiscoveryError::TooManyCandidates {
-                maximum: MAX_WORKSPACE_CANDIDATES,
-            });
-        }
-
-        let name = entry.file_name();
-        let child_path = entry.path();
-        let candidate =
-            build_child_candidate(location_id, location_root, name.clone(), &child_path)?;
-        let (disposition, reason) = classify_direct_child(&name, candidate.signals());
-        observations.push(WorkspaceDiscoveryObservation::new(
-            candidate,
-            disposition,
-            reason,
-        ));
-    }
-
-    observations.sort_by(|left, right| {
-        left.relative_root()
-            .as_os_str()
-            .as_bytes()
-            .cmp(right.relative_root().as_os_str().as_bytes())
-    });
-    Ok(observations)
-}
-
-fn build_child_candidate(
-    location_id: LocationId,
-    location_root: &Path,
-    name: OsString,
-    child_path: &Path,
+    name: &OsStr,
 ) -> Result<WorkspaceCandidate, WorkspaceDiscoveryError> {
-    let canonical_child = fs::canonicalize(child_path).map_err(|source| {
+    let child_path = location_root.join(name);
+    let canonical_child = fs::canonicalize(&child_path).map_err(|source| {
         WorkspaceDiscoveryError::CanonicalizeChild {
-            path: child_path.to_path_buf(),
+            path: child_path,
             source,
         }
     })?;
@@ -403,94 +171,18 @@ fn build_child_candidate(
             location_root: location_root.to_path_buf(),
         });
     }
-
-    let signals = inspect_signals(&canonical_child);
     Ok(WorkspaceCandidate {
-        location_id,
-        kind: WorkspaceCandidateKind::DirectChild,
-        relative_root: PathBuf::from(&name),
+        relative_root: PathBuf::from(name),
         absolute_root: canonical_child,
-        display_name: name,
-        signals,
+        display_label: name.to_string_lossy().into_owned(),
     })
 }
 
-fn inspect_signals(root: &Path) -> WorkspaceSignals {
-    WorkspaceSignals {
-        cargo_workspace: SignalPresence::from_bool(root.join("Cargo.toml").is_file()),
-        git_repository: SignalPresence::from_bool(root.join(".git").exists()),
-        agent_instructions: SignalPresence::from_bool(
-            root.join("AGENTS.md").is_file() || root.join(".agents").is_dir(),
-        ),
-        forge_state: SignalPresence::from_bool(root.join(".heterarchy-forge").is_dir()),
-    }
-}
-
-fn classify_direct_child(
-    name: &OsStr,
-    signals: WorkspaceSignals,
-) -> (WorkspaceDiscoveryDisposition, WorkspaceDiscoveryReason) {
-    if let Some(reason) = ignored_workspace_reason(name) {
-        return (WorkspaceDiscoveryDisposition::Ignored, reason);
-    }
-    if signals.forge_state() {
-        return (
-            WorkspaceDiscoveryDisposition::Candidate,
-            WorkspaceDiscoveryReason::ForgeState,
-        );
-    }
-    if signals.cargo_workspace() {
-        return (
-            WorkspaceDiscoveryDisposition::Candidate,
-            WorkspaceDiscoveryReason::CargoWorkspace,
-        );
-    }
-    if signals.git_repository() {
-        return (
-            WorkspaceDiscoveryDisposition::Candidate,
-            WorkspaceDiscoveryReason::GitRepository,
-        );
-    }
-    if signals.agent_instructions() {
-        return (
-            WorkspaceDiscoveryDisposition::Candidate,
-            WorkspaceDiscoveryReason::AgentInstructions,
-        );
-    }
-    (
-        WorkspaceDiscoveryDisposition::NotWorkspace,
-        WorkspaceDiscoveryReason::NoWorkspaceSignals,
-    )
-}
-
-fn ignored_workspace_reason(name: &OsStr) -> Option<WorkspaceDiscoveryReason> {
-    let bytes = name.as_bytes();
-    let matches = |candidate: &[u8]| bytes.eq_ignore_ascii_case(candidate);
-    if matches(b".git") {
-        Some(WorkspaceDiscoveryReason::VcsMetadata)
-    } else if matches(b".heterarchy-forge") {
-        Some(WorkspaceDiscoveryReason::ForgeInternalState)
-    } else if matches(b"target") || matches(b"dist") || matches(b"build") {
-        Some(WorkspaceDiscoveryReason::BuildOutput)
-    } else if matches(b"node_modules") {
-        Some(WorkspaceDiscoveryReason::DependencyCache)
-    } else if matches(b".next") {
-        Some(WorkspaceDiscoveryReason::FrameworkCache)
-    } else if matches(b"coverage") {
-        Some(WorkspaceDiscoveryReason::CoverageOutput)
-    } else if matches(b".cache") {
-        Some(WorkspaceDiscoveryReason::Cache)
-    } else if matches(b"tmp") {
-        Some(WorkspaceDiscoveryReason::Temporary)
-    } else if matches(b"__pycache__") {
-        Some(WorkspaceDiscoveryReason::PythonCache)
-    } else if matches(b".venv") || matches(b"venv") {
-        Some(WorkspaceDiscoveryReason::VirtualEnvironment)
-    } else if bytes.first() == Some(&b'.') {
-        Some(WorkspaceDiscoveryReason::HiddenMetadata)
-    } else {
-        None
-    }
+fn is_ignored_directory(name: &OsStr) -> bool {
+    name.as_bytes().starts_with(b".")
+        || GENERATED_DIRECTORIES
+            .iter()
+            .any(|generated| name.eq_ignore_ascii_case(generated))
 }
 
 #[derive(Debug, Error)]
@@ -546,376 +238,50 @@ pub enum WorkspaceDiscoveryError {
     TooManyCandidates { maximum: usize },
 }
 
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum WorkspaceKeyResolveError {
-    #[error("Workspace candidate belongs to Location {actual}; expected {expected}")]
-    LocationMismatch {
-        expected: LocationId,
-        actual: LocationId,
-    },
-    #[error("Workspace candidate was not found for Location {location_id}: {relative_root}")]
-    NotFound {
-        location_id: LocationId,
-        relative_root: PathBuf,
-    },
-}
-
 #[cfg(test)]
 mod tests {
-    use std::ffi::{OsStr, OsString};
     use std::fs;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
-    use std::str::FromStr;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{
-        WorkspaceCandidateKind, WorkspaceDiscovery, WorkspaceDiscoveryDisposition,
-        WorkspaceDiscoveryReason, WorkspaceLocator, WorkspaceLocatorError, WorkspaceSignals,
-    };
+    use super::scan_location;
     use forge_domain::{
         LocationId, LocationName, LocationRevision, LocationRoot, LocationState,
         RegisteredLocation, TimestampMillis,
     };
 
     #[test]
-    fn scan_discovers_sorted_children_without_hidden_generated_or_symlink_dirs()
+    fn scan_lists_sorted_children_without_hidden_generated_or_symlink_dirs()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = unique_test_root("scan")?;
-        fs::create_dir_all(root.join("B"))?;
-        fs::create_dir_all(root.join("A"))?;
-        fs::create_dir_all(root.join(".hidden"))?;
-        for generated in ["target", "dist", "node_modules", ".cache"] {
-            fs::create_dir_all(root.join(generated))?;
+        for name in [
+            "B",
+            "A",
+            ".hidden",
+            ".git",
+            ".heterarchy-forge",
+            "Target",
+            "dist",
+            "build",
+            "node_modules",
+            "coverage",
+            "tmp",
+            "__pycache__",
+            "venv",
+        ] {
+            fs::create_dir_all(root.join(name))?;
         }
-        fs::write(
-            root.join("A/Cargo.toml"),
-            "[package]\nname='a'\nversion='0.1.0'\n",
-        )?;
         symlink(root.join("A"), root.join("linked-a"))?;
 
-        let location = registered_location(&root, LocationState::Enabled)?;
-        let discovery = WorkspaceDiscovery::scan(&location)?;
-        let candidates = discovery.candidates();
-
-        assert_eq!(candidates.len(), 3);
-        assert_eq!(candidates[0].kind(), WorkspaceCandidateKind::LocationRoot);
-        assert_eq!(candidates[0].relative_root(), Path::new("."));
-        assert_eq!(candidates[1].display_name(), OsStr::new("A"));
-        assert!(candidates[1].signals().cargo_workspace());
-        assert_eq!(candidates[2].display_name(), OsStr::new("B"));
-        assert!(candidates.iter().all(|candidate| !matches!(
-            candidate.display_name().to_string_lossy().as_ref(),
-            "linked-a" | "target" | "dist" | "node_modules" | ".cache"
-        )));
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn discovery_observations_separate_candidates_ignored_and_non_workspaces()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("dispositions")?;
-        fs::create_dir_all(root.join("project"))?;
-        fs::write(root.join("project/Cargo.toml"), "[workspace]\n")?;
-        fs::create_dir_all(root.join("notes"))?;
-        for ignored in [
-            ".git",
-            ".heterarchy-forge",
-            "target",
-            "dist",
-            "build",
-            "node_modules",
-            ".next",
-            "coverage",
-            ".cache",
-            "tmp",
-            "__pycache__",
-            ".venv",
-            "venv",
-        ] {
-            fs::create_dir_all(root.join(ignored))?;
-        }
-
-        let discovery =
-            WorkspaceDiscovery::scan(&registered_location(&root, LocationState::Enabled)?)?;
-        let observations = discovery.observations();
-        let find = |name: &str| {
-            observations
-                .iter()
-                .find(|entry| entry.display_name() == OsStr::new(name))
-                .ok_or_else(|| format!("missing observation: {name}"))
-        };
-
-        let root_entry = observations
+        let candidates = scan_location(&registered_location(&root, LocationState::Enabled)?)?;
+        let relative_roots: Vec<_> = candidates
             .iter()
-            .find(|entry| entry.kind() == WorkspaceCandidateKind::LocationRoot)
-            .ok_or("missing location-root observation")?;
-        assert_eq!(
-            root_entry.disposition(),
-            WorkspaceDiscoveryDisposition::Candidate
-        );
-        assert_eq!(
-            root_entry.reason(),
-            WorkspaceDiscoveryReason::RegisteredLocationRoot
-        );
-
-        assert_eq!(
-            find("project")?.disposition(),
-            WorkspaceDiscoveryDisposition::Candidate
-        );
-        assert_eq!(
-            find("project")?.reason(),
-            WorkspaceDiscoveryReason::CargoWorkspace
-        );
-        assert_eq!(
-            find("notes")?.disposition(),
-            WorkspaceDiscoveryDisposition::NotWorkspace
-        );
-        assert_eq!(
-            find("notes")?.reason(),
-            WorkspaceDiscoveryReason::NoWorkspaceSignals
-        );
-
-        for ignored in [
-            ".git",
-            ".heterarchy-forge",
-            "target",
-            "dist",
-            "build",
-            "node_modules",
-            ".next",
-            "coverage",
-            ".cache",
-            "tmp",
-            "__pycache__",
-            ".venv",
-            "venv",
-        ] {
-            assert_eq!(
-                find(ignored)?.disposition(),
-                WorkspaceDiscoveryDisposition::Ignored,
-                "{ignored} must never be projected as a Workspace candidate"
-            );
-        }
-
-        assert!(discovery.candidates().iter().all(|candidate| {
-            !matches!(
-                candidate.display_name().to_string_lossy().as_ref(),
-                ".git"
-                    | ".heterarchy-forge"
-                    | "target"
-                    | "dist"
-                    | "build"
-                    | "node_modules"
-                    | ".next"
-                    | "coverage"
-                    | ".cache"
-                    | "tmp"
-                    | "__pycache__"
-                    | ".venv"
-                    | "venv"
-            )
-        }));
+            .map(super::WorkspaceCandidate::relative_root)
+            .collect();
+        assert_eq!(relative_roots, [".", "A", "B"].map(Path::new));
 
         fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn workspace_signals_report_each_signal_without_exposing_storage_bools()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let empty = WorkspaceSignals::default();
-        assert!(!empty.cargo_workspace());
-        assert!(!empty.git_repository());
-        assert!(!empty.agent_instructions());
-        assert!(!empty.forge_state());
-
-        let root = unique_test_root("signals")?;
-        fs::create_dir_all(root.join(".git"))?;
-        fs::create_dir_all(root.join(".agents"))?;
-        fs::create_dir_all(root.join(".heterarchy-forge"))?;
-        fs::write(root.join("Cargo.toml"), "[workspace]\n")?;
-
-        let signals = super::inspect_signals(&root);
-        assert!(signals.cargo_workspace());
-        assert!(signals.git_repository());
-        assert!(signals.agent_instructions());
-        assert!(signals.forge_state());
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn workspace_signals_map_each_marker_independently() -> Result<(), Box<dyn std::error::Error>> {
-        let cases = [
-            ("Cargo.toml", "cargo", true),
-            (".git", "git", false),
-            ("AGENTS.md", "agents", true),
-            (".heterarchy-forge", "forge", false),
-        ];
-
-        for (marker, expected, is_file) in cases {
-            let root = unique_test_root(expected)?;
-            fs::create_dir_all(&root)?;
-            if is_file {
-                fs::write(root.join(marker), "marker")?;
-            } else {
-                fs::create_dir_all(root.join(marker))?;
-            }
-
-            let signals = super::inspect_signals(&root);
-            assert_eq!(signals.cargo_workspace(), expected == "cargo");
-            assert_eq!(signals.git_repository(), expected == "git");
-            assert_eq!(signals.agent_instructions(), expected == "agents");
-            assert_eq!(signals.forge_state(), expected == "forge");
-
-            fs::remove_dir_all(root)?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn candidate_key_preserves_native_path_bytes_and_requires_a_fresh_scan()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("native-key")?;
-        fs::create_dir_all(&root)?;
-        let native_name = OsString::from("워크스페이스");
-        fs::create_dir_all(root.join(&native_name))?;
-        let location = registered_location(&root, LocationState::Enabled)?;
-        let discovery = WorkspaceDiscovery::scan(&location)?;
-        let candidate = discovery
-            .candidates()
-            .iter()
-            .find(|candidate| {
-                candidate.relative_root().as_os_str().as_bytes() == native_name.as_bytes()
-            })
-            .ok_or("native candidate missing")?;
-        let key = candidate.key();
-
-        assert_eq!(key.location_id(), location.id());
-        assert_eq!(
-            key.relative_root().as_os_str().as_bytes(),
-            native_name.as_bytes()
-        );
-        assert_eq!(
-            discovery.resolve_key(&key)?.absolute_root(),
-            candidate.absolute_root()
-        );
-
-        fs::remove_dir_all(root.join(&native_name))?;
-        let rescanned = WorkspaceDiscovery::scan(&location)?;
-        assert!(matches!(
-            rescanned.resolve_key(&key),
-            Err(super::WorkspaceKeyResolveError::NotFound { .. })
-        ));
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn workspace_locator_round_trips_native_relative_path_bytes()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("locator-native")?;
-        let child_name = OsString::from_vec(b"native-\xC3\xA9".to_vec());
-        let child = root.join(&child_name);
-        fs::create_dir_all(&child)?;
-        let location = registered_location(&root, LocationState::Enabled)?;
-        let discovery = WorkspaceDiscovery::scan(&location)?;
-        let candidate = discovery
-            .candidates()
-            .iter()
-            .find(|candidate| {
-                candidate.relative_root().as_os_str().as_bytes() == child_name.as_bytes()
-            })
-            .ok_or("native candidate was not discovered")?;
-
-        let locator =
-            WorkspaceLocator::from_candidate_key(&candidate.key(), LocationRevision::INITIAL)?;
-        let encoded = locator.encode();
-        let decoded = WorkspaceLocator::decode(&encoded)?;
-        assert_eq!(decoded.location_id(), location.id());
-        assert_eq!(decoded.expected_revision(), LocationRevision::INITIAL);
-        assert_eq!(decoded.relative_root_bytes(), child_name.as_bytes());
-        assert_eq!(
-            decoded.candidate_key().relative_root(),
-            candidate.relative_root()
-        );
-        assert_eq!(decoded.encode(), encoded);
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn workspace_locator_rejects_malformed_noncanonical_oversized_and_unsafe_paths()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let id = LocationId::from_str("018f47a2-4d8b-7ca0-a9bd-0e2f2bc12170")?;
-        let revision = LocationRevision::INITIAL;
-        assert!(matches!(
-            WorkspaceLocator::new(id, revision, Path::new("/absolute")),
-            Err(WorkspaceLocatorError::AbsolutePath)
-        ));
-        assert!(matches!(
-            WorkspaceLocator::new(id, revision, Path::new("../escape")),
-            Err(WorkspaceLocatorError::MultiComponentPath | WorkspaceLocatorError::TraversalPath)
-        ));
-        assert!(matches!(
-            WorkspaceLocator::new(id, revision, Path::new("one/two")),
-            Err(WorkspaceLocatorError::MultiComponentPath)
-        ));
-
-        let canonical = WorkspaceLocator::new(id, revision, Path::new("child"))?.encode();
-        assert!(matches!(
-            WorkspaceLocator::decode(&canonical.replace("Y2hpbGQ", "Y2hpbGQ=")),
-            Err(WorkspaceLocatorError::MalformedEncodedPath
-                | WorkspaceLocatorError::NonCanonicalEncodedPath
-                | WorkspaceLocatorError::NonCanonicalWire)
-        ));
-        assert!(matches!(
-            WorkspaceLocator::decode(&format!("hf1:{id}:1:aR")),
-            Err(WorkspaceLocatorError::MalformedEncodedPath
-                | WorkspaceLocatorError::NonCanonicalEncodedPath)
-        ));
-        assert!(matches!(
-            WorkspaceLocator::decode(&"x".repeat(4_097)),
-            Err(WorkspaceLocatorError::WireTooLong { .. })
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn candidate_key_never_crosses_location_identity() -> Result<(), Box<dyn std::error::Error>> {
-        let first_root = unique_test_root("key-location-a")?;
-        let second_root = unique_test_root("key-location-b")?;
-        fs::create_dir_all(&first_root)?;
-        fs::create_dir_all(&second_root)?;
-        let first = registered_location(&first_root, LocationState::Enabled)?;
-        let second = RegisteredLocation::from_parts_with_revision(
-            LocationId::from_str("018f47a2-4d8b-7ca0-a9bd-0e2f2bc1215f")?,
-            forge_domain::LocationName::new("Second")?,
-            forge_domain::LocationRoot::from_canonical(fs::canonicalize(&second_root)?)?,
-            LocationState::Enabled,
-            forge_domain::TimestampMillis::new(1)?,
-            forge_domain::TimestampMillis::new(1)?,
-            forge_domain::LocationRevision::INITIAL,
-        );
-        let first_discovery = WorkspaceDiscovery::scan(&first)?;
-        let second_discovery = WorkspaceDiscovery::scan(&second)?;
-        let key = first_discovery.candidates()[0].key();
-
-        assert!(matches!(
-            second_discovery.resolve_key(&key),
-            Err(super::WorkspaceKeyResolveError::LocationMismatch { .. })
-        ));
-
-        fs::remove_dir_all(first_root)?;
-        fs::remove_dir_all(second_root)?;
         Ok(())
     }
 
@@ -924,7 +290,10 @@ mod tests {
         let root = unique_test_root("disabled")?;
         fs::create_dir_all(&root)?;
         let location = registered_location(&root, LocationState::Disabled)?;
-        assert!(WorkspaceDiscovery::scan(&location).is_err());
+        assert!(matches!(
+            scan_location(&location),
+            Err(super::WorkspaceDiscoveryError::LocationDisabled(id)) if id == location.id()
+        ));
         fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -943,7 +312,7 @@ mod tests {
         fs::remove_dir(&stored)?;
         symlink(&target, &stored)?;
 
-        let symlink_result = WorkspaceDiscovery::scan(&location);
+        let symlink_result = scan_location(&location);
         assert!(matches!(
             symlink_result,
             Err(super::WorkspaceDiscoveryError::LocationIdentityMoved {
@@ -959,7 +328,7 @@ mod tests {
         let deleted_location = registered_location(&deleted_root, LocationState::Enabled)?;
         fs::remove_dir_all(&deleted_root)?;
         assert!(matches!(
-            WorkspaceDiscovery::scan(&deleted_location),
+            scan_location(&deleted_location),
             Err(super::WorkspaceDiscoveryError::LocationUnavailable { path, .. })
                 if path == canonical_deleted_root
         ));
@@ -971,7 +340,7 @@ mod tests {
         fs::remove_dir(&file_root)?;
         fs::write(&file_root, "replacement")?;
         assert!(matches!(
-            WorkspaceDiscovery::scan(&file_location),
+            scan_location(&file_location),
             Err(super::WorkspaceDiscoveryError::LocationIsNotDirectory(path))
                 if path == canonical_file_root
         ));
@@ -985,7 +354,7 @@ mod tests {
     ) -> Result<RegisteredLocation, Box<dyn std::error::Error>> {
         let canonical_root = fs::canonicalize(root)?;
         Ok(RegisteredLocation::from_parts_with_revision(
-            LocationId::from_str("018f47a2-4d8b-7ca0-a9bd-0e2f2bc1215e")?,
+            LocationId::from_uuid(uuid::Uuid::from_u128(1)),
             LocationName::new("Root Location")?,
             LocationRoot::from_canonical(canonical_root)?,
             state,

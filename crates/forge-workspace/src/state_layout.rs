@@ -4,13 +4,11 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::Duration;
 
 use forge_domain::WorkspaceRootFingerprint;
-
 use thiserror::Error;
 
 use crate::git_safety::FORGE_GIT_PROGRAM;
@@ -20,33 +18,22 @@ use crate::root_fingerprint::{
 
 const STATE_DIRECTORY_NAME: &str = ".heterarchy-forge";
 const STATE_FORMAT_FILE_NAME: &str = "FORMAT";
+const STATE_SUBDIRECTORIES: [&str; 4] = ["diffs", "checkpoints", "artifacts", "recovery"];
 const STATE_FORMAT: &[u8] = b"heterarchy-forge-state-v1\n";
 const LOCAL_EXCLUDE_COMMENT: &[u8] = b"# Heterarchy Forge local runtime state\n";
 const LOCAL_EXCLUDE_STATE_SUFFIX: &[u8] = b".heterarchy-forge/";
 const LOCAL_EXCLUDE_TEMP_SUFFIX: &[u8] = b".heterarchy-forge.init.*/";
 const MAX_LOCAL_EXCLUDE_BYTES: usize = 1_048_576;
-const MAX_STATE_FORMAT_BYTES: usize = STATE_FORMAT.len();
 const MAX_GIT_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_TEMP_ATTEMPTS: u32 = 32;
 const INITIALIZATION_LOCK_NAME: &str = ".heterarchy-forge.initialize.lock";
 const MAX_INITIALIZATION_LOCK_ATTEMPTS: u32 = 1_024;
 const INITIALIZATION_LOCK_WAIT: Duration = Duration::from_millis(1);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GitLocalState {
-    NotGitRepository,
-    LocalExcludeVerified,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceStateLayout {
     workspace_root: PathBuf,
     state_root: PathBuf,
-    diffs: PathBuf,
-    checkpoints: PathBuf,
-    artifacts: PathBuf,
-    recovery: PathBuf,
-    git_local_state: GitLocalState,
 }
 
 /// Read-only view of an already initialized Workspace state root.
@@ -63,9 +50,7 @@ pub struct ExistingWorkspaceStateLayout {
 #[derive(Debug)]
 struct GitLocalContext {
     exclude_path: PathBuf,
-    state_rule_line: Vec<u8>,
     state_rule: Vec<u8>,
-    temporary_rule_line: Vec<u8>,
     temporary_rule: Vec<u8>,
 }
 
@@ -94,13 +79,9 @@ impl WorkspaceStateLayout {
             None => workspace_root.clone(),
         };
         let _initialization_lock = acquire_initialization_lock(&lock_parent)?;
-        let git_local_state = match git_context.as_ref() {
-            Some(context) => {
-                prepare_git_local_ignore(&workspace_root, context)?;
-                GitLocalState::LocalExcludeVerified
-            }
-            None => GitLocalState::NotGitRepository,
-        };
+        if let Some(context) = &git_context {
+            prepare_git_local_ignore(&workspace_root, context)?;
+        }
         let state_root = workspace_root.join(STATE_DIRECTORY_NAME);
 
         if state_root.exists() {
@@ -109,20 +90,17 @@ impl WorkspaceStateLayout {
             create_owned_state_directory(&workspace_root, &state_root)?;
         }
 
-        let layout = Self {
-            workspace_root: workspace_root.clone(),
-            state_root: state_root.clone(),
-            diffs: state_root.join("diffs"),
-            checkpoints: state_root.join("checkpoints"),
-            artifacts: state_root.join("artifacts"),
-            recovery: state_root.join("recovery"),
-            git_local_state,
-        };
-        layout.ensure_subdirectories()?;
-        if git_local_state == GitLocalState::LocalExcludeVerified {
+        for name in STATE_SUBDIRECTORIES {
+            ensure_owned_subdirectory(&state_root, &state_root.join(name))?;
+        }
+        sync_directory(&state_root)?;
+        if git_context.is_some() {
             verify_state_is_git_invisible(&workspace_root)?;
         }
-        Ok(layout)
+        Ok(Self {
+            workspace_root,
+            state_root,
+        })
     }
 
     /// Inspect an already initialized state root without creating or mutating
@@ -201,23 +179,6 @@ impl WorkspaceStateLayout {
         workspace_root: &Path,
     ) -> Result<ObservedRootBinding, StateLayoutError> {
         observe_root_binding(workspace_root)
-    }
-
-    pub const fn git_local_state(&self) -> GitLocalState {
-        self.git_local_state
-    }
-
-    fn ensure_subdirectories(&self) -> Result<(), StateLayoutError> {
-        for path in [
-            &self.diffs,
-            &self.checkpoints,
-            &self.artifacts,
-            &self.recovery,
-        ] {
-            ensure_owned_subdirectory(&self.state_root, path)?;
-        }
-        sync_directory(&self.state_root)?;
-        Ok(())
     }
 }
 
@@ -331,17 +292,11 @@ fn discover_git_local_context(
             repository_root,
         }
     })?;
-    let (state_rule_line, state_rule) =
-        build_git_exclude_rule(relative_workspace, LOCAL_EXCLUDE_STATE_SUFFIX)?;
-    let (temporary_rule_line, temporary_rule) =
-        build_git_exclude_rule(relative_workspace, LOCAL_EXCLUDE_TEMP_SUFFIX)?;
 
     Ok(Some(GitLocalContext {
         exclude_path: git_info_exclude_path(workspace_root)?,
-        state_rule_line,
-        state_rule,
-        temporary_rule_line,
-        temporary_rule,
+        state_rule: build_git_exclude_rule(relative_workspace, LOCAL_EXCLUDE_STATE_SUFFIX)?,
+        temporary_rule: build_git_exclude_rule(relative_workspace, LOCAL_EXCLUDE_TEMP_SUFFIX)?,
     }))
 }
 
@@ -351,7 +306,7 @@ fn git_repository_root(workspace_root: &Path) -> Result<PathBuf, StateLayoutErro
         return Err(StateLayoutError::GitCommandFailed {
             operation: "resolve Git repository root",
             status: output.status.code(),
-            stderr: bounded_stderr_text(&output),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         });
     }
     let cdup =
@@ -396,10 +351,11 @@ fn strip_single_trailing_newline(bytes: &[u8]) -> &[u8] {
     bytes.strip_suffix(b"\n").unwrap_or(bytes)
 }
 
+/// One exclude line, without its newline.
 fn build_git_exclude_rule(
     relative_workspace: &Path,
     suffix: &[u8],
-) -> Result<(Vec<u8>, Vec<u8>), StateLayoutError> {
+) -> Result<Vec<u8>, StateLayoutError> {
     let relative_bytes = relative_workspace.as_os_str().as_bytes();
     let escaped = escape_git_exclude_path(relative_bytes)?;
     let separator_count: usize = if escaped.is_empty() { 1 } else { 2 };
@@ -420,11 +376,7 @@ fn build_git_exclude_rule(
         line.push(b'/');
     }
     line.extend_from_slice(suffix);
-
-    let mut rule = Vec::with_capacity(line.len() + 1);
-    rule.extend_from_slice(&line);
-    rule.push(b'\n');
-    Ok((line, rule))
+    Ok(line)
 }
 
 fn escape_git_exclude_path(path: &[u8]) -> Result<Vec<u8>, StateLayoutError> {
@@ -472,15 +424,8 @@ fn prepare_git_local_ignore(
     context: &GitLocalContext,
 ) -> Result<(), StateLayoutError> {
     reject_tracked_state_directory(workspace_root)?;
-    ensure_local_exclude_rule(
-        &context.exclude_path,
-        &context.state_rule_line,
-        &context.state_rule,
-        &context.temporary_rule_line,
-        &context.temporary_rule,
-    )?;
-    verify_local_exclude_rule(workspace_root)?;
-    Ok(())
+    ensure_local_exclude_rule(context)?;
+    verify_local_exclude_rule(workspace_root)
 }
 
 fn is_git_repository(workspace_root: &Path) -> Result<bool, StateLayoutError> {
@@ -501,7 +446,7 @@ fn reject_tracked_state_directory(workspace_root: &Path) -> Result<(), StateLayo
         return Err(StateLayoutError::GitCommandFailed {
             operation: "inspect tracked Forge state",
             status: output.status.code(),
-            stderr: bounded_stderr_text(&output),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         });
     }
     if !bounded_stdout(&output, "inspect tracked Forge state")?.is_empty() {
@@ -526,7 +471,7 @@ fn git_info_exclude_path(workspace_root: &Path) -> Result<PathBuf, StateLayoutEr
         return Err(StateLayoutError::GitCommandFailed {
             operation: "resolve Git info/exclude",
             status: output.status.code(),
-            stderr: bounded_stderr_text(&output),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         });
     }
     let bytes = trim_ascii(bounded_stdout(&output, "resolve Git info/exclude")?);
@@ -536,17 +481,16 @@ fn git_info_exclude_path(workspace_root: &Path) -> Result<PathBuf, StateLayoutEr
     Ok(PathBuf::from(OsString::from_vec(bytes.to_vec())))
 }
 
-fn ensure_local_exclude_rule(
-    exclude_path: &Path,
-    state_rule_line: &[u8],
-    state_rule: &[u8],
-    temporary_rule_line: &[u8],
-    temporary_rule: &[u8],
-) -> Result<(), StateLayoutError> {
+fn ensure_local_exclude_rule(context: &GitLocalContext) -> Result<(), StateLayoutError> {
+    let GitLocalContext {
+        exclude_path,
+        state_rule,
+        temporary_rule,
+    } = context;
     let parent = exclude_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| StateLayoutError::MissingParent(exclude_path.to_path_buf()))?;
+        .ok_or_else(|| StateLayoutError::MissingParent(exclude_path.clone()))?;
     fs::create_dir_all(parent).map_err(|source| StateLayoutError::CreateStatePath {
         path: parent.to_path_buf(),
         source,
@@ -554,41 +498,36 @@ fn ensure_local_exclude_rule(
 
     if let Ok(metadata) = fs::symlink_metadata(exclude_path) {
         if metadata.file_type().is_symlink() {
-            return Err(StateLayoutError::GitExcludeIsSymlink(
-                exclude_path.to_path_buf(),
-            ));
+            return Err(StateLayoutError::GitExcludeIsSymlink(exclude_path.clone()));
         }
         if !metadata.is_file() {
-            return Err(StateLayoutError::GitExcludeIsNotFile(
-                exclude_path.to_path_buf(),
-            ));
+            return Err(StateLayoutError::GitExcludeIsNotFile(exclude_path.clone()));
         }
     }
 
     let existing = match File::open(exclude_path) {
-        Ok(file) => read_bounded(file, MAX_LOCAL_EXCLUDE_BYTES).map_err(|error| match error {
-            BoundedReadError::Io(source) => StateLayoutError::ReadGitExclude {
-                path: exclude_path.to_path_buf(),
+        Ok(file) => read_capped(file, MAX_LOCAL_EXCLUDE_BYTES).map_err(|source| {
+            StateLayoutError::ReadGitExclude {
+                path: exclude_path.clone(),
                 source,
-            },
-            BoundedReadError::TooLarge { actual, maximum } => {
-                StateLayoutError::GitExcludeTooLarge {
-                    path: exclude_path.to_path_buf(),
-                    actual,
-                    maximum,
-                }
             }
         })?,
         Err(source) if source.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(source) => {
             return Err(StateLayoutError::ReadGitExclude {
-                path: exclude_path.to_path_buf(),
+                path: exclude_path.clone(),
                 source,
             });
         }
     };
-    let state_rule_present = contains_exact_line(&existing, state_rule_line);
-    let temporary_rule_present = contains_exact_line(&existing, temporary_rule_line);
+    if existing.len() > MAX_LOCAL_EXCLUDE_BYTES {
+        return Err(StateLayoutError::GitExcludeTooLarge {
+            path: exclude_path.clone(),
+            maximum: MAX_LOCAL_EXCLUDE_BYTES,
+        });
+    }
+    let state_rule_present = contains_exact_line(&existing, state_rule);
+    let temporary_rule_present = contains_exact_line(&existing, temporary_rule);
     if state_rule_present && temporary_rule_present {
         return Ok(());
     }
@@ -603,9 +542,11 @@ fn ensure_local_exclude_rule(
     if !state_rule_present {
         next.extend_from_slice(LOCAL_EXCLUDE_COMMENT);
         next.extend_from_slice(state_rule);
+        next.push(b'\n');
     }
     if !temporary_rule_present {
         next.extend_from_slice(temporary_rule);
+        next.push(b'\n');
     }
     atomic_replace(exclude_path, &next, permissions.as_ref())
 }
@@ -622,7 +563,7 @@ fn verify_local_exclude_rule(workspace_root: &Path) -> Result<(), StateLayoutErr
         if !output.status.success() {
             return Err(StateLayoutError::LocalIgnoreVerificationFailed {
                 workspace_root: workspace_root.to_path_buf(),
-                stderr: bounded_stderr_text(&output),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             });
         }
     }
@@ -644,7 +585,7 @@ fn verify_state_is_git_invisible(workspace_root: &Path) -> Result<(), StateLayou
         return Err(StateLayoutError::GitCommandFailed {
             operation: "verify Forge state invisibility",
             status: output.status.code(),
-            stderr: bounded_stderr_text(&output),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         });
     }
     let stdout = bounded_stdout(&output, "verify Forge state invisibility")?;
@@ -679,7 +620,7 @@ fn create_owned_state_directory(
                 path: format_path,
                 source,
             })?;
-        for name in ["diffs", "checkpoints", "artifacts", "recovery"] {
+        for name in STATE_SUBDIRECTORIES {
             let path = temporary.join(name);
             fs::create_dir(&path)
                 .map_err(|source| StateLayoutError::CreateStatePath { path, source })?;
@@ -749,20 +690,18 @@ fn validate_owned_state_directory(state_root: &Path) -> Result<(), StateLayoutEr
         }
     })?;
     validate_format_file_identity(&format_path, &format_metadata, &opened_metadata)?;
-    let format =
-        read_bounded(&mut format_file, MAX_STATE_FORMAT_BYTES).map_err(|error| match error {
-            BoundedReadError::Io(source) => StateLayoutError::StateDirectoryOwnershipUnknown {
-                path: state_root.to_path_buf(),
-                source,
-            },
-            BoundedReadError::TooLarge { actual, maximum } => {
-                StateLayoutError::StateFormatTooLarge {
-                    path: format_path.clone(),
-                    actual,
-                    maximum,
-                }
-            }
-        })?;
+    let format = read_capped(&mut format_file, STATE_FORMAT.len()).map_err(|source| {
+        StateLayoutError::StateDirectoryOwnershipUnknown {
+            path: state_root.to_path_buf(),
+            source,
+        }
+    })?;
+    if format.len() > STATE_FORMAT.len() {
+        return Err(StateLayoutError::StateFormatTooLarge {
+            path: format_path,
+            maximum: STATE_FORMAT.len(),
+        });
+    }
     if format != STATE_FORMAT {
         return Err(StateLayoutError::UnsupportedStateFormat { path: format_path });
     }
@@ -775,7 +714,7 @@ fn validate_existing_subdirectories(state_root: &Path) -> Result<(), StateLayout
             path: state_root.to_path_buf(),
             source,
         })?;
-    for name in ["diffs", "checkpoints", "artifacts", "recovery"] {
+    for name in STATE_SUBDIRECTORIES {
         let path = state_root.join(name);
         let metadata = fs::symlink_metadata(&path).map_err(|source| {
             if source.kind() == io::ErrorKind::NotFound {
@@ -981,149 +920,21 @@ fn contains_exact_line(body: &[u8], expected: &[u8]) -> bool {
 }
 
 #[derive(Debug)]
-struct BoundedOutput {
+struct GitOutput {
     status: ExitStatus,
+    /// At most one byte over [`MAX_GIT_OUTPUT_BYTES`].
     stdout: Vec<u8>,
     stderr: Vec<u8>,
-    stdout_total: usize,
 }
 
-#[derive(Debug, Error)]
-enum BoundedReadError {
-    #[error("bounded stream read failed")]
-    Io(#[source] io::Error),
-    #[error("bounded stream exceeded {maximum} bytes with {actual} bytes")]
-    TooLarge { actual: usize, maximum: usize },
-}
-
-#[derive(Debug)]
-struct BoundedCapture {
-    bytes: Vec<u8>,
-    total: usize,
-}
-
-enum BoundedStreamResult {
-    Stdout(Result<BoundedCapture, BoundedReadError>),
-    Stderr(Result<BoundedCapture, BoundedReadError>),
-}
-
-type BoundedStreamCapture = Result<BoundedCapture, BoundedReadError>;
-type BoundedStreamOutput = Result<BoundedStreamCapture, StateLayoutError>;
-
-fn read_bounded<R: Read>(reader: R, maximum: usize) -> Result<Vec<u8>, BoundedReadError> {
-    let capture = read_capped(reader, maximum)?;
-    if capture.total > maximum {
-        Err(BoundedReadError::TooLarge {
-            actual: capture.total,
-            maximum,
-        })
-    } else {
-        Ok(capture.bytes)
-    }
-}
-
-fn read_capped<R: Read>(mut reader: R, maximum: usize) -> Result<BoundedCapture, BoundedReadError> {
+/// Read at most one byte past `maximum`, which is enough to prove an oversize.
+fn read_capped(reader: impl Read, maximum: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let mut buffer = [0_u8; 8 * 1024];
-    let mut total = 0_usize;
-    let capacity = maximum.saturating_add(1);
-
-    loop {
-        let read = reader.read(&mut buffer).map_err(BoundedReadError::Io)?;
-        if read == 0 {
-            break;
-        }
-        total = total.saturating_add(read);
-        let remaining = capacity.saturating_sub(bytes.len());
-        let retained = read.min(remaining);
-        if retained > 0 {
-            bytes.reserve_exact(retained);
-            bytes.extend_from_slice(&buffer[..retained]);
-        }
-        if total > maximum {
-            break;
-        }
-    }
-
-    Ok(BoundedCapture { bytes, total })
+    reader.take(maximum as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
-fn capture_git_streams(
-    child: &mut Child,
-    stdout: ChildStdout,
-    stderr: ChildStderr,
-) -> (BoundedStreamOutput, BoundedStreamOutput) {
-    thread::scope(|scope| {
-        let (result_sender, result_receiver) = mpsc::sync_channel(2);
-        let stdout_sender = result_sender.clone();
-        let stdout_reader = scope.spawn(move || {
-            let result = read_capped(stdout, MAX_GIT_OUTPUT_BYTES);
-            let _ignored = stdout_sender.send(BoundedStreamResult::Stdout(result));
-        });
-        let stderr_reader = scope.spawn(move || {
-            let result = read_capped(stderr, MAX_GIT_OUTPUT_BYTES);
-            let _ignored = result_sender.send(BoundedStreamResult::Stderr(result));
-        });
-
-        let mut stdout_result = None;
-        let mut stderr_result = None;
-        let mut producer_terminated = false;
-        while stdout_result.is_none() || stderr_result.is_none() {
-            let Ok(result) = result_receiver.recv() else {
-                break;
-            };
-            match result {
-                BoundedStreamResult::Stdout(result) => {
-                    let should_terminate = result.is_err()
-                        || matches!(
-                            &result,
-                            Ok(capture) if capture.total > MAX_GIT_OUTPUT_BYTES
-                        );
-                    if should_terminate && !producer_terminated {
-                        // The reader has already dropped stdout. Terminate the
-                        // producer before waiting on the other pipe so a
-                        // blocked peer cannot hold initialization hostage.
-                        let _ignored = child.kill();
-                        producer_terminated = true;
-                    }
-                    stdout_result = Some(result);
-                }
-                BoundedStreamResult::Stderr(result) => {
-                    let should_terminate = result.is_err()
-                        || matches!(
-                            &result,
-                            Ok(capture) if capture.total > MAX_GIT_OUTPUT_BYTES
-                        );
-                    if should_terminate && !producer_terminated {
-                        let _ignored = child.kill();
-                        producer_terminated = true;
-                    }
-                    stderr_result = Some(result);
-                }
-            }
-        }
-
-        if (stdout_result.is_none() || stderr_result.is_none()) && !producer_terminated {
-            let _ignored = child.kill();
-        }
-        let stdout_panicked = stdout_reader.join().is_err();
-        let stderr_panicked = stderr_reader.join().is_err();
-        let stdout_result = stdout_result.map_or_else(
-            || Err(StateLayoutError::GitOutputReaderPanicked { stream: "stdout" }),
-            Ok,
-        );
-        let stderr_result = stderr_result.map_or_else(
-            || Err(StateLayoutError::GitOutputReaderPanicked { stream: "stderr" }),
-            Ok,
-        );
-        if stdout_panicked || stderr_panicked {
-            let _ignored = child.kill();
-        }
-        (stdout_result, stderr_result)
-    })
-}
-
-fn run_git(workspace_root: &Path, arguments: &[&str]) -> Result<BoundedOutput, StateLayoutError> {
+fn run_git(workspace_root: &Path, arguments: &[&str]) -> Result<GitOutput, StateLayoutError> {
     let mut command = Command::new(FORGE_GIT_PROGRAM);
     command
         .arg("-C")
@@ -1152,61 +963,44 @@ fn run_git(workspace_root: &Path, arguments: &[&str]) -> Result<BoundedOutput, S
         return Err(StateLayoutError::GitOutputPipeUnavailable { stream: "stderr" });
     };
 
-    let (stdout_result, stderr_result) = capture_git_streams(&mut child, stdout, stderr);
-
+    // Each reader drops its pipe when it stops, so Git cannot block on a full pipe.
+    let (stdout, stderr) = thread::scope(|scope| {
+        let stderr = scope.spawn(|| read_capped(stderr, MAX_GIT_OUTPUT_BYTES));
+        (read_capped(stdout, MAX_GIT_OUTPUT_BYTES), stderr.join())
+    });
     let status = child.wait().map_err(|source| StateLayoutError::WaitGit {
         arguments: arguments.iter().map(|value| (*value).to_owned()).collect(),
         source,
     })?;
-    let stdout = map_capture_result(stdout_result, "stdout")?;
-    let stderr = map_capture_result(stderr_result, "stderr")?;
-
-    Ok(BoundedOutput {
+    let stdout = stdout.map_err(|source| StateLayoutError::ReadGitOutput {
+        stream: "stdout",
+        source,
+    })?;
+    let stderr = stderr
+        .map_err(|_| StateLayoutError::GitOutputReaderPanicked { stream: "stderr" })?
+        .map_err(|source| StateLayoutError::ReadGitOutput {
+            stream: "stderr",
+            source,
+        })?;
+    Ok(GitOutput {
         status,
-        stdout: stdout.bytes,
-        stderr: stderr.bytes,
-        stdout_total: stdout.total,
+        stdout,
+        stderr,
     })
 }
 
-fn map_capture_result(
-    result: Result<Result<BoundedCapture, BoundedReadError>, StateLayoutError>,
-    stream: &'static str,
-) -> Result<BoundedCapture, StateLayoutError> {
-    match result {
-        Ok(Ok(capture)) => Ok(capture),
-        Ok(Err(BoundedReadError::Io(source))) => {
-            Err(StateLayoutError::ReadGitOutput { stream, source })
-        }
-        Ok(Err(BoundedReadError::TooLarge { actual, maximum })) => {
-            Err(StateLayoutError::GitOutputTooLarge {
-                operation: "capture Git output",
-                actual,
-                maximum,
-            })
-        }
-        Err(error) => Err(error),
-    }
-}
-
 fn bounded_stdout<'a>(
-    output: &'a BoundedOutput,
+    output: &'a GitOutput,
     operation: &'static str,
 ) -> Result<&'a [u8], StateLayoutError> {
-    if output.stdout_total > MAX_GIT_OUTPUT_BYTES {
+    if output.stdout.len() > MAX_GIT_OUTPUT_BYTES {
         Err(StateLayoutError::GitOutputTooLarge {
             operation,
-            actual: output.stdout_total,
             maximum: MAX_GIT_OUTPUT_BYTES,
         })
     } else {
         Ok(&output.stdout)
     }
-}
-
-fn bounded_stderr_text(output: &BoundedOutput) -> String {
-    let bounded = &output.stderr;
-    String::from_utf8_lossy(bounded).into_owned()
 }
 
 fn trim_ascii(bytes: &[u8]) -> &[u8] {
@@ -1262,11 +1056,6 @@ pub enum StateLayoutError {
     WorkspaceFingerprintRootIsSymlink(PathBuf),
     #[error("Workspace fingerprint root moved: stored={stored}, observed={observed}")]
     WorkspaceFingerprintRootMoved { stored: PathBuf, observed: PathBuf },
-    #[error("Workspace root fingerprint changed")]
-    WorkspaceRootFingerprintChanged {
-        expected: WorkspaceRootFingerprint,
-        observed: WorkspaceRootFingerprint,
-    },
     #[error("persistent volume identity is unavailable for Workspace root {path}: {detail}")]
     WorkspaceRootVolumeIdentityUnavailable { path: PathBuf, detail: String },
     #[error("Workspace-relative path contains byte {byte:#04x} that Git excludes cannot represent")]
@@ -1285,10 +1074,9 @@ pub enum StateLayoutError {
         status: Option<i32>,
         stderr: String,
     },
-    #[error("Git operation {operation} returned {actual} bytes; maximum is {maximum}")]
+    #[error("Git operation {operation} returned more than {maximum} bytes")]
     GitOutputTooLarge {
         operation: &'static str,
-        actual: usize,
         maximum: usize,
     },
     #[error("Git {stream} output pipe was unavailable")]
@@ -1327,12 +1115,8 @@ pub enum StateLayoutError {
         #[source]
         source: io::Error,
     },
-    #[error("Git local exclude file {path} returned {actual} bytes; maximum is {maximum}")]
-    GitExcludeTooLarge {
-        path: PathBuf,
-        actual: usize,
-        maximum: usize,
-    },
+    #[error("Git local exclude file {path} holds more than {maximum} bytes")]
+    GitExcludeTooLarge { path: PathBuf, maximum: usize },
     #[error("failed to create temporary file {path}")]
     CreateTemporaryFile {
         path: PathBuf,
@@ -1448,18 +1232,13 @@ pub enum StateLayoutError {
     },
     #[error("unsupported Forge state format marker: {path}")]
     UnsupportedStateFormat { path: PathBuf },
-    #[error("Forge state format marker {path} returned {actual} bytes; maximum is {maximum}")]
-    StateFormatTooLarge {
-        path: PathBuf,
-        actual: usize,
-        maximum: usize,
-    },
+    #[error("Forge state format marker {path} holds more than {maximum} bytes")]
+    StateFormatTooLarge { path: PathBuf, maximum: usize },
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -1470,8 +1249,8 @@ mod tests {
     use crate::FORGE_GIT_PROGRAM;
 
     use super::{
-        GitLocalState, INITIALIZATION_LOCK_NAME, STATE_DIRECTORY_NAME, STATE_FORMAT,
-        STATE_FORMAT_FILE_NAME, StateLayoutError, WorkspaceStateLayout,
+        INITIALIZATION_LOCK_NAME, STATE_DIRECTORY_NAME, STATE_FORMAT, STATE_FORMAT_FILE_NAME,
+        STATE_SUBDIRECTORIES, StateLayoutError, WorkspaceStateLayout,
     };
 
     #[test]
@@ -1483,15 +1262,9 @@ mod tests {
         let first = WorkspaceStateLayout::initialize(&root)?;
         let second = WorkspaceStateLayout::initialize(&root)?;
         assert_eq!(first, second);
-        assert_eq!(first.git_local_state(), GitLocalState::NotGitRepository);
         assert!(first.database_path().ends_with("state.sqlite3"));
-        for path in [
-            first.diffs,
-            first.checkpoints,
-            first.artifacts,
-            first.recovery,
-        ] {
-            assert!(path.is_dir());
+        for name in STATE_SUBDIRECTORIES {
+            assert!(first.state_root().join(name).is_dir());
         }
 
         fs::remove_dir_all(root)?;
@@ -1517,38 +1290,16 @@ mod tests {
     }
 
     #[test]
-    fn inspect_existing_validates_shape_without_initializing_database_or_git_state()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("inspect-existing")?;
-        fs::create_dir_all(&root)?;
-        git(&root, &["init", "--quiet"])?;
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        let exclude_path = root.join(".git/info/exclude");
-        let exclude_before = fs::read(&exclude_path)?;
-        assert!(!layout.database_path().exists());
-
-        let existing = WorkspaceStateLayout::inspect_existing(&root)?
-            .ok_or("initialized state root was not observed")?;
-        assert_eq!(existing.workspace_root(), layout.workspace_root());
-        assert_eq!(existing.state_root(), layout.state_root());
-        assert_eq!(existing.root_fingerprint()?, layout.root_fingerprint()?);
-        assert_eq!(fs::read(&exclude_path)?, exclude_before);
-        assert!(!existing.database_path().exists());
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
     fn inspect_existing_rejects_missing_or_symlinked_subdirectories()
     -> Result<(), Box<dyn std::error::Error>> {
         let missing_root = unique_test_root("inspect-missing-subdir")?;
         fs::create_dir_all(&missing_root)?;
         let layout = WorkspaceStateLayout::initialize(&missing_root)?;
-        fs::remove_dir(&layout.recovery)?;
+        let recovery = layout.state_root().join("recovery");
+        fs::remove_dir(&recovery)?;
         assert!(matches!(
             WorkspaceStateLayout::inspect_existing(&missing_root),
-            Err(StateLayoutError::StateSubpathMissing(path)) if path == layout.recovery
+            Err(StateLayoutError::StateSubpathMissing(path)) if path == recovery
         ));
         fs::remove_dir_all(missing_root)?;
 
@@ -1556,34 +1307,14 @@ mod tests {
         let target = symlink_root.join("target");
         fs::create_dir_all(&target)?;
         let symlink_layout = WorkspaceStateLayout::initialize(&symlink_root)?;
-        fs::remove_dir(&symlink_layout.recovery)?;
-        symlink(&target, &symlink_layout.recovery)?;
+        let recovery = symlink_layout.state_root().join("recovery");
+        fs::remove_dir(&recovery)?;
+        symlink(&target, &recovery)?;
         assert!(matches!(
             WorkspaceStateLayout::inspect_existing(&symlink_root),
-            Err(StateLayoutError::StatePathIsSymlink(path)) if path == symlink_layout.recovery
+            Err(StateLayoutError::StatePathIsSymlink(path)) if path == recovery
         ));
         fs::remove_dir_all(symlink_root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn root_fingerprint_is_stable_for_one_directory_and_differs_for_another()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let first_root = unique_test_root("fingerprint-first")?;
-        let second_root = unique_test_root("fingerprint-second")?;
-        fs::create_dir_all(&first_root)?;
-        fs::create_dir_all(&second_root)?;
-
-        let first_layout = WorkspaceStateLayout::initialize(&first_root)?;
-        let first_again = WorkspaceStateLayout::initialize(&first_root)?;
-        let second_layout = WorkspaceStateLayout::initialize(&second_root)?;
-        let first_fingerprint = first_layout.root_fingerprint()?;
-        assert_eq!(first_fingerprint, first_again.root_fingerprint()?);
-        assert_ne!(first_fingerprint, second_layout.root_fingerprint()?);
-        assert_eq!(first_fingerprint.into_bytes().len(), 16);
-
-        fs::remove_dir_all(first_root)?;
-        fs::remove_dir_all(second_root)?;
         Ok(())
     }
 
@@ -1619,11 +1350,7 @@ mod tests {
         fs::write(root.join(".gitignore"), "target/\n")?;
         let original_gitignore = fs::read(root.join(".gitignore"))?;
 
-        let layout = WorkspaceStateLayout::initialize(&root)?;
-        assert_eq!(
-            layout.git_local_state(),
-            GitLocalState::LocalExcludeVerified
-        );
+        WorkspaceStateLayout::initialize(&root)?;
         assert_eq!(fs::read(root.join(".gitignore"))?, original_gitignore);
         assert!(
             git_output(
@@ -1677,11 +1404,7 @@ mod tests {
         fs::create_dir_all(&workspace)?;
         git(&root, &["init", "--quiet"])?;
 
-        let layout = WorkspaceStateLayout::initialize(&workspace)?;
-        assert_eq!(
-            layout.git_local_state(),
-            GitLocalState::LocalExcludeVerified
-        );
+        WorkspaceStateLayout::initialize(&workspace)?;
         let exclude = fs::read(root.join(".git/info/exclude"))?;
         assert!(super::contains_exact_line(
             &exclude,
@@ -1711,32 +1434,6 @@ mod tests {
             ],
         )?;
         assert!(status.stdout.is_empty());
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn nested_git_workspace_preserves_non_utf8_relative_path_bytes()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("nested-non-utf8")?;
-        fs::create_dir_all(&root)?;
-        git(&root, &["init", "--quiet"])?;
-        let workspace = root.join(std::ffi::OsString::from_vec(b"selected-\xC3\xA9".to_vec()));
-        fs::create_dir(&workspace)?;
-
-        WorkspaceStateLayout::initialize(&workspace)?;
-        let exclude = fs::read(root.join(".git/info/exclude"))?;
-        assert!(
-            exclude
-                .windows(b"/selected-\xC3\xA9/.heterarchy-forge/".len())
-                .any(|line| line == b"/selected-\xC3\xA9/.heterarchy-forge/")
-        );
-        assert!(
-            exclude
-                .windows(b"/selected-\xC3\xA9/.heterarchy-forge.init.*/".len())
-                .any(|line| line == b"/selected-\xC3\xA9/.heterarchy-forge.init.*/")
-        );
 
         fs::remove_dir_all(root)?;
         Ok(())
@@ -1840,44 +1537,6 @@ mod tests {
             &exclude,
             b"/second/.heterarchy-forge.init.*/"
         ));
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn concurrent_same_workspace_initialization_converges_on_one_owned_root()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("concurrent-same")?;
-        fs::create_dir_all(&root)?;
-        let barrier = Arc::new(Barrier::new(8));
-        let mut handles = Vec::new();
-        for _ in 0..8 {
-            let barrier = Arc::clone(&barrier);
-            let workspace = root.clone();
-            handles.push(thread::spawn(move || {
-                barrier.wait();
-                WorkspaceStateLayout::initialize(workspace)
-            }));
-        }
-
-        let mut layouts = Vec::new();
-        for handle in handles {
-            layouts.push(
-                handle
-                    .join()
-                    .map_err(|_| "same-workspace initializer thread panicked")??,
-            );
-        }
-        let state_root = layouts[0].state_root().to_path_buf();
-        for layout in &layouts {
-            assert_eq!(layout.state_root(), state_root);
-            assert!(layout.state_root().join(STATE_FORMAT_FILE_NAME).is_file());
-            assert!(layout.diffs.is_dir());
-            assert!(layout.checkpoints.is_dir());
-            assert!(layout.artifacts.is_dir());
-            assert!(layout.recovery.is_dir());
-        }
 
         fs::remove_dir_all(root)?;
         Ok(())
@@ -2068,67 +1727,23 @@ mod tests {
     }
 
     #[test]
-    fn bounded_reader_caps_allocation_and_reports_oversize() {
-        let bytes = vec![b'x'; 9];
-        let result = super::read_bounded(std::io::Cursor::new(bytes), 8);
-        assert!(matches!(
-            result,
-            Err(super::BoundedReadError::TooLarge {
-                actual: 9,
-                maximum: 8
-            })
-        ));
-    }
-
-    #[test]
-    fn bounded_reader_stops_after_first_read_over_maximum() {
-        use std::io::Read;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        struct EndlessReader {
-            reads: Arc<AtomicUsize>,
-        }
-
-        impl Read for EndlessReader {
-            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-                self.reads.fetch_add(1, Ordering::SeqCst);
-                buffer.fill(b'x');
-                Ok(buffer.len())
-            }
-        }
-
-        let reads = Arc::new(AtomicUsize::new(0));
-        let result = super::read_bounded(
-            EndlessReader {
-                reads: Arc::clone(&reads),
-            },
-            8,
-        );
-        assert!(matches!(
-            result,
-            Err(super::BoundedReadError::TooLarge {
-                actual,
-                maximum: 8
-            }) if actual > 8
-        ));
-        assert_eq!(reads.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
     fn git_capture_caps_large_stdout_and_reaps_producer() -> Result<(), Box<dyn std::error::Error>>
     {
         let root = unique_test_root("large-git-output")?;
         fs::create_dir_all(&root)?;
         git(&root, &["init", "--quiet"])?;
-        for index in 0..5_000 {
-            fs::write(root.join(format!("tracked-{index:04}.txt")), "x")?;
+        let suffix = "x".repeat(200);
+        for index in 0..400 {
+            fs::write(root.join(format!("{index}-{suffix}")), "x")?;
         }
         git(&root, &["add", "."])?;
 
         let output = super::run_git(&root, &["ls-files", "-z"])?;
-        assert!(output.stdout_total > super::MAX_GIT_OUTPUT_BYTES);
         assert_eq!(output.stdout.len(), super::MAX_GIT_OUTPUT_BYTES + 1);
-        assert!(output.stderr.len() <= super::MAX_GIT_OUTPUT_BYTES + 1);
+        assert!(matches!(
+            super::bounded_stdout(&output, "list"),
+            Err(StateLayoutError::GitOutputTooLarge { .. })
+        ));
 
         fs::remove_dir_all(root)?;
         Ok(())

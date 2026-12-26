@@ -5,10 +5,10 @@ use forge_domain::{
     WorkspaceRootError, WorkspaceRootFingerprint,
 };
 use forge_persistence::{WorkspaceStore, WorkspaceStoreError};
+use forge_wire::WorkspaceLocator;
 use forge_workspace::{
     LocationRepository, LocationRepositoryError, LocationService, LocationServiceError,
-    StateLayoutError, WorkspaceDiscoveryError, WorkspaceKeyResolveError, WorkspaceLocator,
-    WorkspaceStateLayout,
+    StateLayoutError, WorkspaceDiscoveryError, WorkspaceStateLayout,
 };
 use thiserror::Error;
 
@@ -116,11 +116,7 @@ pub(crate) fn probe_workspace_registration<R: LocationRepository>(
     service: &LocationService<R>,
     locator: &WorkspaceLocator,
 ) -> Result<WorkspaceRegistrationProbe, WorkspaceRegistrationError> {
-    let candidate = service.resolve_candidate_current(
-        locator.location_id(),
-        locator.expected_revision(),
-        &locator.candidate_key(),
-    )?;
+    let candidate = service.resolve_discovered_candidate(locator)?;
     let fingerprint = WorkspaceStateLayout::observe_root_fingerprint(candidate.absolute_root())?;
     let workspace = WorkspaceStateLayout::inspect_existing(candidate.absolute_root())?
         .map(|layout| WorkspaceStore::inspect_existing_identity_live_read_only(&layout))
@@ -132,11 +128,7 @@ pub(crate) fn probe_workspace_registration<R: LocationRepository>(
     }) {
         return Err(WorkspaceRegistrationError::BindingConflict);
     }
-    let current = service.resolve_candidate_current(
-        locator.location_id(),
-        locator.expected_revision(),
-        &locator.candidate_key(),
-    )?;
+    let current = service.resolve_locator_current(locator)?;
     if current.absolute_root() != candidate.absolute_root()
         || WorkspaceStateLayout::observe_root_fingerprint(current.absolute_root())? != fingerprint
     {
@@ -163,11 +155,7 @@ fn register_workspace_with_hook<R: LocationRepository, Hook: FnOnce(&mut Locatio
     request: &WorkspaceRegistrationRequest,
     after_store: Hook,
 ) -> Result<WorkspaceRegistrationOutcome, WorkspaceRegistrationError> {
-    let candidate = service.resolve_candidate_current(
-        request.locator.location_id(),
-        request.locator.expected_revision(),
-        &request.locator.candidate_key(),
-    )?;
+    let candidate = service.resolve_discovered_candidate(&request.locator)?;
     if WorkspaceStateLayout::observe_root_fingerprint(candidate.absolute_root())?
         != request.expected_root_fingerprint
     {
@@ -209,11 +197,7 @@ fn revalidate_committed<R: LocationRepository>(
     workspace: &RegisteredWorkspace,
 ) -> Result<(), WorkspaceRevalidationReason> {
     let current = service
-        .resolve_candidate_current(
-            locator.location_id(),
-            locator.expected_revision(),
-            &locator.candidate_key(),
-        )
+        .resolve_locator_current(locator)
         .map_err(|error| revalidation_reason(&error))?;
     if current.absolute_root() != workspace.root().as_path() {
         return Err(WorkspaceRevalidationReason::CandidateRootChanged);
@@ -251,11 +235,9 @@ fn revalidation_reason(error: &LocationServiceError) -> WorkspaceRevalidationRea
             | WorkspaceDiscoveryError::LocationIsNotDirectory(_)
             | WorkspaceDiscoveryError::CanonicalizeLocation { .. },
         ) => WorkspaceRevalidationReason::CandidateRootChanged,
-        LocationServiceError::WorkspaceKey(
-            WorkspaceKeyResolveError::NotFound { .. }
-            | WorkspaceKeyResolveError::LocationMismatch { .. },
-        )
-        | LocationServiceError::WorkspaceLocator(_) => WorkspaceRevalidationReason::CandidateStale,
+        LocationServiceError::CandidateNotFound { .. } => {
+            WorkspaceRevalidationReason::CandidateStale
+        }
         _ => WorkspaceRevalidationReason::LocationUnavailable,
     }
 }

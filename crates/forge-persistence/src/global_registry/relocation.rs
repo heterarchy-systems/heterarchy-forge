@@ -1,11 +1,11 @@
 use forge_domain::{
     LocationId, LocationRevision, LocationRoot, RegisteredLocation, TimestampMillis,
 };
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{TransactionBehavior, params};
 
 use super::{
-    GlobalRegistry, RegistryError, decode_location, decode_location_id, ensure_live_paths,
-    path_to_bytes_bounded, query_location_row, validate_location_id_length,
+    GlobalRegistry, RegistryError, decode_location, location_id_at_root, path_to_bytes_bounded,
+    query_location_row,
 };
 
 pub(super) fn relocate_location_root(
@@ -16,7 +16,7 @@ pub(super) fn relocate_location_root(
     new_root: &LocationRoot,
     observed_at: TimestampMillis,
 ) -> Result<RegisteredLocation, RegistryError> {
-    registry.ensure_live_binding()?;
+    registry.files.ensure_live()?;
     let expected_root_bytes = path_to_bytes_bounded(expected_root.as_path())?;
     let new_root_bytes = path_to_bytes_bounded(new_root.as_path())?;
     let transaction = registry
@@ -34,20 +34,8 @@ pub(super) fn relocate_location_root(
         observed_at,
     )?;
 
-    let existing_root: Option<(i64, Vec<u8>)> = transaction
-        .query_row(
-            "SELECT length(CAST(location_id AS BLOB)), location_id
-             FROM locations
-             WHERE root_path = ?1",
-            params![new_root_bytes.as_slice()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    if let Some((id_length, existing_id)) = existing_root {
-        validate_location_id_length(id_length)?;
-        return Err(RegistryError::LocationAlreadyRegistered {
-            existing_id: decode_location_id(&existing_id)?,
-        });
+    if let Some(existing_id) = location_id_at_root(&transaction, &new_root_bytes)? {
+        return Err(RegistryError::LocationAlreadyRegistered { existing_id });
     }
 
     let next_revision =
@@ -84,32 +72,17 @@ pub(super) fn relocate_location_root(
         .map(decode_location)
         .transpose()?
         .ok_or(RegistryError::LocationNotFound(id))?;
-    ensure_live_paths(
-        &registry.database_parent,
-        registry.database_parent_identity,
-        &registry.path,
-        registry.database_identity,
-        registry.wal_identity,
-        registry.shm_identity,
-    )?;
+    registry.files.ensure_live()?;
+    let unconfirmed = |source| RegistryError::LocationRootCommittedUnconfirmed {
+        id,
+        expected_revision,
+        new_root: new_root.clone(),
+        source: Box::new(source),
+    };
     transaction
         .commit()
-        .map_err(|source| RegistryError::LocationRootCommittedUnconfirmed {
-            id,
-            expected_revision,
-            new_root: new_root.clone(),
-            source: Box::new(source.into()),
-        })?;
-    registry
-        .ensure_live_binding()
-        .and_then(|()| registry.capture_sidecar_identities())
-        .and_then(|()| registry.ensure_live_binding())
-        .map_err(|source| RegistryError::LocationRootCommittedUnconfirmed {
-            id,
-            expected_revision,
-            new_root: new_root.clone(),
-            source: Box::new(source),
-        })?;
+        .map_err(|source| unconfirmed(source.into()))?;
+    registry.files.refresh_sidecars().map_err(unconfirmed)?;
     Ok(relocated)
 }
 

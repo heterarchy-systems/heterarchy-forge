@@ -4,9 +4,6 @@ use forge_domain::{WorkspaceId, WorkspaceRevision};
 
 use crate::locator::WorkspaceLocator;
 
-/// Maximum number of catalog entries emitted by one control request.
-pub const MAX_WORKSPACE_CATALOG_ENTRIES: usize = 256;
-
 /// A durable Workspace authority identity bound to a fresh relative locator.
 ///
 /// This is a scope token, not an effect capability. Filesystem/process/

@@ -35,8 +35,6 @@ pub struct BackendConfig {
     issuer: forge_domain::OrchestrationIssuerId,
     issuer_auth: crate::auth::IssuerAuth,
     command_deadline: Duration,
-    max_inflight_commands: usize,
-    bridge_workers: usize,
     http_connection_limit: usize,
     http_input_deadline: Duration,
 }
@@ -50,8 +48,6 @@ impl std::fmt::Debug for BackendConfig {
             .field("backend_id", &self.backend_id)
             .field("issuer", &self.issuer)
             .field("command_deadline", &self.command_deadline)
-            .field("max_inflight_commands", &self.max_inflight_commands)
-            .field("bridge_workers", &self.bridge_workers)
             .field("http_connection_limit", &self.http_connection_limit)
             .field("http_input_deadline", &self.http_input_deadline)
             .finish_non_exhaustive()
@@ -83,8 +79,6 @@ impl BackendConfig {
             issuer,
             issuer_auth: crate::auth::IssuerAuth::new(&bearer_secret),
             command_deadline: DEFAULT_COMMAND_DEADLINE,
-            max_inflight_commands: 64,
-            bridge_workers: 2,
             http_connection_limit: DEFAULT_HTTP_CONNECTION_LIMIT,
             http_input_deadline: DEFAULT_HTTP_INPUT_DEADLINE,
         })
@@ -109,14 +103,6 @@ impl BackendConfig {
 
     pub(crate) const fn command_deadline(&self) -> Duration {
         self.command_deadline
-    }
-
-    pub(crate) const fn max_inflight_commands(&self) -> usize {
-        self.max_inflight_commands
-    }
-
-    pub(crate) const fn bridge_workers(&self) -> usize {
-        self.bridge_workers
     }
 
     pub fn with_http_connection_limit(mut self, limit: usize) -> Self {

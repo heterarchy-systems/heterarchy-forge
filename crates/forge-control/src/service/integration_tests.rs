@@ -7,11 +7,12 @@ use forge_domain::{
     SetLocationState, TimestampMillis, WorkspaceId, WorkspaceRoot,
 };
 use forge_persistence::{GlobalRegistry, WorkspaceStore};
-use forge_workspace::{FORGE_GIT_PROGRAM, LocationService, WorkspaceLocator, WorkspaceStateLayout};
+use forge_wire::WorkspaceLocator;
+use forge_workspace::{FORGE_GIT_PROGRAM, LocationService, WorkspaceStateLayout};
 use uuid::Uuid;
 
 use super::ForgeControl;
-use crate::error::ControlErrorCode;
+use crate::ControlErrorCode;
 use crate::worker::{ControlClientError, ForgeControlWorker};
 
 struct Fixture {

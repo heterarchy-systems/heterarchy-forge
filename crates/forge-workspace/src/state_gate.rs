@@ -4,7 +4,6 @@
 //! leaves no coordination artifact beside the Workspace and remains valid while
 //! the Forge-owned state directory is being removed.
 
-use std::fs;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -126,34 +125,6 @@ fn ensure_root_binding(
     if descriptor_fingerprint != expected_fingerprint {
         return Err(WorkspaceStateGateError::RootFingerprintChanged);
     }
-    let metadata = fs::symlink_metadata(workspace_root).map_err(|source| {
-        WorkspaceStateGateError::InspectRootPath {
-            path: workspace_root.to_path_buf(),
-            source,
-        }
-    })?;
-    if metadata.file_type().is_symlink() {
-        return Err(WorkspaceStateGateError::RootSymlink(
-            workspace_root.to_path_buf(),
-        ));
-    }
-    if !metadata.is_dir() {
-        return Err(WorkspaceStateGateError::RootNotDirectory(
-            workspace_root.to_path_buf(),
-        ));
-    }
-    let canonical = fs::canonicalize(workspace_root).map_err(|source| {
-        WorkspaceStateGateError::CanonicalizeRoot {
-            path: workspace_root.to_path_buf(),
-            source,
-        }
-    })?;
-    if canonical != workspace_root {
-        return Err(WorkspaceStateGateError::RootPathChanged {
-            stored: workspace_root.to_path_buf(),
-            observed: canonical,
-        });
-    }
     let path_fingerprint =
         observe_root_fingerprint(workspace_root).map_err(map_root_fingerprint_error)?;
     if path_fingerprint != expected_fingerprint {
@@ -204,12 +175,6 @@ pub enum WorkspaceStateGateError {
     },
     #[error("failed to inspect Workspace root path {path}")]
     InspectRootPath {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("failed to canonicalize Workspace root {path}")]
-    CanonicalizeRoot {
         path: PathBuf,
         #[source]
         source: std::io::Error,

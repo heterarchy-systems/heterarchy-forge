@@ -6,14 +6,14 @@
 use std::collections::HashMap;
 
 use forge_domain::{
-    LocationId, LocationListLimit, LocationRevision, LocationState, RegisteredWorkspace,
+    LocationId, LocationRevision, LocationState, MAX_LISTED_LOCATIONS, RegisteredWorkspace,
     WorkspaceId,
 };
 use forge_persistence::WorkspaceStore;
-use forge_wire::{MAX_WORKSPACE_CATALOG_ENTRIES, ResolvedWorkspaceScope};
-use forge_workspace::{WorkspaceCandidate, WorkspaceLocator, WorkspaceStateLayout};
+use forge_wire::{ResolvedWorkspaceScope, WorkspaceLocator};
+use forge_workspace::{WorkspaceCandidate, WorkspaceStateLayout};
 
-use crate::service::{ForgeControl, map_location_error};
+use crate::service::{ForgeControl, inspect_candidate, map_location_error};
 use crate::{ControlError, ControlErrorCode};
 
 /// Read-only inventory of registered Workspaces at one observed Location
@@ -28,18 +28,6 @@ pub struct WorkspaceInventory {
 }
 
 impl WorkspaceInventory {
-    const fn new(
-        location_id: LocationId,
-        location_revision: LocationRevision,
-        entries: Vec<WorkspaceInventoryEntry>,
-    ) -> Self {
-        Self {
-            location_id,
-            location_revision,
-            entries,
-        }
-    }
-
     pub const fn location_id(&self) -> LocationId {
         self.location_id
     }
@@ -79,13 +67,6 @@ impl WorkspaceInventoryEntry {
         }
     }
 
-    pub const fn registered_scope(&self) -> Option<&ResolvedWorkspaceScope> {
-        match self {
-            Self::Registered { scope, .. } => Some(scope),
-            Self::Unavailable { .. } => None,
-        }
-    }
-
     pub const fn known_workspace_id(&self) -> Option<WorkspaceId> {
         match self {
             Self::Registered { workspace, .. } => Some(workspace.id()),
@@ -106,67 +87,60 @@ impl ForgeControl {
         location_id: LocationId,
         expected_revision: LocationRevision,
     ) -> Result<WorkspaceInventory, ControlError> {
-        let discovery = self
+        let candidates = self
             .locations
             .discover_current(location_id, expected_revision)
             .map_err(map_location_error)?;
-        let candidates = discovery.candidates();
-        if candidates.len() > MAX_WORKSPACE_CATALOG_ENTRIES {
-            return Err(ControlError::new(ControlErrorCode::CapacityExceeded));
-        }
 
-        let mut entries = Vec::with_capacity(candidates.len());
+        let mut entries = Vec::new();
         let mut known_ids: HashMap<WorkspaceId, Vec<usize>> = HashMap::new();
         for candidate in candidates {
-            let locator = candidate
-                .key()
-                .locator(expected_revision)
-                .map_err(|source| {
-                    ControlError::with_source(ControlErrorCode::InvalidInput, source)
-                })?;
-            match self.inspect_resolved_workspace(location_id, expected_revision, &locator) {
-                Ok((scope, workspace)) => {
-                    let entry_index = entries.len();
-                    known_ids
-                        .entry(workspace.id())
-                        .or_default()
-                        .push(entry_index);
-                    entries.push(WorkspaceInventoryEntry::Registered {
-                        scope,
-                        workspace,
-                        display_name: candidate.display_label().into_owned(),
-                    });
-                }
-                Err(error) if error.code() == ControlErrorCode::WorkspaceNotInitialized => {}
-                Err(error) => {
-                    let known_workspace_id = known_workspace_id(candidate);
-                    let entry_index = entries.len();
-                    if let Some(workspace_id) = known_workspace_id {
-                        known_ids.entry(workspace_id).or_default().push(entry_index);
-                    }
-                    entries.push(WorkspaceInventoryEntry::Unavailable {
+            let inspected = inspect_candidate(location_id, &candidate);
+            let locator =
+                WorkspaceLocator::new(location_id, expected_revision, candidate.relative_root())
+                    .map_err(|source| {
+                        ControlError::with_source(ControlErrorCode::InvalidInput, source)
+                    })?;
+            let entry = match inspected {
+                Ok(None) => continue,
+                Ok(Some(workspace)) => WorkspaceInventoryEntry::Registered {
+                    scope: ResolvedWorkspaceScope::from_observation(
+                        workspace.id(),
+                        workspace.revision(),
                         locator,
-                        code: error.code(),
-                        known_workspace_id,
-                    });
-                }
+                    ),
+                    workspace,
+                    display_name: candidate.display_label().to_owned(),
+                },
+                Err(error) => WorkspaceInventoryEntry::Unavailable {
+                    locator,
+                    code: error.code(),
+                    known_workspace_id: known_workspace_id(&candidate),
+                },
+            };
+            if let Some(workspace_id) = entry.known_workspace_id() {
+                known_ids
+                    .entry(workspace_id)
+                    .or_default()
+                    .push(entries.len());
             }
+            entries.push(entry);
         }
 
         classify_duplicate_identities(&mut entries, known_ids);
 
-        // Discovery and each per-candidate inspection are individually
-        // revision-fenced.  Recheck once more before publishing the aggregate
-        // so a Location transition during the bounded read is never hidden.
+        // The scan above holds one Location revision.  Recheck it before
+        // publishing the aggregate so a Location transition during the
+        // bounded read is never hidden.
         self.locations
             .get_current_location(location_id, expected_revision)
             .map_err(map_location_error)?;
 
-        Ok(WorkspaceInventory::new(
+        Ok(WorkspaceInventory {
             location_id,
-            expected_revision,
+            location_revision: expected_revision,
             entries,
-        ))
+        })
     }
 
     /// Find one registered Workspace by identity across every enabled Location
@@ -185,7 +159,7 @@ impl ForgeControl {
         // shortcut: a full list page counts as truncated, so 100 or more listed
         // Locations never prove absence; read further pages once that many exist.
         let mut unread = u32::try_from(locations.len())
-            .map_or(true, |listed| listed >= LocationListLimit::DEFAULT.get())
+            .map_or(true, |listed| listed >= MAX_LISTED_LOCATIONS)
             .then(|| ControlError::new(ControlErrorCode::LocationUnavailable));
         let mut diagnostic = None;
         for location in locations {

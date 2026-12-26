@@ -182,51 +182,16 @@ fn main() {
 }
 
 fn entrypoint() -> Result<(), HostError> {
-    match parse_command()? {
-        HostCommand::Serve(config_path) => serve_entrypoint(&config_path),
-        HostCommand::InitRegistry(path) => init_registry_entrypoint(&path),
-        HostCommand::RelocateWorkspace(plan) => {
-            relocation::run(&plan).map_err(HostError::Relocation)
-        }
-    }
-}
-
-enum HostCommand {
-    Serve(PathBuf),
-    InitRegistry(PathBuf),
-    RelocateWorkspace(PathBuf),
-}
-
-fn parse_command() -> Result<HostCommand, HostError> {
-    let mut arguments = env::args_os();
-    let _program = arguments.next();
-    let command = arguments
-        .next()
-        .ok_or(HostError::Usage)?
-        .to_string_lossy()
-        .into_owned();
-    match command.as_str() {
-        "serve" => {
-            let config = arguments.next().ok_or(HostError::Usage)?;
-            if arguments.next().is_some() {
-                return Err(HostError::Usage);
-            }
-            Ok(HostCommand::Serve(PathBuf::from(config)))
-        }
-        "init-registry" => {
-            let path = arguments.next().ok_or(HostError::Usage)?;
-            if arguments.next().is_some() {
-                return Err(HostError::Usage);
-            }
-            Ok(HostCommand::InitRegistry(PathBuf::from(path)))
-        }
-        "relocate-workspace" => {
-            let plan = arguments.next().ok_or(HostError::Usage)?;
-            if arguments.next().is_some() {
-                return Err(HostError::Usage);
-            }
-            Ok(HostCommand::RelocateWorkspace(PathBuf::from(plan)))
-        }
+    let mut arguments = env::args_os().skip(1);
+    let (Some(command), Some(path), None) = (arguments.next(), arguments.next(), arguments.next())
+    else {
+        return Err(HostError::Usage);
+    };
+    let path = PathBuf::from(path);
+    match command.to_str() {
+        Some("serve") => serve_entrypoint(&path),
+        Some("init-registry") => init_registry_entrypoint(&path),
+        Some("relocate-workspace") => relocation::run(&path).map_err(HostError::Relocation),
         _ => Err(HostError::Usage),
     }
 }
@@ -263,13 +228,10 @@ fn read_config(path: &Path) -> Result<HostConfig, HostError> {
 fn read_secret(path: &Path, field: &'static str) -> Result<String, HostError> {
     let bytes = read_bounded(path, MAX_SECRET_BYTES, Some(field))?;
     let secret = String::from_utf8(bytes).map_err(|_| HostError::SecretEncoding(field))?;
-    let normalized = match secret.strip_suffix("\r\n") {
-        Some(value) => value,
-        None => match secret.strip_suffix('\n') {
-            Some(value) => value,
-            None => secret.as_str(),
-        },
-    };
+    let normalized = secret
+        .strip_suffix("\r\n")
+        .or_else(|| secret.strip_suffix('\n'))
+        .unwrap_or(&secret);
     if normalized.is_empty() {
         return Err(HostError::SecretEmpty(field));
     }
@@ -479,8 +441,8 @@ mod tests {
     }
 
     #[test]
-    fn config_refuses_removed_keys() -> Result<(), Box<dyn std::error::Error>> {
-        let config = serde_json::json!({
+    fn config_refuses_unknown_keys() -> Result<(), Box<dyn std::error::Error>> {
+        let mut config = serde_json::json!({
             "listen": "127.0.0.1:0",
             "registry_path": "/registry.sqlite3",
             "backend_id": uuid::Uuid::from_u128(1),
@@ -489,26 +451,11 @@ mod tests {
             "api_bearer_file": "/bearer",
         });
         serde_json::from_value::<super::HostConfig>(config.clone())?;
-        for key in [
-            "node_worktrees_root",
-            "dag_run_worktrees_root",
-            "product_cache_root",
-            "rust_ci",
-            "session_authority",
-            "session_bearer_file",
-        ] {
-            let mut old = config.clone();
-            old[key] = serde_json::Value::Null;
-            let error = serde_json::from_value::<super::HostConfig>(old)
-                .err()
-                .ok_or(key)?;
-            assert!(
-                error
-                    .to_string()
-                    .contains(&format!("unknown field `{key}`")),
-                "{key}: {error}"
-            );
-        }
+        config["rust_ci"] = serde_json::Value::Null;
+        let error = serde_json::from_value::<super::HostConfig>(config)
+            .err()
+            .ok_or("an unknown key must be refused")?;
+        assert!(error.to_string().contains("unknown field `rust_ci`"));
         Ok(())
     }
 

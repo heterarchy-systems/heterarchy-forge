@@ -3,7 +3,7 @@
 //! Unmapped control failures collapse to `FORGE_UNAVAILABLE` with the internal
 //! category; they never panic and never expose adapter internals.
 
-use forge_control::{ControlClientError, ControlErrorCode, ControlErrorView};
+use forge_control::{ControlClientError, ControlError, ControlErrorCode};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -167,21 +167,20 @@ impl ForgeError {
         )
     }
 
-    /// Map one live control error view into the typed envelope table.
-    pub fn from_control_view(view: &ControlErrorView) -> Self {
+    /// Map one control error into the typed envelope table.
+    pub fn from_control_error(error: &ControlError) -> Self {
         if matches!(
-            view.details(),
+            error.details(),
             forge_control::ControlErrorDetails::WorkspaceRegistrationUnknown
         ) {
             return Self::unknown_outcome(None);
         }
-        let code = match view.code() {
+        let code = match error.code() {
             ControlErrorCode::InvalidInput => ErrorCode::InvalidInput,
             ControlErrorCode::WorkspaceRootConflict => ErrorCode::WorkspaceRootConflict,
             ControlErrorCode::WorkspaceIdentityConflict => ErrorCode::WorkspaceIdentityConflict,
             ControlErrorCode::WorkspaceNotRegistered => ErrorCode::WorkspaceNotRegistered,
-            ControlErrorCode::LocationRevisionConflict
-            | ControlErrorCode::WorkspaceRevisionConflict => ErrorCode::StaleRevision,
+            ControlErrorCode::LocationRevisionConflict => ErrorCode::StaleRevision,
             ControlErrorCode::CapacityExceeded => ErrorCode::CapacityExceeded,
             ControlErrorCode::CommittedButUnconfirmed => ErrorCode::UnknownOutcome,
             // Every remaining control family lands on the unavailable bucket
@@ -190,10 +189,10 @@ impl ForgeError {
         };
         Self::new(
             code,
-            view.summary(),
-            view.category().as_str(),
+            error.code().summary(),
+            error.code().category().as_str(),
             false,
-            view.recovery_action().as_str(),
+            error.recovery_action().as_str(),
         )
     }
 
@@ -220,7 +219,7 @@ impl ForgeError {
                 mapped.message = "the admitted command response was lost before delivery".into();
                 mapped
             }
-            ControlClientError::Service(service) => Self::from_control_view(&service.view()),
+            ControlClientError::Service(service) => Self::from_control_error(service),
         }
     }
 
@@ -228,16 +227,8 @@ impl ForgeError {
         self.code
     }
 
-    pub const fn retryable(&self) -> bool {
-        self.retryable
-    }
-
     pub fn message(&self) -> &str {
         &self.message
-    }
-
-    pub fn readback(&self) -> Option<&ReadbackHint> {
-        self.readback.as_deref()
     }
 
     /// Attach the command's validated durable identity readback hint.

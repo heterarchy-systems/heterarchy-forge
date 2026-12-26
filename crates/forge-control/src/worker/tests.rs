@@ -4,6 +4,7 @@ use heterarchy_orchestration_policy::ServiceClass;
 use uuid::Uuid;
 
 use super::*;
+use crate::queue::QueueAttribution;
 
 type Queued = mpsc::Receiver<Result<Vec<forge_domain::RegisteredLocation>, ControlError>>;
 
@@ -13,6 +14,7 @@ fn queue_with_one_request()
     let (response, receiver) = mpsc::sync_channel(1);
     queue
         .try_enqueue(
+            QueueAttribution::Global,
             ServiceClass::Interactive,
             ForgeControlRequest::LocationList { response },
             queue_timestamp_micros(),

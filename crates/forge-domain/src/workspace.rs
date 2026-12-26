@@ -1,82 +1,10 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
-use crate::location::{LocationId, TimestampMillis};
 use thiserror::Error;
-use uuid::Uuid;
 
-/// Stable opaque identity for a durable Workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct WorkspaceId(Uuid);
-
-impl WorkspaceId {
-    pub const fn from_uuid(value: Uuid) -> Self {
-        Self(value)
-    }
-
-    pub const fn into_uuid(self) -> Uuid {
-        self.0
-    }
-}
-
-impl fmt::Display for WorkspaceId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl FromStr for WorkspaceId {
-    type Err = WorkspaceIdParseError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Uuid::parse_str(value)
-            .map(Self)
-            .map_err(WorkspaceIdParseError::InvalidUuid)
-    }
-}
-
-#[derive(Debug, Error)]
-pub enum WorkspaceIdParseError {
-    #[error("invalid Workspace UUID")]
-    InvalidUuid(#[source] uuid::Error),
-}
-
-/// Stable opaque identity for an application Activity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ActivityId(Uuid);
-
-impl ActivityId {
-    pub const fn from_uuid(value: Uuid) -> Self {
-        Self(value)
-    }
-
-    pub const fn into_uuid(self) -> Uuid {
-        self.0
-    }
-}
-
-impl fmt::Display for ActivityId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl FromStr for ActivityId {
-    type Err = ActivityIdParseError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Uuid::parse_str(value)
-            .map(Self)
-            .map_err(ActivityIdParseError::InvalidUuid)
-    }
-}
-
-#[derive(Debug, Error)]
-pub enum ActivityIdParseError {
-    #[error("invalid Activity UUID")]
-    InvalidUuid(#[source] uuid::Error),
-}
+use crate::identity::{LocationId, WorkspaceId};
+use crate::location::TimestampMillis;
 
 /// Absolute filesystem identity observed as canonical at effect ingress.
 ///
@@ -294,15 +222,6 @@ pub enum WorkspaceRootDecision {
     },
 }
 
-impl WorkspaceRootDecision {
-    pub const fn next_revision(&self) -> Option<WorkspaceRevision> {
-        match self {
-            Self::Confirmed => None,
-            Self::Rebind { next_revision, .. } => Some(*next_revision),
-        }
-    }
-}
-
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceRootDecisionError {
     #[error("Workspace root fingerprint mismatch")]
@@ -358,7 +277,7 @@ mod tests {
         WorkspaceRootDecision, WorkspaceRootDecisionError, WorkspaceRootFingerprint,
         decide_workspace_root,
     };
-    use crate::location::LocationId;
+    use crate::identity::LocationId;
 
     fn workspace_id(value: u128) -> WorkspaceId {
         WorkspaceId::from_uuid(Uuid::from_u128(value))
@@ -390,37 +309,6 @@ mod tests {
             TimestampMillis::new(11)?,
             revision,
         ))
-    }
-
-    #[test]
-    fn workspace_root_is_absolute_and_fingerprint_round_trips()
-    -> Result<(), Box<dyn std::error::Error>> {
-        assert!(WorkspaceRoot::from_canonical(PathBuf::from("relative/path")).is_err());
-        let root = root("/tmp/forge-workspace")?;
-        assert_eq!(root.as_path(), std::path::Path::new("/tmp/forge-workspace"));
-        let fingerprint = WorkspaceRootFingerprint::from_bytes([
-            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
-            0x0e, 0x0f,
-        ]);
-        assert_eq!(
-            fingerprint.into_bytes(),
-            [
-                0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
-                0x0e, 0x0f,
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn revisions_validate_increment_and_report_overflow() -> Result<(), Box<dyn std::error::Error>>
-    {
-        assert_eq!(WorkspaceRevision::INITIAL.get(), 1);
-        assert!(WorkspaceRevision::new(0).is_err());
-        assert_eq!(WorkspaceRevision::new(7)?.checked_next()?.get(), 8);
-        assert!(WorkspaceRevision::new(i64::MAX)?.checked_next().is_err());
-        assert_eq!(WorkspaceRevision::new(12)?.to_string(), "12");
-        Ok(())
     }
 
     #[test]
@@ -456,7 +344,6 @@ mod tests {
                 next_revision: WorkspaceRevision::new(2)?,
             }
         );
-        assert_eq!(decision.next_revision(), Some(WorkspaceRevision::new(2)?));
 
         let conflict = decide_workspace_root(
             &registered,

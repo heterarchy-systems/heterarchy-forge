@@ -2,8 +2,8 @@
 use super::{Plan, RelocationError};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,31 +30,10 @@ fn path(registry: &Path) -> PathBuf {
 }
 
 pub(super) fn read(registry: &Path) -> Result<Option<Journal>, RelocationError> {
-    let p = path(registry);
-    match fs::symlink_metadata(&p) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-        Ok(m) => {
-            if !m.is_file()
-                || m.file_type().is_symlink()
-                || m.permissions().mode() & 0o077 != 0
-                || m.uid() != rustix::process::getuid().as_raw()
-                || m.len() > 65536
-            {
-                return Err(RelocationError::Conflict("unsafe relocation journal"));
-            }
-            let mut bytes = Vec::new();
-            let descriptor = rustix::fs::open(
-                &p,
-                rustix::fs::OFlags::RDONLY
-                    | rustix::fs::OFlags::NOFOLLOW
-                    | rustix::fs::OFlags::CLOEXEC,
-                rustix::fs::Mode::empty(),
-            )
-            .map_err(std::io::Error::from)?;
-            File::from(descriptor).take(65537).read_to_end(&mut bytes)?;
-            Ok(Some(serde_json::from_slice(&bytes)?))
-        }
+    match super::paths::read_private(&path(registry)) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(RelocationError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

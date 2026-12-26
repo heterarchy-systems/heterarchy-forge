@@ -17,9 +17,8 @@ pub use auth::IssuerAuth;
 pub use client::{ForgeHttpClientConfigError, ForgeHttpClientError, ForgeHttpServiceCode};
 pub use config::{FORGE_API_VERSION, MAX_BODY_BYTES};
 pub use control::{
-    ControlError, ControlErrorCategory, ControlErrorCode, ControlErrorDetails, ControlErrorView,
-    ControlOperationOutcome, ControlRecoveryAction, MAX_WORKSPACE_CATALOG_ENTRIES,
-    ResolvedWorkspaceScope,
+    ControlError, ControlErrorCategory, ControlErrorCode, ControlErrorDetails,
+    ControlRecoveryAction, ResolvedWorkspaceScope,
 };
-pub use locator::{WorkspaceCandidateKey, WorkspaceLocator, WorkspaceLocatorError};
-pub use ops::{CommandOp, LocatorDto, ScopeDto, WireDecodeError};
+pub use locator::{WorkspaceLocator, WorkspaceLocatorError};
+pub use ops::CommandOp;

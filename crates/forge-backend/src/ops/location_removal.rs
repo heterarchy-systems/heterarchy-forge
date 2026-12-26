@@ -162,7 +162,7 @@ mod tests {
                 .ok_or("an unproven removal must not succeed")?;
             assert_eq!(error.code(), ErrorCode::UnknownOutcome);
             assert_eq!(
-                serde_json::to_value(error.readback())?,
+                serde_json::to_value(&error)?["readback"],
                 json!({
                     "kind": "location_removal",
                     "location_id": LOCATION.into_uuid(),

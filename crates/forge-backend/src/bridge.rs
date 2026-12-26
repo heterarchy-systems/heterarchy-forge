@@ -13,13 +13,12 @@ use crate::ops::Command;
 use forge_control::ForgeControlClient;
 use tokio::sync::{mpsc, oneshot};
 
-/// One completed bridge outcome.
-#[must_use]
-#[derive(Debug, Clone)]
-pub enum BridgeOutcome {
-    /// The control call returned; the result is the serialized projection.
-    Completed(Result<serde_json::Value, ForgeError>),
-}
+/// Commands admitted but not yet completed, queued ones included.
+const MAX_INFLIGHT_COMMANDS: usize = 64;
+const BRIDGE_WORKERS: usize = 2;
+
+/// The control call returned; `Ok` holds the serialized projection.
+pub type BridgeOutcome = Result<serde_json::Value, ForgeError>;
 
 /// Port seam for the control boundary. The production executor runs the
 /// closed-command dispatch on bounded bridge workers; tests substitute a
@@ -67,7 +66,6 @@ pub struct ControlBridge {
     queue: std::sync::Mutex<Option<mpsc::Sender<Job>>>,
     joins: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
     shared: Arc<Shared>,
-    max_inflight: usize,
 }
 
 #[derive(Debug)]
@@ -118,27 +116,16 @@ impl std::fmt::Debug for ControlBridge {
 }
 
 impl ControlBridge {
-    /// Start `workers` dedicated threads over one bounded queue.
+    /// Start the dedicated worker threads over one bounded queue.
     ///
     /// # Errors
     /// Fails when a bridge worker thread cannot be spawned.
-    pub fn start(
-        client: &ForgeControlClient,
-        config: &crate::config::BackendConfig,
-    ) -> Result<Self, std::io::Error> {
-        let queue_capacity = config.max_inflight_commands();
-        let workers = config.bridge_workers();
-        if queue_capacity == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "command queue capacity must be positive",
-            ));
-        }
-        let (queue, queue_receiver) = mpsc::channel::<Job>(queue_capacity);
+    pub fn start(client: &ForgeControlClient) -> Result<Self, std::io::Error> {
+        let (queue, queue_receiver) = mpsc::channel::<Job>(MAX_INFLIGHT_COMMANDS);
         let receiver = Arc::new(std::sync::Mutex::new(queue_receiver));
         let shared = Arc::new(Shared::default());
         let mut worker_joins: Vec<std::thread::JoinHandle<()>> = Vec::new();
-        for index in 0..workers.max(1) {
+        for index in 0..BRIDGE_WORKERS {
             let client = client.clone();
             let receiver = Arc::clone(&receiver);
             let join = match std::thread::Builder::new()
@@ -161,7 +148,6 @@ impl ControlBridge {
             queue: std::sync::Mutex::new(Some(queue)),
             joins: std::sync::Mutex::new(worker_joins),
             shared,
-            max_inflight: queue_capacity,
         })
     }
 }
@@ -177,8 +163,9 @@ fn run_worker(client: &ForgeControlClient, receiver: &std::sync::Mutex<mpsc::Rec
         let Some(job) = job else {
             return;
         };
-        let outcome = BridgeOutcome::Completed(crate::ops::execute_on_bridge(client, job.command));
-        let _ = job.reply.send(outcome);
+        let _ = job
+            .reply
+            .send(crate::ops::execute_on_bridge(client, job.command));
     }
 }
 
@@ -201,7 +188,7 @@ impl Drop for ControlBridge {
 
 impl CommandExecutor for ControlBridge {
     fn submit(&self, command: Command) -> Result<oneshot::Receiver<BridgeOutcome>, ForgeError> {
-        submit_command(&self.queue, &self.shared, self.max_inflight, command)
+        submit_command(&self.queue, &self.shared, MAX_INFLIGHT_COMMANDS, command)
     }
 
     fn stop_admission(&self) {

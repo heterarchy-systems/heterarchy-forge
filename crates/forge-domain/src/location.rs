@@ -1,48 +1,14 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use thiserror::Error;
-use uuid::Uuid;
+
+use crate::identity::LocationId;
 
 const MAX_LOCATION_NAME_CHARS: usize = 128;
-const MAX_LOCATION_LIST_LIMIT: u32 = 1_000;
 
-/// Stable opaque identity for an owner-approved Location.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct LocationId(Uuid);
-
-impl LocationId {
-    pub const fn from_uuid(value: Uuid) -> Self {
-        Self(value)
-    }
-
-    pub const fn into_uuid(self) -> Uuid {
-        self.0
-    }
-}
-
-impl fmt::Display for LocationId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl FromStr for LocationId {
-    type Err = LocationIdParseError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Uuid::parse_str(value)
-            .map(Self)
-            .map_err(LocationIdParseError::InvalidUuid)
-    }
-}
-
-#[derive(Debug, Error)]
-pub enum LocationIdParseError {
-    #[error("invalid Location UUID")]
-    InvalidUuid(#[source] uuid::Error),
-}
+/// Most Locations returned by one listing.
+pub const MAX_LISTED_LOCATIONS: u32 = 100;
 
 /// Human-facing Location name with bounded, non-control text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -333,65 +299,11 @@ impl RegisteredLocation {
     }
 }
 
-/// Bounded query limit for Location lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LocationListLimit(u32);
-
-impl LocationListLimit {
-    pub const DEFAULT: Self = Self(100);
-
-    pub const fn new(value: u32) -> Result<Self, LocationListLimitError> {
-        if value == 0 || value > MAX_LOCATION_LIST_LIMIT {
-            Err(LocationListLimitError::OutOfRange {
-                actual: value,
-                maximum: MAX_LOCATION_LIST_LIMIT,
-            })
-        } else {
-            Ok(Self(value))
-        }
-    }
-
-    pub const fn get(self) -> u32 {
-        self.0
-    }
-}
-
-#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-pub enum LocationListLimitError {
-    #[error("Location list limit {actual} is outside 1..={maximum}")]
-    OutOfRange { actual: u32, maximum: u32 },
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::str::FromStr;
 
-    use uuid::Uuid;
-
-    use super::{
-        LocationId, LocationListLimit, LocationName, LocationRevision, LocationRoot,
-        TimestampMillis,
-    };
-
-    #[test]
-    fn location_values_validate_and_preserve_meaning() -> Result<(), Box<dyn std::error::Error>> {
-        let id = LocationId::from_str("018f47a2-4d8b-7ca0-a9bd-0e2f2bc1215e")?;
-        assert_eq!(
-            id.into_uuid(),
-            Uuid::parse_str("018f47a2-4d8b-7ca0-a9bd-0e2f2bc1215e")?
-        );
-
-        let name = LocationName::new("  Forge Workspace  ")?;
-        assert_eq!(name.as_str(), "Forge Workspace");
-
-        let root = LocationRoot::from_canonical(PathBuf::from("/tmp/forge-workspace"))?;
-        assert_eq!(root.as_path(), std::path::Path::new("/tmp/forge-workspace"));
-
-        assert_eq!(TimestampMillis::new(42)?.get(), 42);
-        assert_eq!(LocationListLimit::new(25)?.get(), 25);
-        Ok(())
-    }
+    use super::{LocationName, LocationRoot, TimestampMillis};
 
     #[test]
     fn invalid_location_values_fail_closed() {
@@ -399,19 +311,5 @@ mod tests {
         assert!(LocationName::new("bad\nname").is_err());
         assert!(LocationRoot::from_canonical(PathBuf::from("relative/path")).is_err());
         assert!(TimestampMillis::new(-1).is_err());
-        assert!(LocationListLimit::new(0).is_err());
-        assert!(LocationListLimit::new(1_001).is_err());
-    }
-
-    #[test]
-    fn location_revision_boundaries_are_typed_and_checked() -> Result<(), Box<dyn std::error::Error>>
-    {
-        assert_eq!(LocationRevision::INITIAL.get(), 1);
-        assert!(LocationRevision::new(0).is_err());
-        assert_eq!(LocationRevision::new(7)?.get(), 7);
-        assert_eq!(LocationRevision::INITIAL.checked_next()?.get(), 2);
-        let maximum = LocationRevision::new(i64::MAX)?;
-        assert!(maximum.checked_next().is_err());
-        Ok(())
     }
 }

@@ -10,7 +10,7 @@
 pub mod auth;
 pub mod bridge;
 pub mod config;
-pub mod envelope;
+mod envelope;
 pub mod error;
 pub mod http;
 pub mod ops;
@@ -21,7 +21,6 @@ pub use bridge::{BridgeDrainReport, BridgeOutcome, CommandExecutor, ControlBridg
 pub use config::{
     BackendConfig, ConfigError, DEFAULT_COMMAND_DEADLINE, FORGE_API_VERSION, MAX_BODY_BYTES,
 };
-pub use envelope::{FailureEnvelope, Reply, RequestEnvelope, SuccessEnvelope};
 pub use error::{ErrorCode, ForgeError, ReadbackHint};
 pub use http::{AppState, ServerJoinState, ShutdownPhase, ShutdownReport, router, serve};
 pub use ops::{Command, CommandOp, parse_command};
