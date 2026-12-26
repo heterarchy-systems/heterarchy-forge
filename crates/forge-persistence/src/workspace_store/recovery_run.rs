@@ -14,7 +14,6 @@ use forge_domain::{
     RegisteredActivity, RegisteredExecution, ReleaseRecoveryLease,
 };
 use rusqlite::{Transaction, TransactionBehavior, params};
-use uuid::Uuid;
 
 #[must_use]
 #[derive(Debug)]
@@ -30,30 +29,6 @@ pub enum RecoveryRunOperation {
 }
 
 impl WorkspaceStore {
-    pub fn recovery_run_for_request(
-        &self,
-        binding: &WorkspaceJournalBinding,
-        request_id: Uuid,
-        request_digest: [u8; 32],
-    ) -> Result<Option<RecoveryRunReceipt>, WorkspaceStoreError> {
-        if self.journal_binding()? != *binding {
-            return Err(WorkspaceStoreError::RecoveryClassificationBindingConflict);
-        }
-        let transaction = self.connection.unchecked_transaction()?;
-        let receipt = workspace_recovery_runs::get_for_request(
-            &transaction,
-            binding.workspace_id,
-            request_id,
-            request_digest,
-            binding.recovery_history_digest(),
-        )?;
-        transaction.commit()?;
-        if self.journal_binding()? != *binding {
-            return Err(WorkspaceStoreError::RecoveryClassificationBindingConflict);
-        }
-        Ok(receipt)
-    }
-
     pub fn run_recovery_request(
         &mut self,
         binding: &WorkspaceJournalBinding,

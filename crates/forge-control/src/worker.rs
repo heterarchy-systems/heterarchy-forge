@@ -6,19 +6,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, ActivityLeaseRevision, ActivityListLimit,
-    ActivityProjection, ApprovalRequestId, AuthorizedExecutionRead, ClaimRecoveryLease,
-    CloseActivity, CompleteExecution, DagNodeId, DagRevisionNumber, EvaluationClockReading,
-    ExecutionGrant, ExecutionId, ExecutionListLimit, ExecutionOutputCursor, ExecutionOutputEvent,
-    FailExecution, GoalId, GoalListLimit, GoalReview, LocationId, LocationRevision,
-    MarkExecutionRunning, RecoveryLeaseDurationMillis, RecoveryMaintenanceLease,
+    ActivityProjection, ApprovalRequestId, AuthorizedExecutionRead, CloseActivity,
+    CompleteExecution, DagNodeId, DagRevisionNumber, ExecutionGrant, ExecutionId,
+    ExecutionListLimit, ExecutionOutputCursor, ExecutionOutputEvent, FailExecution, GoalId,
+    GoalListLimit, GoalReview, LocationId, LocationRevision, MarkExecutionRunning,
     RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode, RegisteredExecution,
-    RegisteredGoal, RegisteredLocation, ReleaseActivityLease, ReleaseRecoveryLease,
-    RenewActivityLease, RenewRecoveryLease, RuntimeInstanceId, SetLocationState, TimestampMillis,
-    VerificationProjection, WorkspaceId,
+    RegisteredGoal, RegisteredLocation, ReleaseActivityLease, RenewActivityLease,
+    RuntimeInstanceId, SetLocationState, TimestampMillis, VerificationProjection,
 };
 use forge_persistence::{
     ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId, DagNodeAssignmentSnapshot,
-    DagNodeEvidenceScope, StoredDagRevision, WorkspaceStoreError,
+    DagNodeEvidenceScope, StoredDagRevision,
 };
 use forge_workspace::WorkspaceLocator;
 use heterarchy_orchestration_policy::ServiceClass;
@@ -34,8 +32,8 @@ use crate::agent_coordination::{
 };
 use crate::agent_dag::AgentDagPlanCommitRequest;
 use crate::agent_operations_migration::{
-    AgentOperationsExportRequest, AgentOperationsFreezeReadRequest,
-    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest,
+    AgentOperationsFreezeReadRequest, AgentOperationsFreezeReleaseRequest,
+    AgentOperationsFreezeRequest,
 };
 use crate::agent_session::AgentSessionResolveRequest;
 use crate::approval::{
@@ -77,17 +75,11 @@ use crate::diff::{
 use crate::doctor::{WorkspaceDoctorRequest, WorkspaceDoctorResult};
 use crate::error::{ControlError, ControlErrorCode, ControlErrorView};
 use crate::goal::{GoalCompletionRequest, GoalContractRevisionRequest};
-use crate::queue::{
-    QueueAttribution, QueueConfigError, QueueDequeue, QueueEnqueueError, QueueMailbox,
-    QueueRuntimeError, QueueStatus,
-};
-use crate::recovery::{
-    RecoveryLeaseClaimOperation, RecoveryMaintenanceReport, RecoveryMaintenanceRequest,
-};
+use crate::queue::{QueueAttribution, QueueDequeue, QueueEnqueueError, QueueMailbox};
+use crate::recovery::{RecoveryMaintenanceReport, RecoveryMaintenanceRequest};
 use crate::retention::{
     DeleteOrphanDiffArtifactRequest, DeleteOrphanDiffArtifactResult, DiffArtifactDoctorRequest,
-    DiffArtifactDoctorResult, DiffPurgeRequest, DiffPurgeResult, DiffRetentionPlanRequest,
-    DiffRetentionPlanResult,
+    DiffArtifactDoctorResult, DiffPurgeRequest, DiffPurgeResult,
 };
 use crate::service::{
     ActivityBootstrap, ActivityLeaseOperation, ForgeControl, MAX_ACTIVITY_LEASE_OBSERVATION_IDS,
@@ -95,7 +87,7 @@ use crate::service::{
     WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
     WorkspaceDiscoveryEntry,
 };
-use crate::workspace_queue::WorkspaceQueueSettingsRequest;
+
 use crate::writer_lease::{
     WriterLeaseAcquireRequest, WriterLeaseGetRequest, WriterLeaseListPage, WriterLeaseListRequest,
     WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
@@ -346,7 +338,6 @@ fn run_general_worker(
     shutdown_receiver: &Receiver<ForgeControlRequest>,
     accepting: &Arc<AtomicBool>,
 ) {
-    let _ = queue.set_active_worker(true);
     loop {
         if let Ok(request) = shutdown_receiver.try_recv() {
             handle_shutdown_request(control, queue, request, accepting);
@@ -367,7 +358,6 @@ fn run_general_worker(
             Err(_) => break,
         }
     }
-    let _ = queue.set_active_worker(false);
 }
 
 #[cfg(test)]

@@ -36,7 +36,7 @@ mod tests {
     use crate::bridge::{CommandExecutor, ControlBridge};
     use crate::client::{ForgeHttpClient, ForgeHttpClientError, ForgeHttpServiceCode};
     use crate::config::BackendConfig;
-    use crate::events::ControlEventQuery;
+
     use crate::http::{AppState, router};
     use crate::ops::dag_run::{DagRunConvergenceOutcomeWire, SettlementJournalStateWire};
     use crate::ops::effect_facts::wire::EffectFactWire;
@@ -227,7 +227,6 @@ mod tests {
             let state = AppState::new(
                 config,
                 bridge.clone(),
-                Arc::new(ControlEventQuery::new(control_client.clone())),
                 crate::http::LiveRuntimeHandles {
                     probe: Arc::new(control_client.clone()),
                     execution_fast_lane: Arc::new(execution.client()),

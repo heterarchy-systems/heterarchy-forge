@@ -23,8 +23,6 @@ use crate::locator::WorkspaceLocator;
 pub mod agent_operations_migration;
 pub mod dag_run;
 pub mod effect_facts;
-pub mod evaluation_evidence;
-pub mod home_transfers;
 
 /// Pure wire decode failure with a redacted static or bounded message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,23 +86,6 @@ macro_rules! define_command_ops {
 define_command_ops! {
     LocationRemovalProbe => "location.removal_probe",
     LocationRemove => "location.remove",
-    RecoveryLeaseGet => "recovery.lease.get",
-    RecoveryMaintenanceRun => "recovery.maintenance.run",
-    RecoveryMaintenanceGet => "recovery.maintenance.get",
-    HomeTransferSourcePrepare => "home_transfer.source_prepare",
-    HomeTransferSourceAbortUnstarted => "home_transfer.source_abort_unstarted",
-    HomeTransferSourceGet => "home_transfer.source_get",
-    EvaluationManifestSeal => "evaluation.manifest.seal",
-    EvaluationManifestGet => "evaluation.manifest.get",
-    EvaluationT1Close => "evaluation.t1.close",
-    EvaluationT1Get => "evaluation.t1.get",
-    EvaluationReviewCutCreate => "evaluation.review_cut.create",
-    EvaluationReviewCutGet => "evaluation.review_cut.get",
-    EvaluationSubmissionReceiptGet => "evaluation.submission_receipt.get",
-    EvaluationReviewReceiptGet => "evaluation.review_receipt.get",
-    RecoveryLeaseClaim => "recovery.lease.claim",
-    RecoveryLeaseRenew => "recovery.lease.renew",
-    RecoveryLeaseRelease => "recovery.lease.release",
     ActivityLeaseRenew => "activity.lease.renew",
     ActivityLeaseRelease => "activity.lease.release",
     ActivityLeaseRenewBatch => "activity.lease.renew_batch",
@@ -113,7 +94,6 @@ define_command_ops! {
     AgentOperationsDelegationGet => "agent.operations.delegation_get",
     AgentOperationsFreeze => "agent.operations.freeze",
     AgentOperationsFreezeGet => "agent.operations.freeze_get",
-    AgentOperationsExport => "agent.operations.export",
     AgentOperationsFreezeRelease => "agent.operations.freeze_release",
     AgentBindingReserve => "agent.binding.reserve",
     AgentBindingReservationGet => "agent.binding.reservation_get",
@@ -125,13 +105,7 @@ define_command_ops! {
     AgentDepartureReconciliationGet => "agent.departure.reconciliation_get",
     ActivityGet => "activity.get",
     ActivityClose => "activity.close",
-    QueueStatus => "queue.status",
-    WorkspaceQueueStatus => "workspace.queue.status",
-    WorkspaceQueueSettings => "workspace.queue.settings",
-    WorkspaceQueueSettingsReplace => "workspace.queue.settings.replace",
     GoalList => "goal.list",
-    GoalDelete => "goal.delete",
-    GoalDeletePending => "goal.delete_pending",
     EffectFactOutbox => "effect_fact.outbox",
     LocationList => "location.list",
     WorkspaceList => "workspace.list",
@@ -199,7 +173,6 @@ define_command_ops! {
     DiffList => "diff.list",
     DiffInventory => "diff.inventory",
     DiffDoctor => "diff.doctor",
-    DiffRetentionPlan => "diff.retention_plan",
     DiffArtifactDoctor => "diff.artifact_doctor",
     WriterLeaseRecoveryRelease => "writer_lease.recovery_release",
     ActivitySuccessorCreate => "activity.successor_create",
@@ -225,8 +198,7 @@ impl CommandOp {
     pub const fn requires_session_authority(self) -> bool {
         matches!(
             self,
-            Self::GoalDelete
-                | Self::AgentBindingReserve
+            Self::AgentBindingReserve
                 | Self::AgentBindingReservationGet
                 | Self::AgentBindingActivate
                 | Self::AgentBindingActivationGet

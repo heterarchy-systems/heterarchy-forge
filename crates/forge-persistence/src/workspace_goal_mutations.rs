@@ -392,8 +392,6 @@ pub enum GoalMutationStoreError {
     #[error(transparent)]
     Coordinator(#[from] crate::CoordinatorStoreError),
     #[error(transparent)]
-    GoalDeletion(#[from] crate::GoalDeletionStoreError),
-    #[error(transparent)]
     Domain(#[from] forge_domain::GoalMutationError),
     #[error("Goal mutation receipt identity conflicts")]
     RequestIdentityConflict,

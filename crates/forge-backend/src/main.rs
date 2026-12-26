@@ -875,9 +875,6 @@ mod tests {
         let state = forge_backend::AppState::new(
             config,
             Arc::new(executor),
-            Arc::new(forge_backend::events::ControlEventQuery::new(
-                control.clone(),
-            )),
             forge_backend::http::LiveRuntimeHandles {
                 probe: Arc::new(control),
                 execution_fast_lane: Arc::new(execution.client()),

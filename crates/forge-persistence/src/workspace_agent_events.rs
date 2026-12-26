@@ -257,145 +257,6 @@ pub(crate) fn list_events(
     Ok(events)
 }
 
-/// Read persisted presence rows in exact `agent_id` BLOB order.  The export
-/// helper deliberately reads the source table directly rather than projecting
-/// current `Activity` liveness, so closed `Activity` rows and historical rows remain
-/// visible to the frozen source export.
-pub(crate) fn export_presence(
-    connection: &Connection,
-    workspace_id: WorkspaceId,
-    after: Option<AgentInstanceId>,
-    limit: u32,
-) -> Result<Vec<crate::workspace_agent_migration::export::PresenceRow>, AgentEventStoreError> {
-    let after_bytes = after.map(|value| value.into_uuid().into_bytes().to_vec());
-    let mut statement = connection.prepare(EXPORT_PRESENCE_QUERY)?;
-    let mut rows = statement.query(params![
-        workspace_id.into_uuid().as_bytes(),
-        after_bytes,
-        limit,
-    ])?;
-    let mut presence = Vec::new();
-    while let Some(row) = rows.next()? {
-        let agent_id = AgentInstanceId::from_uuid(decode_uuid(
-            &row.get::<_, Vec<u8>>(0)?,
-            "agent_presence.agent_id",
-        )?);
-        let actual_workspace =
-            decode_workspace_id(&row.get::<_, Vec<u8>>(1)?, "agent_presence.workspace_id")?;
-        if actual_workspace != workspace_id {
-            return Err(AgentEventStoreError::PresenceIdentityConflict);
-        }
-        let activity_id =
-            decode_activity_id(&row.get::<_, Vec<u8>>(2)?, "agent_presence.activity_id")?;
-        let session_id = AgentSessionId::from_uuid(decode_uuid(
-            &row.get::<_, Vec<u8>>(3)?,
-            "agent_presence.session_id",
-        )?);
-        let last_seen = decode_timestamp(row.get(4)?, "agent_presence.last_authenticated_at_ms")?;
-        let revision = AgentPresenceRevision::new(row.get(5)?)
-            .map_err(|_| AgentEventStoreError::CorruptRecord("agent_presence.presence_revision"))?;
-        presence.push(
-            crate::workspace_agent_migration::export::PresenceRow::from_persisted_parts(
-                agent_id,
-                actual_workspace,
-                activity_id,
-                session_id,
-                last_seen,
-                revision,
-            ),
-        );
-    }
-    Ok(presence)
-}
-
-/// Read immutable participation events in exact `event_id` BLOB order.
-pub(crate) fn export_events(
-    connection: &Connection,
-    workspace_id: WorkspaceId,
-    after: Option<AgentEventId>,
-    limit: u32,
-) -> Result<Vec<AgentEvent>, AgentEventStoreError> {
-    let after_bytes = after.map(|value| value.into_uuid().into_bytes().to_vec());
-    let mut statement = connection.prepare(EXPORT_EVENTS_QUERY)?;
-    let mut rows = statement.query(params![
-        workspace_id.into_uuid().as_bytes(),
-        after_bytes,
-        limit,
-    ])?;
-    let mut events = Vec::new();
-    while let Some(row) = rows.next()? {
-        let event = decode_event(row)?;
-        if event.workspace_id() != workspace_id {
-            return Err(AgentEventStoreError::CorruptRecord(
-                "agent_events.workspace_id",
-            ));
-        }
-        events.push(event);
-    }
-    Ok(events)
-}
-
-/// Read every durable inbox receipt, including acknowledged and detached
-/// recipients, in exact `(recipient_agent_id, recipient_session_id, event_id)`
-/// BLOB order.
-pub(crate) fn export_inbox(
-    connection: &Connection,
-    workspace_id: WorkspaceId,
-    after: Option<crate::workspace_agent_migration::export::AgentOperationsInboxKey>,
-    limit: u32,
-) -> Result<Vec<crate::workspace_agent_migration::export::InboxReceipt>, AgentEventStoreError> {
-    let (after_agent, after_session, after_event) = after.map_or((None, None, None), |key| {
-        (
-            Some(key.recipient_agent_id().into_uuid().into_bytes().to_vec()),
-            Some(key.recipient_session_id().into_uuid().into_bytes().to_vec()),
-            Some(key.event_id().into_uuid().into_bytes().to_vec()),
-        )
-    });
-    let mut statement = connection.prepare(EXPORT_INBOX_QUERY)?;
-    let mut rows = statement.query(params![
-        workspace_id.into_uuid().as_bytes(),
-        after_agent,
-        after_session,
-        after_event,
-        limit,
-    ])?;
-    let mut receipts = Vec::new();
-    while let Some(row) = rows.next()? {
-        let actual_workspace =
-            decode_workspace_id(&row.get::<_, Vec<u8>>(5)?, "agent_events.workspace_id")?;
-        if actual_workspace != workspace_id {
-            return Err(AgentEventStoreError::CorruptRecord(
-                "agent_events.workspace_id",
-            ));
-        }
-        let key = crate::workspace_agent_migration::export::AgentOperationsInboxKey::new(
-            AgentInstanceId::from_uuid(decode_uuid(
-                &row.get::<_, Vec<u8>>(0)?,
-                "agent_inbox.recipient_agent_id",
-            )?),
-            AgentSessionId::from_uuid(decode_uuid(
-                &row.get::<_, Vec<u8>>(1)?,
-                "agent_inbox.recipient_session_id",
-            )?),
-            decode_event_id(&row.get::<_, Vec<u8>>(2)?, "agent_inbox.event_id")?,
-        );
-        let revision = InboxReceiptRevision::new(row.get(3)?)
-            .map_err(|_| AgentEventStoreError::CorruptRecord("agent_inbox.receipt_revision"))?;
-        let acknowledged_at = row
-            .get::<_, Option<i64>>(4)?
-            .map(|value| decode_timestamp(value, "agent_inbox.acknowledged_at_ms"))
-            .transpose()?;
-        receipts.push(
-            crate::workspace_agent_migration::export::InboxReceipt::from_checked_parts(
-                key,
-                revision,
-                acknowledged_at,
-            ),
-        );
-    }
-    Ok(receipts)
-}
-
 pub(crate) fn list_inbox(
     connection: &Connection,
     workspace_id: WorkspaceId,
@@ -1400,9 +1261,6 @@ fn validate_foreign_key_tables(
 }
 
 const EVENTS_QUERY: &str = "SELECT event_id, workspace_id, activity_id, membership_revision, event_kind, from_agent_id, from_session_id, from_principal_kind, from_principal_id, from_display_name, to_agent_id, to_session_id, to_principal_kind, to_principal_id, to_display_name, before_goal_id, before_goal_revision, before_dag_revision, before_dag_head_revision, before_head_id, before_head_revision, after_goal_id, after_goal_revision, after_dag_revision, after_dag_head_revision, after_head_id, after_head_revision, before_coordinator_agent_id, before_coordinator_session_id, before_coordinator_revision, after_coordinator_agent_id, after_coordinator_session_id, after_coordinator_revision, observed_at_ms FROM agent_events WHERE workspace_id = ?1 AND activity_id = ?2 ORDER BY membership_revision DESC, event_id DESC LIMIT ?3";
-const EXPORT_PRESENCE_QUERY: &str = "SELECT substr(agent_id,1,17), substr(workspace_id,1,17), substr(activity_id,1,17), substr(session_id,1,17), last_authenticated_at_ms, presence_revision FROM agent_presence WHERE workspace_id = ?1 AND (?2 IS NULL OR agent_id > ?2) ORDER BY agent_id ASC LIMIT ?3";
-const EXPORT_EVENTS_QUERY: &str = "SELECT substr(event_id,1,17), substr(workspace_id,1,17), substr(activity_id,1,17), membership_revision, event_kind, substr(from_agent_id,1,17), substr(from_session_id,1,17), from_principal_kind, substr(from_principal_id,1,17), substr(from_display_name,1,257), substr(to_agent_id,1,17), substr(to_session_id,1,17), to_principal_kind, substr(to_principal_id,1,17), substr(to_display_name,1,257), substr(before_goal_id,1,17), before_goal_revision, before_dag_revision, before_dag_head_revision, substr(before_head_id,1,17), before_head_revision, substr(after_goal_id,1,17), after_goal_revision, after_dag_revision, after_dag_head_revision, substr(after_head_id,1,17), after_head_revision, substr(before_coordinator_agent_id,1,17), substr(before_coordinator_session_id,1,17), before_coordinator_revision, substr(after_coordinator_agent_id,1,17), substr(after_coordinator_session_id,1,17), after_coordinator_revision, observed_at_ms FROM agent_events WHERE workspace_id = ?1 AND (?2 IS NULL OR event_id > ?2) ORDER BY event_id ASC LIMIT ?3";
-const EXPORT_INBOX_QUERY: &str = "SELECT substr(i.recipient_agent_id,1,17), substr(i.recipient_session_id,1,17), substr(i.event_id,1,17), i.receipt_revision, i.acknowledged_at_ms, substr(e.workspace_id,1,17) FROM agent_inbox AS i JOIN agent_events AS e ON e.event_id = i.event_id WHERE e.workspace_id = ?1 AND ((?2 IS NULL AND ?3 IS NULL AND ?4 IS NULL) OR (i.recipient_agent_id, i.recipient_session_id, i.event_id) > (?2, ?3, ?4)) ORDER BY i.recipient_agent_id ASC, i.recipient_session_id ASC, i.event_id ASC LIMIT ?5";
 const PRESENCE_QUERY: &str = "SELECT ai.agent_id, ai.session_id, ai.principal_kind, ai.principal_id, ai.display_name, ai.attachment_state, ai.revision, p.presence_revision, p.last_authenticated_at_ms, EXISTS(SELECT 1 FROM agent_events AS h WHERE h.activity_id = ai.activity_id AND h.event_kind = 3 AND h.from_agent_id = ai.agent_id AND h.from_session_id = ai.session_id) FROM agent_instances AS ai LEFT JOIN agent_presence AS p ON p.agent_id = ai.agent_id AND p.session_id = ai.session_id WHERE ai.workspace_id = ?1 AND ai.activity_id = ?2 ORDER BY CASE WHEN ai.session_id IS NOT NULL AND ai.attachment_state = 0 AND (SELECT state FROM activities WHERE activity_id = ai.activity_id) = 1 AND ai.agent_id = (SELECT c.agent_id FROM activity_coordinators AS c WHERE c.activity_id = ai.activity_id) THEN 0 WHEN ai.session_id IS NOT NULL AND ai.attachment_state = 0 AND (SELECT state FROM activities WHERE activity_id = ai.activity_id) != 1 THEN 1 WHEN ai.session_id IS NOT NULL AND ai.attachment_state = 0 THEN 2 WHEN ai.session_id IS NOT NULL AND ai.attachment_state = 1 THEN 3 ELSE 4 END, ai.updated_at_ms DESC, ai.agent_id DESC LIMIT ?3";
 const INBOX_QUERY: &str = "SELECT i.recipient_agent_id, i.recipient_session_id, ai.principal_kind, ai.principal_id, ai.display_name, e.event_id, e.workspace_id, e.activity_id, e.membership_revision, e.event_kind, e.from_agent_id, e.from_session_id, e.from_principal_kind, e.from_principal_id, e.from_display_name, e.to_agent_id, e.to_session_id, e.to_principal_kind, e.to_principal_id, e.to_display_name, e.before_goal_id, e.before_goal_revision, e.before_dag_revision, e.before_dag_head_revision, e.before_head_id, e.before_head_revision, e.after_goal_id, e.after_goal_revision, e.after_dag_revision, e.after_dag_head_revision, e.after_head_id, e.after_head_revision, e.before_coordinator_agent_id, e.before_coordinator_session_id, e.before_coordinator_revision, e.after_coordinator_agent_id, e.after_coordinator_session_id, e.after_coordinator_revision, e.observed_at_ms, i.receipt_revision, i.acknowledged_at_ms FROM agent_inbox AS i JOIN agent_events AS e ON e.event_id = i.event_id JOIN agent_instances AS ai ON ai.agent_id = i.recipient_agent_id WHERE e.workspace_id = ?1 AND i.recipient_agent_id = ?2 AND i.recipient_session_id = ?3 ORDER BY CASE WHEN i.acknowledged_at_ms IS NULL THEN 0 ELSE 1 END, e.membership_revision DESC, e.event_id DESC LIMIT ?4";
 
@@ -1431,8 +1289,6 @@ pub enum AgentEventStoreError {
     ActivityNotFound(ActivityId),
     #[error("Agent presence row is missing for {0}")]
     PresenceMissing(AgentInstanceId),
-    #[error("Agent presence identity conflicts")]
-    PresenceIdentityConflict,
     #[error("Agent Goal/DAG/head observation is stale")]
     CoordinationStale,
 }

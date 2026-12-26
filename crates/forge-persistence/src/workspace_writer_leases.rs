@@ -225,13 +225,6 @@ pub(crate) fn renew(
             principal: command.principal(),
         },
     )?;
-    crate::workspace_home_transfers::guards::ensure_actor_open(
-        &transaction,
-        workspace_id,
-        command.agent_id(),
-        Some(command.session_id()),
-    )
-    .map_err(|error| WriterLeaseStoreError::HomeTransfer(Box::new(error)))?;
     let renewed = existing.renew(&command)?;
     let changed = transaction.execute(
         "UPDATE writer_leases
@@ -804,8 +797,6 @@ fn decode_uuid(field: &'static str, value: &[u8]) -> Result<Uuid, WriterLeaseSto
 
 #[derive(Debug, Error)]
 pub enum WriterLeaseStoreError {
-    #[error(transparent)]
-    HomeTransfer(#[from] Box<crate::HomeTransferStoreError>),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]

@@ -1448,60 +1448,6 @@ pub fn verify_dag_revision_settled(
     Ok(true)
 }
 
-/// Remove all node-workspace manifests, baselines, settlement journals, git refs, and external
-/// worktrees for `goal_id` when a Goal or its DAG history is permanently deleted.
-pub fn purge_goal_node_workspaces(
-    layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: &Path,
-    workspace_id: WorkspaceId,
-    goal_id: GoalId,
-) -> Result<(), NodeWorkspaceError> {
-    let artifacts_goal_dir = layout
-        .artifacts()
-        .join(NODE_WORKSPACES_SUBDIR)
-        .join(goal_id.to_string());
-    if artifacts_goal_dir.exists() {
-        fs::remove_dir_all(&artifacts_goal_dir).map_err(|source| NodeWorkspaceError::Io {
-            context: "removing goal node workspace metadata",
-            source,
-        })?;
-    }
-    let baseline_goal_dir = layout
-        .artifacts()
-        .join(NODE_WORKSPACES_SUBDIR)
-        .join(BASELINES_SUBDIR)
-        .join(goal_id.to_string());
-    if baseline_goal_dir.exists() {
-        fs::remove_dir_all(&baseline_goal_dir).map_err(|source| NodeWorkspaceError::Io {
-            context: "removing goal baseline manifests",
-            source,
-        })?;
-    }
-    let settlement_goal_dir = layout
-        .recovery()
-        .join(DAG_SETTLEMENTS_SUBDIR)
-        .join(goal_id.to_string());
-    if settlement_goal_dir.exists() {
-        fs::remove_dir_all(&settlement_goal_dir).map_err(|source| NodeWorkspaceError::Io {
-            context: "removing goal settlement journals",
-            source,
-        })?;
-    }
-    let scope_root = resolve_external_workspace_scope_dir(external_worktrees_root, workspace_id);
-    let external_goal_dir = scope_root.join(goal_id.to_string());
-    match fs::remove_dir_all(&external_goal_dir) {
-        Ok(()) => {}
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(NodeWorkspaceError::Io {
-                context: "removing external goal node worktrees",
-                source,
-            });
-        }
-    }
-    Ok(())
-}
-
 fn canonicalize_node_ids(node_ids: &[DagNodeId]) -> Vec<DagNodeId> {
     let mut sorted = node_ids.to_vec();
     sorted.sort_by_key(|id| id.into_uuid().as_u128());

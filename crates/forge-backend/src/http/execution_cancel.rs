@@ -31,7 +31,7 @@ pub(super) async fn handle(
             .clone()
             .try_acquire_owned()
             .map_err(|_| ForgeError::capacity_exceeded("execution cancel fast lane"))?;
-        let task_token = state.event_tasks.token();
+        let task_token = state.tasks.token();
         Ok::<_, ForgeError>((permit, task_token))
     })();
     let (permit, task_token) = match admitted {

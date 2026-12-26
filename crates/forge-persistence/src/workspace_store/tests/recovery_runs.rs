@@ -40,19 +40,21 @@ fn immutable_empty_recovery_history_reopens_and_corruption_fails_closed()
     let layout = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("state missing")?;
     let reopened = WorkspaceStore::open_existing(&layout)?;
     let binding = reopened.journal_binding()?;
-    assert_eq!(
-        reopened.recovery_run_for_request(&binding, request.request_id, request.request_digest)?,
-        Some(receipt)
-    );
+    let readback = |store: &WorkspaceStore| {
+        crate::workspace_recovery_runs::get_for_request(
+            &store.connection,
+            binding.workspace_id(),
+            request.request_id,
+            request.request_digest,
+            binding.recovery_history_digest(),
+        )
+    };
+    assert_eq!(readback(&reopened)?, Some(receipt));
     reopened.connection.execute(
         "UPDATE recovery_runs SET receipt_digest=zeroblob(32) WHERE request_id=?1",
         params![request.request_id.as_bytes()],
     )?;
-    assert!(
-        reopened
-            .recovery_run_for_request(&binding, request.request_id, request.request_digest)
-            .is_err()
-    );
+    assert!(readback(&reopened).is_err());
     drop(reopened);
     fs::remove_dir_all(root)?;
     Ok(())

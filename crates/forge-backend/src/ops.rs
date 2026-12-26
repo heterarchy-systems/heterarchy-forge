@@ -48,23 +48,17 @@ pub mod dag_run;
 mod diff_inventory;
 mod diff_read;
 pub mod effect_facts;
-pub mod evaluation_evidence;
 pub mod execution;
 pub mod execution_evidence;
 pub mod execution_observation;
 pub mod execution_wait;
-pub mod goal_cleanup;
+pub mod goal_list;
 mod goals;
-pub(crate) mod home_transfers;
 pub mod lease;
 pub mod location_removal;
 mod observability;
 mod plan;
 mod planning;
-pub mod queue_observation;
-pub mod queue_preference;
-pub mod recovery_leases;
-mod recovery_maintenance;
 
 #[cfg(test)]
 mod authority_metadata_tests;
@@ -84,29 +78,9 @@ pub enum Command {
         request_id: Uuid,
         request: Box<location_removal::LocationRemovalCommand>,
     },
-    RecoveryLease {
-        request_id: Uuid,
-        request: Box<recovery_leases::RecoveryLeaseCommand>,
-    },
-    RecoveryMaintenance {
-        request_id: Uuid,
-        request: Box<recovery_maintenance::RecoveryMaintenanceCommand>,
-    },
-    HomeTransferSource {
-        request_id: Uuid,
-        request: Box<forge_control::HomeTransferSourceCommand>,
-    },
-    EvaluationEvidence {
-        request_id: Uuid,
-        request: Box<evaluation_evidence::EvaluationEvidenceCommand>,
-    },
     ActivityLeases {
         request_id: Uuid,
         request: Box<activity_leases::ActivityLeaseCommand>,
-    },
-    QueuePreference {
-        request_id: Uuid,
-        request: Box<queue_preference::QueuePreferenceCommand>,
     },
     BindingLifecycle {
         request_id: Uuid,
@@ -123,10 +97,6 @@ pub enum Command {
     ActivityLifecycle {
         request_id: Uuid,
         request: activity_lifecycle::ActivityLifecycleRequest,
-    },
-    QueueObservation {
-        request_id: Uuid,
-        request: queue_observation::QueueObservationRequest,
     },
     ActivityList {
         request_id: Uuid,
@@ -147,15 +117,7 @@ pub enum Command {
     },
     GoalList {
         request_id: Uuid,
-        request: Box<goal_cleanup::GoalListCommand>,
-    },
-    GoalDelete {
-        request_id: Uuid,
-        request: Box<goal_cleanup::GoalDeleteCommand>,
-    },
-    GoalDeletePending {
-        request_id: Uuid,
-        request: Box<goal_cleanup::GoalDeletionPendingCommand>,
+        request: Box<goal_list::GoalListCommand>,
     },
     EffectFactOutbox {
         request_id: Uuid,
@@ -390,11 +352,6 @@ pub enum Command {
         scope: ResolvedWorkspaceScope,
         diff_id: forge_domain::DiffId,
     },
-    DiffRetentionPlan {
-        request_id: Uuid,
-        scope: ResolvedWorkspaceScope,
-        keep_recent: forge_domain::DiffRetentionKeepCount,
-    },
     DiffArtifactDoctor {
         request_id: Uuid,
         scope: ResolvedWorkspaceScope,
@@ -488,24 +445,16 @@ impl Command {
     pub const fn request_id(&self) -> Uuid {
         match self {
             Self::LocationRemoval { request_id, .. }
-            | Self::RecoveryLease { request_id, .. }
-            | Self::RecoveryMaintenance { request_id, .. }
-            | Self::HomeTransferSource { request_id, .. }
-            | Self::EvaluationEvidence { request_id, .. }
             | Self::ActivityLeases { request_id, .. }
-            | Self::QueuePreference { request_id, .. }
             | Self::BindingLifecycle { request_id, .. }
             | Self::BindingRejection { request_id, .. }
             | Self::AgentOperationsMigration { request_id, .. }
             | Self::ActivityLifecycle { request_id, .. }
-            | Self::QueueObservation { request_id, .. }
             | Self::WorkspaceRegister { request_id, .. }
             | Self::ActivityList { request_id, .. }
             | Self::WorkspaceInventory { request_id, .. }
             | Self::WorkspaceRegistrationProbe { request_id, .. }
             | Self::EffectFactOutbox { request_id, .. }
-            | Self::GoalDelete { request_id, .. }
-            | Self::GoalDeletePending { request_id, .. }
             | Self::GoalList { request_id, .. }
             | Self::LocationList { request_id, .. }
             | Self::WorkspaceList { request_id, .. }
@@ -556,7 +505,6 @@ impl Command {
             | Self::DiffList { request_id, .. }
             | Self::DiffInventory { request_id, .. }
             | Self::DiffDoctor { request_id, .. }
-            | Self::DiffRetentionPlan { request_id, .. }
             | Self::DiffArtifactDoctor { request_id, .. }
             | Self::WriterLeaseRecoveryRelease { request_id, .. }
             | Self::ActivitySuccessorCreate { request_id, .. }
@@ -593,23 +541,11 @@ impl Command {
     /// Durable identity retained from this validated request across a lost reply.
     #[allow(clippy::too_many_lines)]
     pub fn readback_hint(&self) -> Option<crate::error::ReadbackHint> {
-        if let Self::HomeTransferSource { request, .. } = self {
-            return home_transfers::readback_hint(request);
+        if let Self::LocationState { request, .. } = self {
+            return Some(registry::location_state_readback_hint(request));
         }
-        if let Self::EvaluationEvidence { request, .. } = self {
+        if let Self::LocationRemoval { request, .. } = self {
             return request.readback_hint();
-        }
-        if let Self::AgentAssignmentMutate { request, .. } = self {
-            return assignments::readback_hint(request);
-        }
-        if matches!(
-            self,
-            Self::LocationState { .. }
-                | Self::LocationRemoval { .. }
-                | Self::RecoveryLease { .. }
-                | Self::RecoveryMaintenance { .. }
-        ) {
-            return self.recovery_readback_hint();
         }
         if let Self::ActivityLeases { request, .. } = self {
             return Some(activity_leases::readback_hint(request));
@@ -645,9 +581,6 @@ impl Command {
         if approval_readback.is_some() {
             return approval_readback;
         }
-        if let Self::QueuePreference { request, .. } = self {
-            return Some(queue_preference::readback_hint(request));
-        }
         if let Self::BindingLifecycle { request, .. } = self {
             return binding_lifecycle::readback_hint(request);
         }
@@ -666,9 +599,6 @@ impl Command {
         }
         if let Self::WorkspaceRegister { request, .. } = self {
             return Some(registry::workspace_registration_readback_hint(request));
-        }
-        if let Self::GoalDelete { request, .. } = self {
-            return Some(crate::error::ReadbackHint::goal_deletion(request.request));
         }
         if let Self::DagRun { request, .. } = self {
             return dag_run::readback_hint(request);
@@ -710,32 +640,11 @@ impl Command {
             })
     }
 
-    fn recovery_readback_hint(&self) -> Option<crate::error::ReadbackHint> {
-        match self {
-            Self::LocationState { request, .. } => {
-                Some(registry::location_state_readback_hint(request))
-            }
-            Self::RecoveryLease { request, .. } => request.readback_hint(),
-            Self::LocationRemoval { request, .. } => request.readback_hint(),
-            Self::RecoveryMaintenance { request, .. }
-                if request.op() == CommandOp::RecoveryMaintenanceRun =>
-            {
-                Some(request.readback_hint())
-            }
-            _ => None,
-        }
-    }
-
     #[allow(clippy::too_many_lines)]
     pub const fn op(&self) -> CommandOp {
         match self {
             Self::LocationRemoval { request, .. } => request.op(),
-            Self::RecoveryLease { request, .. } => request.op(),
-            Self::RecoveryMaintenance { request, .. } => request.op(),
-            Self::HomeTransferSource { request, .. } => home_transfers::operation_op(request),
-            Self::EvaluationEvidence { request, .. } => request.op(),
             Self::ActivityLeases { request, .. } => request.op(),
-            Self::QueuePreference { .. } => CommandOp::WorkspaceQueueSettingsReplace,
             Self::BindingLifecycle { request, .. } => request.op(),
             Self::BindingRejection { request, .. } => request.op(),
             Self::AgentOperationsMigration { request, .. } => request.op(),
@@ -743,14 +652,11 @@ impl Command {
                 activity_lifecycle::ActivityLifecycleRequest::Read(_) => CommandOp::ActivityGet,
                 activity_lifecycle::ActivityLifecycleRequest::Close(_) => CommandOp::ActivityClose,
             },
-            Self::QueueObservation { request, .. } => request.op(),
             Self::WorkspaceRegister { .. } => CommandOp::WorkspaceRegister,
             Self::WorkspaceRegistrationProbe { .. } => CommandOp::WorkspaceRegistrationProbe,
             Self::WorkspaceInventory { .. } => CommandOp::WorkspaceInventory,
             Self::ActivityList { .. } => CommandOp::ActivityList,
             Self::GoalList { .. } => CommandOp::GoalList,
-            Self::GoalDelete { .. } => CommandOp::GoalDelete,
-            Self::GoalDeletePending { .. } => CommandOp::GoalDeletePending,
             Self::EffectFactOutbox { .. } => CommandOp::EffectFactOutbox,
             Self::LocationList { .. } => CommandOp::LocationList,
             Self::WorkspaceList { .. } => CommandOp::WorkspaceList,
@@ -810,7 +716,6 @@ impl Command {
             Self::DiffList { .. } => CommandOp::DiffList,
             Self::DiffInventory { .. } => CommandOp::DiffInventory,
             Self::DiffDoctor { .. } => CommandOp::DiffDoctor,
-            Self::DiffRetentionPlan { .. } => CommandOp::DiffRetentionPlan,
             Self::DiffArtifactDoctor { .. } => CommandOp::DiffArtifactDoctor,
             Self::WriterLeaseRecoveryRelease { .. } => CommandOp::WriterLeaseRecoveryRelease,
             Self::ActivitySuccessorCreate { .. } => CommandOp::ActivitySuccessorCreate,
@@ -848,53 +753,12 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
                 request: Box::new(location_removal::parse(op, payload)?),
             })
         }
-        CommandOp::RecoveryLeaseGet
-        | CommandOp::RecoveryLeaseClaim
-        | CommandOp::RecoveryLeaseRenew
-        | CommandOp::RecoveryLeaseRelease => Ok(Command::RecoveryLease {
-            request_id,
-            request: Box::new(recovery_leases::parse(op, payload)?),
-        }),
-        CommandOp::RecoveryMaintenanceRun | CommandOp::RecoveryMaintenanceGet => {
-            Ok(Command::RecoveryMaintenance {
-                request_id,
-                request: Box::new(recovery_maintenance::parse(op, payload)?),
-            })
-        }
-        CommandOp::HomeTransferSourcePrepare
-        | CommandOp::HomeTransferSourceAbortUnstarted
-        | CommandOp::HomeTransferSourceGet => {
-            if request_id.is_nil() {
-                return Err(ForgeError::invalid_input(
-                    "transport request identity must be non-nil",
-                ));
-            }
-            Ok(Command::HomeTransferSource {
-                request_id,
-                request: Box::new(home_transfers::parse(op, payload)?),
-            })
-        }
-        CommandOp::EvaluationManifestSeal
-        | CommandOp::EvaluationManifestGet
-        | CommandOp::EvaluationT1Close
-        | CommandOp::EvaluationT1Get
-        | CommandOp::EvaluationReviewCutCreate
-        | CommandOp::EvaluationReviewCutGet
-        | CommandOp::EvaluationSubmissionReceiptGet
-        | CommandOp::EvaluationReviewReceiptGet => Ok(Command::EvaluationEvidence {
-            request_id,
-            request: Box::new(evaluation_evidence::parse(op, payload)?),
-        }),
         CommandOp::ActivityLeaseRenew
         | CommandOp::ActivityLeaseRelease
         | CommandOp::ActivityLeaseRenewBatch
         | CommandOp::ActivityLeaseReleaseBatch => Ok(Command::ActivityLeases {
             request_id,
             request: Box::new(activity_leases::parse(op, payload)?),
-        }),
-        CommandOp::WorkspaceQueueSettingsReplace => Ok(Command::QueuePreference {
-            request_id,
-            request: Box::new(queue_preference::parse(payload)?),
         }),
         CommandOp::AgentOperationsDelegate
         | CommandOp::AgentOperationsDelegationGet
@@ -915,7 +779,6 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
         }
         CommandOp::AgentOperationsFreeze
         | CommandOp::AgentOperationsFreezeGet
-        | CommandOp::AgentOperationsExport
         | CommandOp::AgentOperationsFreezeRelease => Ok(Command::AgentOperationsMigration {
             request_id,
             request: Box::new(agent_operations_migration::parse(op, payload)?),
@@ -924,15 +787,10 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
             request_id,
             request: activity_lifecycle::parse(op, payload)?,
         }),
-        CommandOp::QueueStatus
-        | CommandOp::WorkspaceQueueStatus
-        | CommandOp::WorkspaceQueueSettings => Ok(Command::QueueObservation {
+        CommandOp::GoalList => Ok(Command::GoalList {
             request_id,
-            request: queue_observation::parse(op, payload)?,
+            request: Box::new(goal_list::parse_list(payload)?),
         }),
-        CommandOp::GoalList | CommandOp::GoalDelete | CommandOp::GoalDeletePending => {
-            parse_goal_cleanup(op, request_id, payload)
-        }
         CommandOp::EffectFactOutbox => Ok(Command::EffectFactOutbox {
             request_id,
             request: Box::new(effect_facts::parse(payload)?),
@@ -1052,9 +910,6 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
         CommandOp::DiffList => observability::parse_diff_list(request_id, payload),
         CommandOp::DiffInventory => diff_inventory::parse(request_id, payload),
         CommandOp::DiffDoctor => observability::parse_diff_doctor(request_id, payload),
-        CommandOp::DiffRetentionPlan => {
-            observability::parse_diff_retention_plan(request_id, payload)
-        }
         CommandOp::DiffArtifactDoctor => {
             observability::parse_diff_artifact_doctor(request_id, payload)
         }
@@ -1105,24 +960,6 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
                 execution::SubmissionKind::SealedProjectCommand,
             )?),
         }),
-    }
-}
-
-fn parse_goal_cleanup(op: CommandOp, request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    match op {
-        CommandOp::GoalList => Ok(Command::GoalList {
-            request_id,
-            request: Box::new(goal_cleanup::parse_list(payload)?),
-        }),
-        CommandOp::GoalDelete => Ok(Command::GoalDelete {
-            request_id,
-            request: Box::new(goal_cleanup::parse_delete(payload)?),
-        }),
-        CommandOp::GoalDeletePending => Ok(Command::GoalDeletePending {
-            request_id,
-            request: Box::new(goal_cleanup::parse_pending(payload)?),
-        }),
-        _ => Err(ForgeError::internal()),
     }
 }
 
@@ -1354,7 +1191,6 @@ pub struct BridgeClients {
     pub runtime_instance_id: RuntimeInstanceId,
     pub backend_id: ForgeBackendId,
     pub issuer: OrchestrationIssuerId,
-    pub product_cache_root: std::path::PathBuf,
     pub destination_id: Uuid,
 }
 
@@ -1392,15 +1228,6 @@ pub fn execute_on_bridge(
     clients: &BridgeClients,
     command: &Command,
 ) -> Result<serde_json::Value, ForgeError> {
-    if let Command::RecoveryMaintenance { request, .. } = command {
-        return recovery_maintenance::execute(clients, request);
-    }
-    if let Command::HomeTransferSource { request, .. } = command {
-        return home_transfers::execute(clients, request);
-    }
-    if let Command::EvaluationEvidence { request, .. } = command {
-        return evaluation_evidence::execute(clients, request);
-    }
     let BridgeClients {
         control: client,
         execution,
@@ -1408,7 +1235,6 @@ pub fn execute_on_bridge(
         runtime_instance_id,
         backend_id,
         issuer,
-        product_cache_root,
         destination_id,
     } = clients;
     execute_on_bridge_inner(
@@ -1418,7 +1244,6 @@ pub fn execute_on_bridge(
         *runtime_instance_id,
         *backend_id,
         *issuer,
-        product_cache_root,
         *destination_id,
         command,
     )
@@ -1436,28 +1261,16 @@ fn execute_on_bridge_inner(
     runtime_instance_id: RuntimeInstanceId,
     backend_id: ForgeBackendId,
     issuer: OrchestrationIssuerId,
-    product_cache_root: &std::path::Path,
     destination_id: Uuid,
     command: &Command,
 ) -> Result<serde_json::Value, ForgeError> {
     match command {
-        Command::RecoveryMaintenance { .. } => Err(ForgeError::invalid_input(
-            "recovery maintenance requires configured bridge owner",
-        )),
-        Command::HomeTransferSource { .. } => Err(ForgeError::invalid_input(
-            "Home source operations require configured service identity",
-        )),
-        Command::EvaluationEvidence { .. } => Err(ForgeError::invalid_input(
-            "evaluation evidence requires configured service identity",
-        )),
         Command::LocationRemoval { request, .. } => location_removal::execute(client, request),
-        Command::RecoveryLease { request, .. } => recovery_leases::execute(client, request),
         Command::ActivityLeases { .. }
         | Command::ActivityLifecycle { .. }
         | Command::ActivityBootstrap { .. } => Err(ForgeError::invalid_input(
             "Activity lease commands require the dedicated lane",
         )),
-        Command::QueuePreference { request, .. } => queue_preference::execute(client, request),
         Command::BindingLifecycle { request, .. } => {
             binding_lifecycle::execute(client, issuer, destination_id, request)
         }
@@ -1467,14 +1280,7 @@ fn execute_on_bridge_inner(
         Command::AgentOperationsMigration { request, .. } => {
             agent_operations_migration::execute(client, backend_id, destination_id, request)
         }
-        Command::QueueObservation { request, .. } => queue_observation::execute(client, request),
-        Command::GoalList { request, .. } => goal_cleanup::execute_list(client, request),
-        Command::GoalDelete { request, .. } => {
-            goal_cleanup::execute_delete(client, product_cache_root, request)
-        }
-        Command::GoalDeletePending { request, .. } => {
-            goal_cleanup::execute_pending(client, request)
-        }
+        Command::GoalList { request, .. } => goal_list::execute_list(client, request),
         Command::EffectFactOutbox { request, .. } => {
             effect_facts::execute(client, backend_id, destination_id, request)
         }
@@ -1615,9 +1421,6 @@ fn execute_on_bridge_inner(
         Command::DiffDoctor { scope, diff_id, .. } => {
             observability::execute_diff_doctor(client, scope, *diff_id)
         }
-        Command::DiffRetentionPlan {
-            scope, keep_recent, ..
-        } => observability::execute_diff_retention_plan(client, scope, *keep_recent),
         Command::DiffArtifactDoctor { scope, .. } => {
             observability::execute_diff_artifact_doctor(client, scope)
         }
@@ -1680,7 +1483,6 @@ fn execute_on_bridge_inner(
         Command::AgentAssignmentMutate { request, .. } => {
             assignments::execute_agent_assignment_mutate(
                 client,
-                backend_id,
                 destination_id,
                 (**request).clone(),
             )

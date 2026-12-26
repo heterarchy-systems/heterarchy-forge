@@ -367,36 +367,6 @@ pub(crate) fn get_in_transaction(
     agent_by_id(connection, agent_id)
 }
 
-/// Read the durable Agent participant rows for a frozen source in exact
-/// `agent_id` BLOB order.  This helper does not open a transaction; the export
-/// owner supplies one snapshot and owns its commit/rollback boundary.
-pub(crate) fn export_participants(
-    connection: &Connection,
-    workspace_id: WorkspaceId,
-    after: Option<AgentInstanceId>,
-    limit: u32,
-) -> Result<Vec<RegisteredAgentInstance>, AgentStoreError> {
-    let after_bytes = after.map(|value| value.into_uuid().into_bytes().to_vec());
-    let mut statement = connection.prepare(AGENTS_EXPORT_QUERY)?;
-    let mut rows = statement.query(params![
-        workspace_id.into_uuid().as_bytes(),
-        after_bytes,
-        limit,
-    ])?;
-    let mut participants = Vec::new();
-    while let Some(row) = rows.next()? {
-        let participant = decode_agent(row)?;
-        if participant.workspace_id() != workspace_id {
-            return Err(AgentStoreError::WorkspaceMismatch {
-                expected: workspace_id,
-                actual: participant.workspace_id(),
-            });
-        }
-        participants.push(participant);
-    }
-    Ok(participants)
-}
-
 fn agent_by_id(
     connection: &Connection,
     agent_id: AgentInstanceId,
@@ -596,13 +566,6 @@ pub(crate) fn set_focus_in_transaction(
     if current.session_id().is_none() {
         return Err(AgentStoreError::UnresolvedLegacy(current.id()));
     }
-    crate::workspace_home_transfers::guards::ensure_actor_open(
-        transaction,
-        current.workspace_id(),
-        command.agent_id(),
-        None,
-    )
-    .map_err(|error| AgentStoreError::HomeTransfer(Box::new(error)))?;
     ensure_focus_is_current(transaction, current.workspace_id(), command.focus())?;
     let updated = current
         .set_focus(
@@ -950,14 +913,6 @@ pub(crate) fn insert_reserved_binding(
         return Err(AgentStoreError::InvalidProjection(
             "binding activation admission",
         ));
-    }
-    if let Some(session_id) = agent.session_id() {
-        crate::workspace_home_transfers::guards::ensure_session_open(
-            connection,
-            agent.workspace_id(),
-            session_id,
-        )
-        .map_err(|error| AgentStoreError::HomeTransfer(Box::new(error)))?;
     }
     insert_agent_row(connection, agent)?;
     insert_focus_event(
@@ -1662,7 +1617,6 @@ fn decode_node_id(value: &[u8]) -> Result<DagNodeId, AgentStoreError> {
 }
 
 const AGENT_BY_ID_QUERY: &str = "SELECT ai.agent_id, ai.workspace_id, ai.activity_id, ai.display_name, ai.declared_role, ai.transport_kind, ai.principal_kind, ai.principal_id, ai.attachment_state, ai.focus_goal_id, ai.focus_goal_revision, ai.focus_dag_revision, ai.focus_node_id, ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms, ai.revision, length(ai.agent_id), length(ai.workspace_id), length(ai.activity_id), length(CAST(ai.display_name AS BLOB)), length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id), length(ai.focus_goal_id), length(ai.focus_node_id), ai.session_id FROM agent_instances AS ai WHERE ai.agent_id = ?1";
-const AGENTS_EXPORT_QUERY: &str = "SELECT substr(ai.agent_id,1,17), substr(ai.workspace_id,1,17), substr(ai.activity_id,1,17), substr(ai.display_name,1,129), substr(ai.declared_role,1,129), ai.transport_kind, ai.principal_kind, substr(ai.principal_id,1,17), ai.attachment_state, substr(ai.focus_goal_id,1,17), ai.focus_goal_revision, ai.focus_dag_revision, substr(ai.focus_node_id,1,17), ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms, ai.revision, length(ai.agent_id), length(ai.workspace_id), length(ai.activity_id), length(CAST(ai.display_name AS BLOB)), length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id), length(ai.focus_goal_id), length(ai.focus_node_id), substr(ai.session_id,1,17) FROM agent_instances AS ai WHERE ai.workspace_id = ?1 AND (?2 IS NULL OR ai.agent_id > ?2) ORDER BY ai.agent_id ASC LIMIT ?3";
 const AGENTS_BY_WORKSPACE_QUERY: &str = "SELECT ai.agent_id, ai.workspace_id, ai.activity_id, ai.display_name, ai.declared_role, ai.transport_kind, ai.principal_kind, ai.principal_id, ai.attachment_state, ai.focus_goal_id, ai.focus_goal_revision, ai.focus_dag_revision, ai.focus_node_id, ai.focus_node_revision, ai.created_at_ms, ai.updated_at_ms, ai.revision, length(ai.agent_id), length(ai.workspace_id), length(ai.activity_id), length(CAST(ai.display_name AS BLOB)), length(CAST(ai.declared_role AS BLOB)), length(ai.principal_id), length(ai.focus_goal_id), length(ai.focus_node_id), a.activity_id, a.workspace_id, a.state, a.created_at_ms, a.updated_at_ms, a.revision, a.lease_owner_id, a.lease_until_ms, a.lease_revision, length(a.lease_owner_id), ai.session_id FROM agent_instances AS ai JOIN activities AS a ON a.activity_id = ai.activity_id WHERE ai.workspace_id = ?1 AND (?2 IS NULL OR ai.activity_id = ?2) ORDER BY ai.updated_at_ms DESC, ai.agent_id DESC LIMIT ?3";
 const ACTIVITY_BY_ID_QUERY: &str = "SELECT activity_id, workspace_id, state, created_at_ms, updated_at_ms, revision, lease_owner_id, lease_until_ms, lease_revision, length(lease_owner_id) FROM activities WHERE activity_id = ?1";
 const FOCUS_EVENTS_QUERY: &str = "SELECT agent_id, workspace_id, activity_id, event_sequence, event_kind, focus_goal_id, length(focus_goal_id), focus_goal_revision, focus_dag_revision, focus_node_id, length(focus_node_id), focus_node_revision, observed_at_ms, length(agent_id), length(workspace_id), length(activity_id) FROM agent_focus_events WHERE agent_id = ?1 ORDER BY event_sequence DESC LIMIT ?2";
@@ -1673,8 +1627,6 @@ const WORK_UPDATE_EVIDENCE_FOR_AGENT_QUERY: &str = "SELECT e.update_id, e.eviden
 
 #[derive(Debug, Error)]
 pub enum AgentStoreError {
-    #[error(transparent)]
-    HomeTransfer(#[from] Box<crate::HomeTransferStoreError>),
     #[error(transparent)]
     OperationsMigration(#[from] crate::AgentOperationsMigrationError),
     #[error(transparent)]

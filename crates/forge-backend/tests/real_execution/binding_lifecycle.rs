@@ -188,9 +188,6 @@ impl HttpBindingFixture {
         let state = forge_backend::AppState::new(
             config,
             executor,
-            Arc::new(forge_backend::events::ControlEventQuery::new(
-                fixture.client.clone(),
-            )),
             forge_backend::http::LiveRuntimeHandles {
                 probe: Arc::new(fixture.client.clone()),
                 execution_fast_lane: Arc::new(fixture.execution.client()),
@@ -227,7 +224,7 @@ impl HttpBindingFixture {
 }
 
 fn hex_digest(bytes: &[u8; 32]) -> String {
-    forge_backend::events::hex_encode(bytes)
+    forge_backend::ops::encode_hex(bytes)
 }
 
 fn principal() -> Value {

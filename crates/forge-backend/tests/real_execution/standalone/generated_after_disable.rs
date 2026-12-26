@@ -215,7 +215,7 @@ async fn generated_http_flow(
     if record.id() != approved.execution_id
         || record.workspace_id() != fixture.scope.workspace_id()
         || record.activity_id() != fixture.activity_id
-        || forge_backend::events::hex_encode(record.request_digest().as_bytes())
+        || forge_backend::ops::encode_hex(record.request_digest().as_bytes())
             != approved.expected_digest
         || record.state() != forge_domain::ExecutionState::Completed
         || record

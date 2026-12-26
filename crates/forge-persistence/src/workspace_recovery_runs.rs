@@ -434,9 +434,6 @@ impl RecoveryRunReceipt {
     pub const fn request(&self) -> &RecoveryRunRequest {
         &self.request
     }
-    pub const fn claimed_lease(&self) -> &RecoveryMaintenanceLease {
-        &self.claimed_lease
-    }
     pub const fn released_lease(&self) -> &RecoveryMaintenanceLease {
         &self.released_lease
     }

@@ -10,16 +10,16 @@ use super::{
     AgentDepartureReconcileRequest, AgentExecutionAuthorityRequest, AgentFocusRequest,
     AgentInboxListRequest, AgentListRequest, AgentOperationsDelegateReferenceRequest,
     AgentOperationsDelegationReadRequest, AgentOperationsDelegationRequest,
-    AgentOperationsExportRequest, AgentOperationsFreezeReadRequest,
-    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest, AgentSessionResolveRequest,
-    AgentWorkUpdateRequest, ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId,
-    ApprovalCleanupOwner, ApprovalCleanupPermit, ApprovalCleanupPlan, ApprovalCleanupReadback,
-    ApprovalCreateRequest, ApprovalDecisionRequest, ApprovalExecutionGrantReadback,
-    ApprovalExpiryPlan, ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult,
-    ApprovalOnceRequest, ApprovalRequestId, Arc, AtomicBool, AuthorizedExecutionRead,
-    ClaimRecoveryLease, CloseActivity, CompleteExecution, ControlError, ControlErrorCode,
-    ControlErrorView, CoordinatorClaimRequest, CoordinatorGetRequest, CoordinatorTransferRequest,
-    DagNodeAssignmentSnapshot, DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
+    AgentOperationsFreezeReadRequest, AgentOperationsFreezeReleaseRequest,
+    AgentOperationsFreezeRequest, AgentSessionResolveRequest, AgentWorkUpdateRequest,
+    ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId, ApprovalCleanupOwner,
+    ApprovalCleanupPermit, ApprovalCleanupPlan, ApprovalCleanupReadback, ApprovalCreateRequest,
+    ApprovalDecisionRequest, ApprovalExecutionGrantReadback, ApprovalExpiryPlan,
+    ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
+    ApprovalRequestId, Arc, AtomicBool, AuthorizedExecutionRead, CloseActivity, CompleteExecution,
+    ControlError, ControlErrorCode, ControlErrorView, CoordinatorClaimRequest,
+    CoordinatorGetRequest, CoordinatorTransferRequest, DagNodeAssignmentSnapshot,
+    DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
     DagNodeCompletionReceiptRefsListCurrentRequest,
     DagNodeCompletionReceiptRefsListCurrentSnapshot, DagNodeCompletionReceiptSnapshot,
     DagNodeEvidenceScope, DagNodeId, DagNodeStartRequest, DagNodeUpdateRequest, DagRevisionNumber,
@@ -31,22 +31,20 @@ use super::{
     DagSettleRequest, DeleteOrphanDiffArtifactRequest, DeleteOrphanDiffArtifactResult,
     DiffArtifactDoctorRequest, DiffArtifactDoctorResult, DiffDoctorRequest, DiffDoctorResult,
     DiffListRequest, DiffListResult, DiffPurgeRequest, DiffPurgeResult, DiffReadRequest,
-    DiffReadResult, DiffRetentionPlanRequest, DiffRetentionPlanResult, EffectFactOutboxReadRequest,
-    ExecutionGrant, ExecutionId, ExecutionListLimit, ExecutionOutputCursor, ExecutionOutputEvent,
-    FailExecution, GoalCompletionRequest, GoalContractRevisionRequest, GoalId, GoalListLimit,
-    GoalReview, LocationId, LocationRevision, MarkExecutionRunning, OwnedActivityLease,
-    PreparedProjectCommandVerification, ProjectCommandListRequest, ProjectCommandListResult,
-    Receiver, RecoveryLeaseClaimOperation, RecoveryMaintenanceLease, RecoveryMaintenanceReport,
+    DiffReadResult, EffectFactOutboxReadRequest, ExecutionGrant, ExecutionId, ExecutionListLimit,
+    ExecutionOutputCursor, ExecutionOutputEvent, FailExecution, GoalCompletionRequest,
+    GoalContractRevisionRequest, GoalId, GoalListLimit, GoalReview, LocationId, LocationRevision,
+    MarkExecutionRunning, OwnedActivityLease, PreparedProjectCommandVerification,
+    ProjectCommandListRequest, ProjectCommandListResult, Receiver, RecoveryMaintenanceReport,
     RecoveryMaintenanceRequest, RegisterLocationRequest, RegisteredActivity,
     RegisteredApprovalRequest, RegisteredDagNode, RegisteredExecution, RegisteredGoal,
-    RegisteredLocation, ReleaseActivityLease, ReleaseRecoveryLease, RenewActivityLease,
-    RenewRecoveryLease, ResolvedWorkspaceScope, RuntimeInstanceId, SetLocationState,
-    StoredDagRevision, SyncSender, TimestampMillis, VerificationProjection,
-    WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
-    WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceLocator,
-    WorkspaceQueueSettingsRequest, WriterLeaseAcquireRequest, WriterLeaseGetRequest,
-    WriterLeaseListPage, WriterLeaseListRequest, WriterLeaseRecoveryReleaseRequest,
-    WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
+    RegisteredLocation, ReleaseActivityLease, RenewActivityLease, ResolvedWorkspaceScope,
+    RuntimeInstanceId, SetLocationState, StoredDagRevision, SyncSender, TimestampMillis,
+    VerificationProjection, WorkspaceActivityProjection, WorkspaceActivityProjectionRequest,
+    WorkspaceCatalogEntry, WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult,
+    WorkspaceLocator, WriterLeaseAcquireRequest, WriterLeaseGetRequest, WriterLeaseListPage,
+    WriterLeaseListRequest, WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest,
+    WriterLeaseRenewRequest,
 };
 
 pub(super) type Response<T> = SyncSender<Result<T, ControlError>>;
@@ -61,33 +59,10 @@ pub(super) fn send_response<T>(response: &Response<T>, result: Result<T, Control
 /// channel is crate-private so internal response types never become API.
 #[derive(Debug)]
 pub(crate) enum ForgeControlRequest {
-    HomeTransferSource {
-        command: crate::HomeTransferSourceCommand,
-        response: Response<crate::HomeTransferSourceResponse>,
-    },
-    GoalDeletePending {
-        scope: ResolvedWorkspaceScope,
-        limit: u32,
-        response: Response<forge_persistence::GoalDeletionPendingInventory>,
-    },
-    GoalDelete {
-        request: crate::GoalDeleteRequest,
-        product_cache_root: Option<std::path::PathBuf>,
-        response: Response<crate::GoalDeleteOutcome>,
-    },
     AgentAssignmentMutate {
         request: crate::AgentAssignmentMutationRequest,
+        destination_id: uuid::Uuid,
         response: Response<forge_domain::RegisteredAgentAssignment>,
-    },
-    AgentAssignmentMutateWithSourceClock {
-        request: crate::AgentAssignmentMutationRequest,
-        service: crate::EvaluationEvidenceService,
-        response: Response<forge_domain::RegisteredAgentAssignment>,
-    },
-    EvaluationEvidence {
-        request: crate::EvaluationEvidenceRequest,
-        service: crate::EvaluationEvidenceService,
-        response: Response<crate::EvaluationEvidenceResponse>,
     },
     AgentAssignmentOfferSeal {
         request: crate::AgentAssignmentOfferSealRequest,
@@ -163,10 +138,6 @@ pub(crate) enum ForgeControlRequest {
         request: AgentOperationsFreezeReadRequest,
         response: Response<Option<forge_persistence::AgentOperationsFreeze>>,
     },
-    AgentOperationsExport {
-        request: AgentOperationsExportRequest,
-        response: Response<forge_persistence::AgentOperationsExportPage>,
-    },
     AgentOperationsFreezeRelease {
         request: AgentOperationsFreezeReleaseRequest,
         response: Response<forge_persistence::AgentOperationsFreeze>,
@@ -206,14 +177,6 @@ pub(crate) enum ForgeControlRequest {
     EffectFactOutboxRead {
         request: EffectFactOutboxReadRequest,
         response: Response<Vec<forge_persistence::EffectFactOutboxEntry>>,
-    },
-    SemanticEventsPage {
-        request: crate::semantic_projection::SemanticEventsPageRequest,
-        response: Response<crate::semantic_projection::SemanticEventsPageResult>,
-    },
-    WorkspaceSemanticSnapshot {
-        request: crate::semantic_projection::WorkspaceSemanticSnapshotRequest,
-        response: Response<crate::semantic_projection::WorkspaceSemanticSnapshotResult>,
     },
     AgentSessionResolve {
         request: AgentSessionResolveRequest,
@@ -668,46 +631,9 @@ pub(crate) enum ForgeControlRequest {
         request: DagRunPurgeRequest,
         response: Response<()>,
     },
-    RecoveryLeaseGet {
-        scope: ResolvedWorkspaceScope,
-        response: Response<RecoveryMaintenanceLease>,
-    },
-    RecoveryLeaseClaim {
-        scope: ResolvedWorkspaceScope,
-        command: ClaimRecoveryLease,
-        response: Response<RecoveryLeaseClaimOperation>,
-    },
-    RecoveryLeaseRenew {
-        scope: ResolvedWorkspaceScope,
-        command: RenewRecoveryLease,
-        response: Response<RecoveryMaintenanceLease>,
-    },
-    RecoveryLeaseRelease {
-        scope: ResolvedWorkspaceScope,
-        command: ReleaseRecoveryLease,
-        response: Response<RecoveryMaintenanceLease>,
-    },
     RecoveryMaintenanceRun {
         request: RecoveryMaintenanceRequest,
         response: Response<RecoveryMaintenanceReport>,
-    },
-    RecoveryMaintenanceDurable {
-        request: crate::DurableRecoveryMaintenanceRequest,
-        response: Response<RecoveryMaintenanceReport>,
-    },
-    RecoveryMaintenanceGet {
-        scope: ResolvedWorkspaceScope,
-        request_id: uuid::Uuid,
-        request_digest: [u8; 32],
-        response: Response<Option<forge_persistence::RecoveryRunReceipt>>,
-    },
-    WorkspaceQueueSettingsGet {
-        scope: ResolvedWorkspaceScope,
-        response: Response<Option<forge_persistence::RegisteredQueueSettings>>,
-    },
-    WorkspaceQueueSettingsReplace {
-        request: WorkspaceQueueSettingsRequest,
-        response: Response<forge_persistence::RegisteredQueueSettings>,
     },
     ApprovalCreate {
         request: ApprovalCreateRequest,
@@ -790,10 +716,6 @@ pub(crate) enum ForgeControlRequest {
         request: DiffDoctorRequest,
         response: Response<DiffDoctorResult>,
     },
-    DiffRetentionPlan {
-        request: DiffRetentionPlanRequest,
-        response: Response<DiffRetentionPlanResult>,
-    },
     DiffPurge {
         request: DiffPurgeRequest,
         response: Response<DiffPurgeResult>,
@@ -865,16 +787,6 @@ impl ControlClientError {
             Self::WorkerClosed | Self::ResponseDropped => ControlErrorCode::WorkerClosed,
             Self::WorkerShuttingDown => ControlErrorCode::WorkerShuttingDown,
             Self::Service(error) => error.code(),
-        }
-    }
-
-    pub const fn service_error(&self) -> Option<&ControlError> {
-        match self {
-            Self::Service(error) => Some(error),
-            Self::QueueFull
-            | Self::WorkerClosed
-            | Self::WorkerShuttingDown
-            | Self::ResponseDropped => None,
         }
     }
 

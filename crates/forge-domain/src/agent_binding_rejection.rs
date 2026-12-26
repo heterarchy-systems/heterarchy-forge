@@ -229,20 +229,11 @@ impl AgentBindingRejectionReceipt {
     pub const fn workspace_id(&self) -> WorkspaceId {
         self.request.workspace_id()
     }
-    pub const fn activity_id(&self) -> ActivityId {
-        self.request.activity_id()
-    }
-    pub const fn agent_id(&self) -> AgentInstanceId {
-        self.request.agent_id()
-    }
     pub const fn session_id(&self) -> AgentSessionId {
         self.request.session_id()
     }
     pub const fn principal(&self) -> AuthenticatedPrincipal {
         self.request.principal()
-    }
-    pub const fn reason(&self) -> AgentBindingRejectionReason {
-        self.request.reason()
     }
 }
 

@@ -1758,41 +1758,6 @@ fn worker_has_bounded_admission_and_joined_shutdown() -> Result<(), Box<dyn std:
 }
 
 #[test]
-fn workspace_queue_save_uses_worker_time_instead_of_caller_time()
--> Result<(), Box<dyn std::error::Error>> {
-    let fixture = fixture("queue-worker-time", &[0], 1)?;
-    let locator = locator_for(&fixture.control, fixture.location_id, "workspace-0")?;
-    let cleanup_root = fixture.root.clone();
-    let location_id = fixture.location_id;
-    let (client, mut worker) = ForgeControlWorker::start(fixture.control)?;
-    let scope = client.resolve_workspace(
-        location_id,
-        forge_domain::LocationRevision::INITIAL,
-        locator,
-    )?;
-    let future = client.replace_workspace_queue_settings(crate::WorkspaceQueueSettingsRequest {
-        scope: scope.clone(),
-        settings: forge_persistence::QueueSettings::new(crate::QueueCapacity::C64),
-        expected_revision: None,
-        observed_at: timestamp(i64::MAX)?,
-    })?;
-    assert!(future.updated_at().get() > 1_000_000_000_000);
-    assert_ne!(future.updated_at().get(), i64::MAX);
-    let past = client.replace_workspace_queue_settings(crate::WorkspaceQueueSettingsRequest {
-        scope: scope.clone(),
-        settings: forge_persistence::QueueSettings::new(crate::QueueCapacity::C32),
-        expected_revision: Some(future.revision()),
-        observed_at: timestamp(0)?,
-    })?;
-    assert_eq!(past.revision().get(), future.revision().get() + 1);
-    assert!(past.updated_at() >= future.updated_at());
-    assert_eq!(client.workspace_queue_settings(scope)?, Some(past));
-    worker.shutdown()?;
-    fs::remove_dir_all(cleanup_root)?;
-    Ok(())
-}
-
-#[test]
 fn worker_shutdown_closes_each_owned_activity_before_join() -> Result<(), Box<dyn std::error::Error>>
 {
     let fixture = fixture("worker-owned-shutdown", &[0], 1)?;

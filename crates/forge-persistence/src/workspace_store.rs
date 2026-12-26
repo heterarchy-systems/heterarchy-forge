@@ -20,23 +20,24 @@ use forge_domain::{
     ActivityLeaseRevision, ActivityListLimit, ActivityProjection, ActivityRevision, ActivityState,
     ActivitySuccessor, ApprovalDecision, ApprovalRequestId, ApprovalRevision,
     AuthorizedExecutionRead, BeginDiffPurge, BeginExecution, BootstrapActivity,
-    BootstrapActivityDecision, ClaimRecoveryLease, CloseActivity, CompleteDiffPurge,
-    CompleteExecution, DagRevisionNumber, DiffId, DiffListLimit, DiffPurgeRecord,
-    DiffRetentionKeepCount, DiffRetentionPlan, DiffRetentionPlanLimit, EstablishWorkspace,
+    BootstrapActivityDecision, CloseActivity, CompleteDiffPurge, CompleteExecution,
+    DagRevisionNumber, DiffId, DiffListLimit, DiffPurgeRecord, EstablishWorkspace,
     ExecutionAgentProvenance, ExecutionAuthorizationRequest, ExecutionGrant, ExecutionGrantId,
     ExecutionGrantRevision, ExecutionId, ExecutionListLimit, ExecutionOutputCursor,
     ExecutionOutputEvent, ExecutionOutputRead, FailExecution, GoalEvidenceRef, GoalId,
     GoalListLimit, GoalReview, GoalRevision, GoalWorkAttribution, LocationId, MarkExecutionRunning,
-    ReconcileExpiredActivities, RecoveryLeaseDurationMillis, RecoveryMaintenanceLease,
-    RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode, RegisteredDiffEvidence,
-    RegisteredExecution, RegisteredGoal, RegisteredWorkspace, ReleaseActivityLease,
-    ReleaseRecoveryLease, RenewActivityLease, RenewRecoveryLease, RuntimeInstanceId,
-    TimestampMillis, VerificationProjection, WorkspaceId, WorkspacePolicy, WorkspaceRevision,
-    WorkspaceRoot, WorkspaceRootDecision, WorkspaceRootDecisionError, WorkspaceRootFingerprint,
+    ReconcileExpiredActivities, RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode,
+    RegisteredDiffEvidence, RegisteredExecution, RegisteredGoal, RegisteredWorkspace,
+    ReleaseActivityLease, RenewActivityLease, RuntimeInstanceId, TimestampMillis,
+    VerificationProjection, WorkspaceId, WorkspacePolicy, WorkspaceRevision, WorkspaceRoot,
+    WorkspaceRootDecision, WorkspaceRootDecisionError, WorkspaceRootFingerprint,
     decide_bootstrap_activity, decide_workspace_root,
 };
 #[cfg(any(test, feature = "test-support"))]
-use forge_domain::{DagHeadRevision, DagRevision, SetActivityState};
+use forge_domain::{
+    ClaimRecoveryLease, DagHeadRevision, DagRevision, RecoveryMaintenanceLease,
+    ReleaseRecoveryLease, SetActivityState,
+};
 use forge_workspace::{
     ExistingWorkspaceStateLayout, ObservedRootBinding, StateLayoutError,
     WorkspaceStateExclusiveGate, WorkspaceStateGateError, WorkspaceStateLayout,
@@ -56,11 +57,9 @@ mod approval_cleanup;
 mod dag_node_receipt_refs;
 mod doctor;
 mod error;
-mod evaluation_evidence;
 mod execution_evidence;
 mod executions_approvals;
 mod goals_dags;
-mod home_transfer;
 mod recovery_maintenance;
 mod recovery_run;
 mod relocation;
@@ -83,10 +82,6 @@ pub use doctor::{
     WorkspaceDoctorSourceObservation,
 };
 pub use error::WorkspaceStoreError;
-pub use evaluation_evidence::{
-    EvaluationAssignmentReview, EvaluationAssignmentSubmission, EvaluationEvidenceMutationIdentity,
-    EvaluationT1ClosureOutcome,
-};
 pub use recovery_run::RecoveryRunOperation;
 #[cfg(test)]
 use schema::DROPPED_V78_TABLES;
@@ -99,13 +94,11 @@ use schema::{
 };
 use schema::{application_id, schema_version};
 pub(crate) use schema::{bounded_schema_sql, collect_bounded_metadata, table_columns};
-mod goal_deletion;
 mod goal_mutation;
 pub use dag_node_receipt_refs::{
     CurrentDagNodeReceiptRefScope, CurrentDagNodeReceiptRefsSnapshot, DagNodeCompletionReceiptRef,
     DagNodeCompletionReceiptRefIdentity,
 };
-pub use goal_deletion::{GoalDeletionAdmission, GoalDeletionStore};
 
 use crate::workspace_activity_successors::{self, ActivitySuccessorStoreError};
 use crate::workspace_admission_envelopes;
@@ -129,10 +122,7 @@ use crate::workspace_goal_creation_watermarks;
 use crate::workspace_goal_deletion;
 use crate::workspace_goal_mutations;
 use crate::workspace_goals::{self, GoalCompletionReceipt, GoalEvidenceRecord, GoalStoreError};
-use crate::workspace_queue_settings::{
-    self, QueueSettings, QueueSettingsRevision, RegisteredQueueSettings,
-    WorkspaceQueueSettingsStoreError,
-};
+use crate::workspace_queue_settings::{self, WorkspaceQueueSettingsStoreError};
 use crate::workspace_recovery::{self, RecoveryStoreError};
 use crate::workspace_root_binding;
 use crate::workspace_semantic_events;
@@ -948,6 +938,7 @@ impl WorkspaceStore {
     /// The returned snapshot observes the current global Assignment ID in the same
     /// IMMEDIATE transaction. `current_assignment == None` means `AbsentNowSealed`,
     /// not that the Assignment was never offered.
+    #[cfg(test)]
     pub fn seal_agent_assignment_offer_local(
         &mut self,
         workspace_id: WorkspaceId,
@@ -998,6 +989,7 @@ impl WorkspaceStore {
 
     /// Read one exact seal. `None` means no seal row exists and proves nothing
     /// about current Assignment presence or future admission.
+    #[cfg(test)]
     pub fn get_agent_assignment_offer_seal_local(
         &self,
         workspace_id: WorkspaceId,
@@ -1121,7 +1113,7 @@ impl WorkspaceStore {
         admitted_at: TimestampMillis,
     ) -> Result<forge_domain::RegisteredAgentAssignment, WorkspaceStoreError> {
         self.mutate_agent_assignment(|connection| {
-            workspace_agent_assignments::accept(connection, command, admitted_at)
+            workspace_agent_assignments::review(connection, command, true, admitted_at)
         })
     }
 
@@ -1131,7 +1123,7 @@ impl WorkspaceStore {
         admitted_at: TimestampMillis,
     ) -> Result<forge_domain::RegisteredAgentAssignment, WorkspaceStoreError> {
         self.mutate_agent_assignment(|connection| {
-            workspace_agent_assignments::reject(connection, command, admitted_at)
+            workspace_agent_assignments::review(connection, command, false, admitted_at)
         })
     }
 
@@ -1178,245 +1170,32 @@ impl WorkspaceStore {
         Ok(result)
     }
 
-    /// Read the optional per-Workspace queue-capacity preference.
-    ///
-    /// A missing row remains `None`; reads never materialize the default.
+    /// Seed a recovery-maintenance lease held by some owner.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn get_workspace_queue_settings(
-        &self,
-    ) -> Result<Option<RegisteredQueueSettings>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let transaction = self.connection.unchecked_transaction()?;
-        let workspace = query_workspace_row(&transaction)?
-            .ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)
-            .and_then(decode_workspace)?;
-        let settings = workspace_queue_settings::get(&transaction, workspace.id())?;
-        transaction.commit()?;
-        self.ensure_live_binding()?;
-        Ok(settings)
-    }
-
-    /// Replace the optional per-Workspace queue-capacity preference through an
-    /// exact compare-and-swap revision fence. `None` inserts the first row;
-    /// `Some(revision)` updates exactly that existing revision.
-    pub fn replace_workspace_queue_settings(
+    pub fn claim_recovery_maintenance_lease(
         &mut self,
-        settings: QueueSettings,
-        expected_revision: Option<QueueSettingsRevision>,
-        observed_at: TimestampMillis,
-    ) -> Result<RegisteredQueueSettings, WorkspaceStoreError> {
-        self.replace_workspace_queue_settings_with_hook(
-            settings,
-            expected_revision,
-            observed_at,
-            |_| {},
-        )
-    }
-
-    fn replace_workspace_queue_settings_with_hook<F>(
-        &mut self,
-        settings: QueueSettings,
-        expected_revision: Option<QueueSettingsRevision>,
-        observed_at: TimestampMillis,
-        after_commit: F,
-    ) -> Result<RegisteredQueueSettings, WorkspaceStoreError>
-    where
-        F: FnOnce(&mut Self),
-    {
-        self.ensure_live_binding()?;
+        command: ClaimRecoveryLease,
+    ) -> Result<crate::RecoveryLeaseClaimResult, WorkspaceStoreError> {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let workspace = query_workspace_row(&transaction)?
-            .ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)
-            .and_then(decode_workspace)?;
-        let registered = workspace_queue_settings::replace(
-            &transaction,
-            workspace.id(),
-            settings,
-            expected_revision,
-            observed_at,
-        )?;
-        ensure_live_paths(WorkspaceLiveBinding {
-            state_root: &self.state_root,
-            state_root_identity: self.state_root_identity,
-            workspace_root: &self.workspace_root,
-            root_fingerprint: self.root_fingerprint,
-            database_path: &self.path,
-            database_identity: self.database_identity,
-            wal_identity: self.wal_identity,
-            shm_identity: self.shm_identity,
-        })?;
-        transaction.commit().map_err(|source| {
-            WorkspaceStoreError::WorkspaceQueueSettingsCommittedUnconfirmed {
-                source: Box::new(source.into()),
-            }
-        })?;
-        after_commit(self);
-        self.ensure_live_binding()
-            .and_then(|()| self.capture_sidecar_identities())
-            .and_then(|()| self.ensure_live_binding())
-            .map_err(
-                |source| WorkspaceStoreError::WorkspaceQueueSettingsCommittedUnconfirmed {
-                    source: Box::new(source),
-                },
-            )?;
-        Ok(registered)
-    }
-
-    /// Read only the optional queue preference from an existing Workspace
-    /// state database. Historical v30/v31/v32 schemas are validated using
-    /// their exact shape and return `None`; no schema migration or row insert
-    /// occurs on this observational path.
-    pub fn inspect_queue_settings_live_read_only(
-        layout: &ExistingWorkspaceStateLayout,
-    ) -> Result<Option<RegisteredQueueSettings>, WorkspaceStoreError> {
-        Self::inspect_metadata_live_read_only(layout, |connection, workspace_id, shape| {
-            if shape.includes_queue_settings() {
-                workspace_queue_settings::get(connection, workspace_id).map_err(Into::into)
-            } else {
-                Ok(None)
-            }
-        })
-    }
-
-    /// Read the current Workspace recovery-maintenance lease without opening
-    /// a write-capable connection or consulting a historical schema's missing
-    /// recovery table. This operation never migrates, initializes, or writes
-    /// semantic rows. With an existing WAL/SHM pair SQLite may update shared
-    /// memory read marks; source identities remain fenced. A missing pair uses
-    /// the immutable no-sidecar path.
-    pub fn inspect_recovery_maintenance_lease_live_read_only(
-        layout: &ExistingWorkspaceStateLayout,
-    ) -> Result<RecoveryMaintenanceLease, WorkspaceStoreError> {
-        Self::inspect_metadata_live_read_only_with_recovery(
-            layout,
-            false,
-            |connection, workspace_id, shape| {
-                if shape != WorkspaceSchemaShape::Current {
-                    return Err(WorkspaceStoreError::OutdatedSchema {
-                        actual: shape.version(),
-                        current: CURRENT_SCHEMA_VERSION,
-                    });
-                }
-                workspace_recovery::get(connection, workspace_id).map_err(Into::into)
-            },
-        )
-    }
-
-    /// Discover unfinished cleanup without migration, inserts, or sidecar creation.
-    pub fn inspect_pending_goal_deletions_live_read_only(
-        layout: &ExistingWorkspaceStateLayout,
-        limit: u32,
-    ) -> Result<crate::GoalDeletionPendingInventory, WorkspaceStoreError> {
-        if !(1..=32).contains(&limit) {
-            return Err(
-                workspace_goal_deletion::GoalDeletionStoreError::PendingCleanupLimitInvalid {
-                    actual: limit,
-                    maximum: 32,
-                }
-                .into(),
-            );
-        }
-        Self::inspect_metadata_live_read_only(layout, |connection, workspace_id, shape| {
-            if shape.includes_assignments_and_deletion() {
-                workspace_goal_deletion::list_pending_cleanup(connection, workspace_id, limit)
-                    .map_err(Into::into)
-            } else {
-                Ok(crate::GoalDeletionPendingInventory::default())
-            }
-        })
-    }
-
-    fn inspect_metadata_live_read_only<T, F>(
-        layout: &ExistingWorkspaceStateLayout,
-        read: F,
-    ) -> Result<T, WorkspaceStoreError>
-    where
-        F: Fn(&Connection, WorkspaceId, WorkspaceSchemaShape) -> Result<T, WorkspaceStoreError>,
-    {
-        Self::inspect_metadata_live_read_only_with_recovery(layout, true, read)
-    }
-
-    fn inspect_metadata_live_read_only_with_recovery<T, F>(
-        layout: &ExistingWorkspaceStateLayout,
-        validate_recovery_lease: bool,
-        read: F,
-    ) -> Result<T, WorkspaceStoreError>
-    where
-        F: Fn(&Connection, WorkspaceId, WorkspaceSchemaShape) -> Result<T, WorkspaceStoreError>,
-    {
-        let root_fingerprint = layout
-            .root_fingerprint()
-            .map_err(|source| WorkspaceStoreError::LayoutFingerprintObservation { source })?;
-        let _state_gate =
-            WorkspaceStateSharedGate::acquire(layout.workspace_root(), root_fingerprint)
-                .map_err(WorkspaceStoreError::StateGate)?;
-        let database_path = layout.database_path();
-        let mut last_retryable = None;
-        for _ in 0..LIVE_IDENTITY_RETRY_LIMIT {
-            match Self::inspect_metadata_live_read_only_once(layout, validate_recovery_lease, &read)
-            {
-                Ok(settings) => return Ok(settings),
-                Err(error) if is_retryable_live_identity_error(&error, &database_path) => {
-                    last_retryable = Some(error);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Err(
-            last_retryable.unwrap_or_else(|| WorkspaceStoreError::DatabasePathInvariant {
-                path: database_path,
-                detail: "live metadata retry budget was unexpectedly empty",
-            }),
-        )
-    }
-
-    fn inspect_metadata_live_read_only_once<T, F>(
-        layout: &ExistingWorkspaceStateLayout,
-        validate_recovery_lease: bool,
-        read: &F,
-    ) -> Result<T, WorkspaceStoreError>
-    where
-        F: Fn(&Connection, WorkspaceId, WorkspaceSchemaShape) -> Result<T, WorkspaceStoreError>,
-    {
-        let database = ReadOnlyDoctorDatabase::open_live(layout)?;
-        database.ensure_live_observation()?;
-        let transaction = database.connection.unchecked_transaction()?;
-
-        let ownership = match inspect_database(&transaction) {
-            Ok(ownership) => ownership,
-            Err(WorkspaceStoreError::UnsupportedSchemaVersion {
-                actual,
-                maximum_supported,
-            }) => {
-                return Err(WorkspaceStoreError::UnsupportedForReadOnly {
-                    actual,
-                    maximum_supported,
-                });
-            }
-            Err(error) => return Err(error),
-        };
-        let shape = read_only_schema_shape(ownership)?;
-
-        validate_schema_shape_for_version(&transaction, shape)?;
-        let workspace = query_workspace_row(&transaction)?
-            .ok_or(WorkspaceStoreError::WorkspaceIdentityMissing)
-            .and_then(decode_workspace)?;
-        validate_existing_workspace_binding_for_shape(
-            &transaction,
-            &workspace,
-            layout,
-            &database.root_binding,
-            shape,
-        )?;
-        if validate_recovery_lease {
-            let _recovery_lease = workspace_recovery::get(&transaction, workspace.id())?;
-        }
-        let settings = read(&transaction, workspace.id(), shape)?;
+        let result = workspace_recovery::claim(&transaction, &command)?;
         transaction.commit()?;
-        database.ensure_live_observation()?;
-        Ok(settings)
+        Ok(result)
+    }
+
+    /// Release a seeded recovery-maintenance lease.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn release_recovery_maintenance_lease(
+        &mut self,
+        command: ReleaseRecoveryLease,
+    ) -> Result<RecoveryMaintenanceLease, WorkspaceStoreError> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let lease = workspace_recovery::release(&transaction, &command)?;
+        transaction.commit()?;
+        Ok(lease)
     }
 
     /// Read the durable Workspace recovery-maintenance lease.
@@ -1429,229 +1208,6 @@ impl WorkspaceStore {
         let lease = workspace_recovery::get(&self.connection, workspace.id())?;
         self.ensure_live_binding()?;
         Ok(lease)
-    }
-
-    /// Claim or classify the Workspace recovery-maintenance lease.
-    ///
-    /// The decision and, for `Acquired`, the compare-and-swap are performed in
-    /// one short IMMEDIATE transaction. `Busy` and `ClaimConflict` return an
-    /// unchanged lease snapshot and do not update any semantic state.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn claim_recovery_maintenance_lease<C>(
-        &mut self,
-        command: C,
-    ) -> Result<crate::RecoveryLeaseClaimResult, WorkspaceStoreError>
-    where
-        C: Borrow<ClaimRecoveryLease>,
-    {
-        self.claim_recovery_maintenance_lease_with_hook(command, |_| {})
-    }
-
-    /// Claim the Workspace recovery-maintenance lease.
-    ///
-    /// The clock is sampled after the IMMEDIATE transaction holds the writer
-    /// lock and immediately before the durable decision. The callback must be a
-    /// bounded time-only observation: no filesystem or network work.
-    pub fn claim_recovery_maintenance_lease_with_clock<F>(
-        &mut self,
-        workspace_id: WorkspaceId,
-        owner_id: RuntimeInstanceId,
-        duration: RecoveryLeaseDurationMillis,
-        clock: F,
-    ) -> Result<crate::RecoveryLeaseClaimResult, WorkspaceStoreError>
-    where
-        F: FnOnce() -> Result<TimestampMillis, WorkspaceStoreError>,
-    {
-        self.claim_recovery_maintenance_lease_with_builder(
-            move || {
-                let observed_at = clock().map_err(|source| {
-                    WorkspaceStoreError::RecoveryLeaseClockObservation {
-                        source: Box::new(source),
-                    }
-                })?;
-                ClaimRecoveryLease::new(workspace_id, owner_id, duration, observed_at).map_err(
-                    |source| WorkspaceStoreError::RecoveryLeaseClockObservation {
-                        source: Box::new(source),
-                    },
-                )
-            },
-            |_| {},
-        )
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn claim_recovery_maintenance_lease_with_hook<C, F>(
-        &mut self,
-        command: C,
-        after_commit: F,
-    ) -> Result<crate::RecoveryLeaseClaimResult, WorkspaceStoreError>
-    where
-        C: Borrow<ClaimRecoveryLease>,
-        F: FnOnce(&mut Self),
-    {
-        let command = *command.borrow();
-        self.claim_recovery_maintenance_lease_with_builder(|| Ok(command), after_commit)
-    }
-
-    fn claim_recovery_maintenance_lease_with_builder<B, F>(
-        &mut self,
-        build_command: B,
-        after_commit: F,
-    ) -> Result<crate::RecoveryLeaseClaimResult, WorkspaceStoreError>
-    where
-        B: FnOnce() -> Result<ClaimRecoveryLease, WorkspaceStoreError>,
-        F: FnOnce(&mut Self),
-    {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let command = build_command()?;
-        let result = workspace_recovery::claim(&transaction, &command)?;
-        ensure_live_paths(WorkspaceLiveBinding {
-            state_root: &self.state_root,
-            state_root_identity: self.state_root_identity,
-            workspace_root: &self.workspace_root,
-            root_fingerprint: self.root_fingerprint,
-            database_path: &self.path,
-            database_identity: self.database_identity,
-            wal_identity: self.wal_identity,
-            shm_identity: self.shm_identity,
-        })?;
-        transaction.commit().map_err(|source| {
-            if result.is_acquired() {
-                WorkspaceStoreError::RecoveryMaintenanceLeaseCommittedUnconfirmed {
-                    source: Box::new(source.into()),
-                }
-            } else {
-                WorkspaceStoreError::Sqlite(source)
-            }
-        })?;
-        after_commit(self);
-        if result.is_acquired() {
-            self.confirm_recovery_maintenance_lease_commit()?;
-        } else {
-            self.ensure_live_binding()?;
-            self.capture_sidecar_identities()?;
-            self.ensure_live_binding()?;
-        }
-        Ok(result)
-    }
-
-    /// Renew a recovery-maintenance lease through exact owner, epoch, and
-    /// revision fencing.
-    pub fn renew_recovery_maintenance_lease<C>(
-        &mut self,
-        command: C,
-    ) -> Result<RecoveryMaintenanceLease, WorkspaceStoreError>
-    where
-        C: Borrow<RenewRecoveryLease>,
-    {
-        self.renew_recovery_maintenance_lease_with_hook(command, |_| {})
-    }
-
-    fn renew_recovery_maintenance_lease_with_hook<C, F>(
-        &mut self,
-        command: C,
-        after_commit: F,
-    ) -> Result<RecoveryMaintenanceLease, WorkspaceStoreError>
-    where
-        C: Borrow<RenewRecoveryLease>,
-        F: FnOnce(&mut Self),
-    {
-        let command = command.borrow();
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let lease = workspace_recovery::renew(&transaction, command)?;
-        ensure_live_paths(WorkspaceLiveBinding {
-            state_root: &self.state_root,
-            state_root_identity: self.state_root_identity,
-            workspace_root: &self.workspace_root,
-            root_fingerprint: self.root_fingerprint,
-            database_path: &self.path,
-            database_identity: self.database_identity,
-            wal_identity: self.wal_identity,
-            shm_identity: self.shm_identity,
-        })?;
-        transaction.commit().map_err(|source| {
-            WorkspaceStoreError::RecoveryMaintenanceLeaseCommittedUnconfirmed {
-                source: Box::new(source.into()),
-            }
-        })?;
-        after_commit(self);
-        self.confirm_recovery_maintenance_lease_commit()?;
-        Ok(lease)
-    }
-
-    /// Release a recovery-maintenance lease through exact owner, epoch, and
-    /// revision fencing.
-    pub fn release_recovery_maintenance_lease<C>(
-        &mut self,
-        command: C,
-    ) -> Result<RecoveryMaintenanceLease, WorkspaceStoreError>
-    where
-        C: Borrow<ReleaseRecoveryLease>,
-    {
-        self.release_recovery_maintenance_lease_with_hook(command, |_| {})
-    }
-
-    fn release_recovery_maintenance_lease_with_hook<C, F>(
-        &mut self,
-        command: C,
-        after_commit: F,
-    ) -> Result<RecoveryMaintenanceLease, WorkspaceStoreError>
-    where
-        C: Borrow<ReleaseRecoveryLease>,
-        F: FnOnce(&mut Self),
-    {
-        let command = command.borrow();
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let lease = workspace_recovery::release(&transaction, command)?;
-        ensure_live_paths(WorkspaceLiveBinding {
-            state_root: &self.state_root,
-            state_root_identity: self.state_root_identity,
-            workspace_root: &self.workspace_root,
-            root_fingerprint: self.root_fingerprint,
-            database_path: &self.path,
-            database_identity: self.database_identity,
-            wal_identity: self.wal_identity,
-            shm_identity: self.shm_identity,
-        })?;
-        transaction.commit().map_err(|source| {
-            WorkspaceStoreError::RecoveryMaintenanceLeaseCommittedUnconfirmed {
-                source: Box::new(source.into()),
-            }
-        })?;
-        after_commit(self);
-        self.confirm_recovery_maintenance_lease_commit()?;
-        Ok(lease)
-    }
-
-    /// Read one bounded typed page while the exact source migration remains frozen.
-    /// No destination transaction or external effect is held across this read.
-    pub fn export_agent_operations(
-        &self,
-        migration_id: Uuid,
-        cursor: crate::AgentOperationsExportCursor,
-    ) -> Result<crate::AgentOperationsExportPage, WorkspaceStoreError> {
-        let workspace = self.workspace()?.id();
-        workspace_agent_migration::ensure_not_delegated(&self.connection)?;
-        let page =
-            workspace_agent_migration::export::export(&self.connection, migration_id, cursor)?;
-        if page.workspace_id() != workspace {
-            return Err(crate::AgentOperationsExportError::WorkspaceMismatch {
-                expected: workspace,
-                actual: page.workspace_id(),
-            }
-            .into());
-        }
-        self.ensure_live_binding()?;
-        Ok(page)
     }
 
     /// Reserve only an effect identity; no active Agent or operational rows are created.
@@ -1969,51 +1525,6 @@ impl WorkspaceStore {
         Ok(entries)
     }
 
-    /// Read one bounded page of the durable semantic event stream. The cursor
-    /// is the last observed monotonically increasing sequence; the result also
-    /// exposes the durable high-water and retention-floor cursors. Pure read.
-    pub fn semantic_events_page(
-        &self,
-        workspace_id: WorkspaceId,
-        after: u64,
-        limit: u32,
-    ) -> Result<crate::SemanticEventPage, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let bound_workspace = self.workspace()?.id();
-        if bound_workspace != workspace_id {
-            return Err(WorkspaceStoreError::SemanticEventsWorkspaceMismatch {
-                expected: bound_workspace,
-                actual: workspace_id,
-            });
-        }
-        let result = workspace_semantic_events::semantic_events_after(
-            &self.connection,
-            workspace_id,
-            after,
-            limit,
-        )?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Read one consistent Workspace snapshot: the durable semantic cursor
-    /// pair plus a bounded Goal/DAG current-state summary, composed inside a
-    /// single read transaction. Pure read; never mutates state.
-    pub fn semantic_snapshot(
-        &self,
-        goal_limit: u32,
-    ) -> Result<crate::WorkspaceSemanticSnapshot, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let workspace_id = self.workspace()?.id();
-        let result = workspace_semantic_events::workspace_semantic_snapshot(
-            &self.connection,
-            workspace_id,
-            goal_limit,
-        )?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
     /// Read the durable source-freeze operation after a retry or uncertain commit.
     pub fn agent_operations_freeze(
         &self,
@@ -2287,17 +1798,6 @@ impl WorkspaceStore {
             )
     }
 
-    fn confirm_recovery_maintenance_lease_commit(&mut self) -> Result<(), WorkspaceStoreError> {
-        self.ensure_live_binding()
-            .and_then(|()| self.capture_sidecar_identities())
-            .and_then(|()| self.ensure_live_binding())
-            .map_err(
-                |source| WorkspaceStoreError::RecoveryMaintenanceLeaseCommittedUnconfirmed {
-                    source: Box::new(source),
-                },
-            )
-    }
-
     /// Read the current durable planning Coordinator for one Activity.
     pub fn get_activity_coordinator(
         &self,
@@ -2549,20 +2049,6 @@ impl WorkspaceStore {
         let report = workspace_diffs::doctor_references(&self.connection)?;
         self.ensure_live_binding()?;
         Ok(report)
-    }
-
-    /// Build a read-only, explicit keep-most-recent retention plan. This never
-    /// changes metadata or artifacts.
-    pub fn plan_diff_retention(
-        &self,
-        keep_recent: DiffRetentionKeepCount,
-        limit: DiffRetentionPlanLimit,
-    ) -> Result<DiffRetentionPlan, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let candidates =
-            workspace_diffs::list_retention_candidates(&self.connection, keep_recent, limit)?;
-        self.ensure_live_binding()?;
-        Ok(DiffRetentionPlan::new(keep_recent, candidates))
     }
 
     /// Mark one Ready text Diff as `PurgePending` before artifact deletion.

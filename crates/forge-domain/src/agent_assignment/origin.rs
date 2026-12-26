@@ -36,12 +36,6 @@ impl AgentAssignmentContinuationOrigin {
         })
     }
 
-    pub const fn cut_id(self) -> Uuid {
-        self.cut
-    }
-    pub const fn transfer_id(self) -> Uuid {
-        self.transfer
-    }
     pub const fn predecessor_id(self) -> AgentAssignmentId {
         self.predecessor
     }

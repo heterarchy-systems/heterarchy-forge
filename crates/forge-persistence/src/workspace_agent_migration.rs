@@ -9,13 +9,6 @@
 //! migrated approval authority cannot fork; consuming an already granted
 //! execution stays live.
 
-pub(crate) mod export;
-pub use export::{
-    AgentOperationsExportCursor, AgentOperationsExportError, AgentOperationsExportPage,
-    AgentOperationsExportRecord, AgentOperationsInboxKey,
-    InboxReceipt as AgentOperationsInboxReceipt, PresenceRow as AgentOperationsPresenceRow,
-};
-
 use crate::schema_sql::normalize_sql;
 use forge_domain::{TimestampMillis, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};

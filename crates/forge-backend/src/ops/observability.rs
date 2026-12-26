@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use forge_control::{ForgeControlClient, ResolvedWorkspaceScope};
 use forge_domain::{
-    ActivityId, ApprovalRequestId, DiffId, DiffListLimit, DiffRetentionKeepCount,
-    RegisteredApprovalRequest, RuntimeInstanceId, TimestampMillis,
+    ActivityId, ApprovalRequestId, DiffId, DiffListLimit, RegisteredApprovalRequest,
+    RuntimeInstanceId, TimestampMillis,
 };
 
 use crate::error::ForgeError;
@@ -337,48 +337,6 @@ pub(super) fn execute_diff_doctor(
         "diff_id": result.evidence().id().into_uuid(),
         "health": super::diff_read::diff_health_json(result.health()),
         "evidence": super::diff_read::diff_evidence_json(result.evidence()),
-    }))
-}
-
-pub(super) fn parse_diff_retention_plan(request_id: Uuid, payload: &Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-        keep_recent: u32,
-    }
-    let body: Body = super::parse_body(payload, "diff.retention_plan payload is invalid")?;
-    let keep_recent = DiffRetentionKeepCount::new(body.keep_recent)
-        .map_err(|_| ForgeError::invalid_input("the retention keep count is out of range"))?;
-    Ok(Command::DiffRetentionPlan {
-        request_id,
-        scope: decode_scope(&body.scope)?,
-        keep_recent,
-    })
-}
-
-pub(super) fn execute_diff_retention_plan(
-    client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
-    keep_recent: DiffRetentionKeepCount,
-) -> Result<Value, ForgeError> {
-    let result = client
-        .plan_diff_retention(forge_control::DiffRetentionPlanRequest {
-            scope: scope.clone(),
-            keep_recent,
-            limit: forge_domain::DiffRetentionPlanLimit::DEFAULT,
-        })
-        .map_err(|error| super::forge_error_of_client(&error))?;
-    let plan = result.plan();
-    let candidates = plan
-        .candidates()
-        .iter()
-        .map(super::diff_read::diff_evidence_json)
-        .collect::<Vec<_>>();
-    Ok(json!({
-        "keep_recent": plan.keep_recent().get(),
-        "candidate_count": candidates.len(),
-        "candidates": candidates,
     }))
 }
 

@@ -8,7 +8,7 @@
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, AgentAssignmentId, AgentAssignmentSummary,
     AgentAssignmentTarget, AgentInstanceId, AgentInstanceRevision, AgentSessionId,
-    AuthenticatedPrincipal, EvaluationClockReading, RegisteredAgentAssignment, TimestampMillis,
+    AuthenticatedPrincipal, RegisteredAgentAssignment, TimestampMillis,
 };
 use forge_persistence::{
     AgentAssignmentOfferSealSnapshot, AgentAssignmentStoreError, WorkspaceStore,
@@ -16,10 +16,7 @@ use forge_persistence::{
 };
 
 use crate::agent_session::AgentSessionResolveRequest;
-use crate::{
-    ControlError, ControlErrorCode, EvaluationEvidenceService, ForgeControl, GoalDeletionAuthority,
-    ResolvedWorkspaceScope,
-};
+use crate::{ControlError, ControlErrorCode, ForgeControl, ResolvedWorkspaceScope};
 
 pub const MAX_ASSIGNMENT_LIST_RESULTS: u32 = 32;
 
@@ -42,15 +39,14 @@ pub struct AgentAssignmentMutationRequest {
 }
 
 /// Exact Workspace/Activity key used to permanently seal or read back future
-/// admission for one Assignment ID. HTTP adapters must always choose the
-/// Coordinator authority variant; only native Rust callers may choose local.
+/// admission for one Assignment ID.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentAssignmentOfferSealRequest {
     pub scope: ResolvedWorkspaceScope,
     pub activity_id: ActivityId,
     pub assignment_id: AgentAssignmentId,
-    pub authority: GoalDeletionAuthority,
+    pub coordinator: ActivityCoordinatorActor,
     pub observed_at: TimestampMillis,
 }
 
@@ -60,14 +56,14 @@ impl AgentAssignmentOfferSealRequest {
         scope: ResolvedWorkspaceScope,
         activity_id: ActivityId,
         assignment_id: AgentAssignmentId,
-        authority: GoalDeletionAuthority,
+        coordinator: ActivityCoordinatorActor,
         observed_at: TimestampMillis,
     ) -> Self {
         Self {
             scope,
             activity_id,
             assignment_id,
-            authority,
+            coordinator,
             observed_at,
         }
     }
@@ -96,10 +92,23 @@ impl ForgeControl {
     pub(crate) fn agent_assignment_mutate(
         &self,
         request: &AgentAssignmentMutationRequest,
+        destination_id: uuid::Uuid,
         admitted_at: TimestampMillis,
     ) -> Result<RegisteredAgentAssignment, ControlError> {
         let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         self.authenticate_assignment_mutation(&scope, &store, &request.mutation)?;
+        if matches!(
+            request.mutation,
+            AgentAssignmentMutation::Submit(_)
+                | AgentAssignmentMutation::Accept(_)
+                | AgentAssignmentMutation::Reject(_)
+        ) && store
+            .agent_operations_delegation()
+            .map_err(map_assignment_store_error)?
+            .is_some_and(|delegation| delegation.destination_id() != destination_id)
+        {
+            return Err(ControlError::new(ControlErrorCode::AgentConflict));
+        }
         let result = match &request.mutation {
             AgentAssignmentMutation::Offer(command) => {
                 store.offer_agent_assignment(command, admitted_at)
@@ -129,69 +138,6 @@ impl ForgeControl {
         Ok(result)
     }
 
-    /// Submit or review an assignment while attaching trusted source timing in
-    /// the same persistence transaction. Existing actor/session admission and
-    /// the descriptive command timestamp remain unchanged.
-    pub(crate) fn agent_assignment_mutate_with_source_clock<C>(
-        &self,
-        request: &AgentAssignmentMutationRequest,
-        service: EvaluationEvidenceService,
-        admitted_at: TimestampMillis,
-        sample_clock: C,
-    ) -> Result<RegisteredAgentAssignment, ControlError>
-    where
-        C: FnOnce() -> EvaluationClockReading,
-    {
-        if service.backend_id().into_uuid().is_nil() || service.destination_id().is_nil() {
-            return Err(ControlError::new(ControlErrorCode::AgentConflict));
-        }
-        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
-        self.authenticate_assignment_mutation(&scope, &store, &request.mutation)?;
-        if store
-            .agent_operations_delegation()
-            .map_err(map_assignment_store_error)?
-            .is_some_and(|delegation| delegation.destination_id() != service.destination_id())
-        {
-            return Err(ControlError::new(ControlErrorCode::AgentConflict));
-        }
-        let assignment = match &request.mutation {
-            AgentAssignmentMutation::Submit(command) => store
-                .submit_agent_assignment_with_source_clock(
-                    command,
-                    admitted_at,
-                    service.backend_id(),
-                    sample_clock,
-                )
-                .map(|outcome| outcome.assignment().clone()),
-            AgentAssignmentMutation::Accept(command) => store
-                .accept_agent_assignment_with_source_clock(
-                    command,
-                    admitted_at,
-                    service.backend_id(),
-                    sample_clock,
-                )
-                .map(|outcome| outcome.assignment().clone()),
-            AgentAssignmentMutation::Reject(command) => store
-                .reject_agent_assignment_with_source_clock(
-                    command,
-                    admitted_at,
-                    service.backend_id(),
-                    sample_clock,
-                )
-                .map(|outcome| outcome.assignment().clone()),
-            AgentAssignmentMutation::Offer(_)
-            | AgentAssignmentMutation::Claim(_)
-            | AgentAssignmentMutation::Cancel(_)
-            | AgentAssignmentMutation::AcknowledgeCancellation(_)
-            | AgentAssignmentMutation::Interrupt { .. } => {
-                return Err(ControlError::new(ControlErrorCode::InvalidInput));
-            }
-        }
-        .map_err(map_assignment_source_store_error)?;
-        self.confirm_scope_write(&scope, &store)?;
-        Ok(assignment)
-    }
-
     /// Install or exactly replay one permanent offer seal, then return the
     /// current global Assignment observation in the same `SQLite` transaction.
     pub fn agent_assignment_offer_seal(
@@ -199,25 +145,16 @@ impl ForgeControl {
         request: &AgentAssignmentOfferSealRequest,
     ) -> Result<AgentAssignmentOfferSealSnapshot, ControlError> {
         let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
-        let snapshot = match request.authority {
-            GoalDeletionAuthority::LocalOperator => store.seal_agent_assignment_offer_local(
+        self.prove_coordinator_session(request.coordinator)?;
+        let snapshot = store
+            .seal_agent_assignment_offer_authorized(
                 scope.workspace_id(),
                 request.activity_id,
                 request.assignment_id,
+                request.coordinator,
                 request.observed_at,
-            ),
-            GoalDeletionAuthority::Coordinator(actor) => {
-                self.prove_coordinator_session(actor)?;
-                store.seal_agent_assignment_offer_authorized(
-                    scope.workspace_id(),
-                    request.activity_id,
-                    request.assignment_id,
-                    actor,
-                    request.observed_at,
-                )
-            }
-        }
-        .map_err(map_assignment_store_error)?;
+            )
+            .map_err(map_assignment_store_error)?;
         self.confirm_scope_write(&scope, &store)?;
         Ok(snapshot)
     }
@@ -229,24 +166,16 @@ impl ForgeControl {
         request: &AgentAssignmentOfferSealRequest,
     ) -> Result<Option<AgentAssignmentOfferSealSnapshot>, ControlError> {
         let (scope, store) = self.open_exact_workspace(&request.scope)?;
-        let snapshot = match request.authority {
-            GoalDeletionAuthority::LocalOperator => store.get_agent_assignment_offer_seal_local(
+        self.prove_coordinator_session(request.coordinator)?;
+        let snapshot = store
+            .get_agent_assignment_offer_seal_authorized(
                 scope.workspace_id(),
                 request.activity_id,
                 request.assignment_id,
-            ),
-            GoalDeletionAuthority::Coordinator(actor) => {
-                self.prove_coordinator_session(actor)?;
-                store.get_agent_assignment_offer_seal_authorized(
-                    scope.workspace_id(),
-                    request.activity_id,
-                    request.assignment_id,
-                    actor,
-                    request.observed_at,
-                )
-            }
-        }
-        .map_err(map_assignment_store_error)?;
+                request.coordinator,
+                request.observed_at,
+            )
+            .map_err(map_assignment_store_error)?;
         if !self.committed_scope_matches_with_store(&scope, &store) {
             return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
         }
@@ -498,19 +427,12 @@ fn map_assignment_store_error(error: WorkspaceStoreError) -> ControlError {
             | WorkspaceStoreError::AgentAssignment(
                 AgentAssignmentStoreError::OfferSealCommitUnconfirmed { .. }
                     | AgentAssignmentStoreError::OfferCommitUnconfirmed { .. }
+                    | AgentAssignmentStoreError::ResultCommitUnconfirmed { .. }
             )
     ) {
         return ControlError::committed();
     }
     let code = match &error {
-        WorkspaceStoreError::AgentAssignment(AgentAssignmentStoreError::HomeTransfer(source))
-            if matches!(
-                source.as_ref(),
-                forge_persistence::HomeTransferStoreError::Fenced { .. }
-            ) =>
-        {
-            ControlErrorCode::HomeTransferFenced
-        }
         WorkspaceStoreError::AgentAssignment(
             AgentAssignmentStoreError::AssignmentNotFound(_)
             | AgentAssignmentStoreError::Agent(_)
@@ -521,7 +443,6 @@ fn map_assignment_store_error(error: WorkspaceStoreError) -> ControlError {
             | AgentAssignmentStoreError::CoordinatorTargetSameAgent
             | AgentAssignmentStoreError::OfferAdmissionSealed { .. }
             | AgentAssignmentStoreError::InvalidOfferSealIdentity
-            | AgentAssignmentStoreError::EvaluationEvidenceObservationRequired { .. }
             | AgentAssignmentStoreError::RevisionConflict
             | AgentAssignmentStoreError::Transition(_)
             | AgentAssignmentStoreError::Focus(_),
@@ -554,20 +475,8 @@ fn map_assignment_store_error(error: WorkspaceStoreError) -> ControlError {
     ControlError::with_source(code, error)
 }
 
-fn map_assignment_source_store_error(error: WorkspaceStoreError) -> ControlError {
-    if matches!(
-        &error,
-        WorkspaceStoreError::EvaluationEvidenceCommittedUnconfirmed { .. }
-            | WorkspaceStoreError::AgentAssignmentCommittedUnconfirmed { .. }
-    ) {
-        return ControlError::committed_with_source(error);
-    }
-    map_assignment_store_error(error)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::map_assignment_store_error;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -584,10 +493,7 @@ mod tests {
         ReviewAgentAssignment, SubmitAgentAssignment, TimestampMillis, WorkspaceId,
         WorkspaceRevision, WorkspaceRoot,
     };
-    use forge_persistence::{
-        AgentAssignmentStoreError, AgentOperationsFreezeRequest, GlobalRegistry, WorkspaceStore,
-        WorkspaceStoreError,
-    };
+    use forge_persistence::{AgentOperationsFreezeRequest, GlobalRegistry, WorkspaceStore};
     use forge_workspace::{LocationService, WorkspaceLocator, WorkspaceStateLayout};
     use sha2::{Digest, Sha256};
     use uuid::Uuid;
@@ -600,24 +506,6 @@ mod tests {
 
     fn id(value: u128) -> Uuid {
         Uuid::from_u128(value)
-    }
-
-    #[test]
-    fn home_assignment_fences_are_conflicts_and_corruption_stays_persistence() {
-        let preparation_id = id(0xA13);
-        let direct = map_assignment_store_error(WorkspaceStoreError::AgentAssignment(
-            AgentAssignmentStoreError::HomeTransfer(Box::new(
-                forge_persistence::HomeTransferStoreError::Fenced { preparation_id },
-            )),
-        ));
-        assert_eq!(direct.code(), ControlErrorCode::HomeTransferFenced);
-
-        let corrupt = map_assignment_store_error(WorkspaceStoreError::AgentAssignment(
-            AgentAssignmentStoreError::HomeTransfer(Box::new(
-                forge_persistence::HomeTransferStoreError::Corrupt("test"),
-            )),
-        ));
-        assert_eq!(corrupt.code(), ControlErrorCode::PersistenceFailure);
     }
 
     fn timestamp(value: i64) -> Result<TimestampMillis, Box<dyn std::error::Error>> {
@@ -864,6 +752,7 @@ mod tests {
         fixture: &mut Fixture,
         assignment_id: AgentAssignmentId,
         target_revision: forge_domain::AgentInstanceRevision,
+        destination_id: Uuid,
     ) -> Result<RegisteredAgentAssignment, Box<dyn std::error::Error>> {
         // The budget is frozen at offer time, before any work happens.
         let offered = fixture.control.agent_assignment_mutate(
@@ -875,6 +764,7 @@ mod tests {
                     target_revision,
                 )?),
             },
+            destination_id,
             timestamp_now()?,
         )?;
         assert_eq!(offered.state(), AgentAssignmentState::Offered);
@@ -900,6 +790,7 @@ mod tests {
                     timestamp(21)?,
                 )),
             },
+            destination_id,
             timestamp_now()?,
         )?;
         assert_eq!(claimed.state(), AgentAssignmentState::Running);
@@ -937,6 +828,7 @@ mod tests {
                     timestamp(22)?,
                 )),
             },
+            destination_id,
             timestamp_now()?,
         )?;
         assert_eq!(submitted.state(), AgentAssignmentState::Submitted);
@@ -1001,18 +893,30 @@ mod tests {
         let assignment_id = AgentAssignmentId::from_uuid(id(0xCA40));
         let target_revision = fixture.target.revision();
         let delegated = install_delegation(&mut fixture)?;
-        let submitted =
-            drive_assignment_to_submitted(&mut fixture, assignment_id, target_revision)?;
+        let submitted = drive_assignment_to_submitted(
+            &mut fixture,
+            assignment_id,
+            target_revision,
+            delegated.destination_id(),
+        )?;
+        let accept = AgentAssignmentMutationRequest {
+            scope: fixture.scope.clone(),
+            mutation: AgentAssignmentMutation::Accept(ReviewAgentAssignment::new(
+                assignment_id,
+                fixture.coordinator,
+                submitted.revision(),
+                timestamp(25)?,
+            )),
+        };
+        let foreign = fixture
+            .control
+            .agent_assignment_mutate(&accept, id(0xF0E1), timestamp_now()?)
+            .err()
+            .ok_or("a foreign destination reviewed a delegated assignment")?;
+        assert_eq!(foreign.code(), ControlErrorCode::AgentConflict);
         let accepted = fixture.control.agent_assignment_mutate(
-            &AgentAssignmentMutationRequest {
-                scope: fixture.scope.clone(),
-                mutation: AgentAssignmentMutation::Accept(ReviewAgentAssignment::new(
-                    assignment_id,
-                    fixture.coordinator,
-                    submitted.revision(),
-                    timestamp(25)?,
-                )),
-            },
+            &accept,
+            delegated.destination_id(),
             timestamp_now()?,
         )?;
         assert_eq!(accepted.state(), AgentAssignmentState::Accepted);
@@ -1101,6 +1005,7 @@ mod tests {
                     fixture.target.revision(),
                 )?),
             },
+            delegated.destination_id(),
             timestamp_now()?,
         )?;
         assert_eq!(offered.state(), AgentAssignmentState::Offered);
@@ -1171,6 +1076,7 @@ mod tests {
                     offered_target_revision,
                 )?),
             },
+            id(0xD001),
             timestamp_now()?,
         )?;
         let claimed = fixture.control.agent_assignment_mutate(
@@ -1191,6 +1097,7 @@ mod tests {
                     timestamp(21)?,
                 )),
             },
+            id(0xD001),
             timestamp_now()?,
         )?;
         assert_eq!(claimed.state(), AgentAssignmentState::Running);
@@ -1246,18 +1153,5 @@ mod tests {
 
         fs::remove_dir_all(fixture.root)?;
         Ok(())
-    }
-
-    #[test]
-    fn evaluation_assignment_observation_required_is_a_pre_mutation_agent_conflict() {
-        let error = WorkspaceStoreError::AgentAssignment(
-            AgentAssignmentStoreError::EvaluationEvidenceObservationRequired {
-                workspace_id: WorkspaceId::from_uuid(id(0xCA50)),
-                assignment_id: AgentAssignmentId::from_uuid(id(0xCA51)),
-            },
-        );
-        let mapped = map_assignment_store_error(error);
-        assert_eq!(mapped.code(), ControlErrorCode::AgentConflict);
-        assert!(!mapped.is_committed());
     }
 }

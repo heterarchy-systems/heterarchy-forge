@@ -33,24 +33,19 @@ mod dag_run;
 mod diff;
 mod doctor;
 mod error;
-mod evaluation_evidence;
 mod execution;
 mod execution_coordinator;
 mod execution_journal;
 mod filesystem;
 mod goal;
-mod goal_deletion;
 mod goal_mutation;
-mod home_transfer;
 mod queue;
 mod recovery;
 mod retention;
-mod semantic_projection;
 mod service;
 mod worker;
 mod workspace_inventory;
 mod workspace_lifecycle;
-mod workspace_queue;
 mod workspace_registration;
 mod workspace_removal;
 mod writer_lease;
@@ -59,7 +54,6 @@ mod writer_lease;
 mod legacy_agent_fixture;
 
 pub use workspace_inventory::{WorkspaceInventory, WorkspaceInventoryEntry};
-pub use workspace_queue::WorkspaceQueueSettingsRequest;
 pub use workspace_registration::{
     WorkspaceRegistrationError, WorkspaceRegistrationOutcome, WorkspaceRegistrationProbe,
     WorkspaceRegistrationRequest, WorkspaceRevalidationReason, probe_workspace_registration,
@@ -87,8 +81,8 @@ pub use agent_coordination::{
 };
 pub use agent_dag::AgentDagPlanCommitRequest;
 pub use agent_operations_migration::{
-    AgentOperationsExportRequest, AgentOperationsFreezeReadRequest,
-    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest,
+    AgentOperationsFreezeReadRequest, AgentOperationsFreezeReleaseRequest,
+    AgentOperationsFreezeRequest,
 };
 pub use agent_session::{
     AgentSessionAuthority, AgentSessionAuthorityFailure, AgentSessionProofRequest,
@@ -151,10 +145,6 @@ pub use error::{
     ControlError, ControlErrorCategory, ControlErrorCode, ControlErrorDetails, ControlErrorView,
     ControlOperationOutcome, ControlRecoveryAction,
 };
-pub use evaluation_evidence::{
-    EvaluationEvidenceOperation, EvaluationEvidenceRequest, EvaluationEvidenceResponse,
-    EvaluationEvidenceService,
-};
 pub use execution_coordinator::{
     ApprovedAgentExecutionRequest, ExecutionStartDisposition, ExecutionStartResult,
     ExecutionWaitHandle, ExecutionWaitParameters, ExecutionWaitResult, ExecutionWaiterId,
@@ -191,28 +181,13 @@ pub use goal::{
     GoalCompletionRequest, GoalContractRevisionRequest, GoalLifecycleAction,
     MAX_GOAL_EVIDENCE_RESULTS,
 };
-pub use goal_deletion::{
-    GoalDeleteIssue, GoalDeleteOutcome, GoalDeletePhase, GoalDeleteRequest, GoalDeletionAuthority,
-    MAX_GOAL_DELETE_GROUPS_PER_CALL,
-};
-pub use heterarchy_orchestration_policy::{QueueCapacity, ServiceClass};
-pub use home_transfer::{
-    HomeTransferSourceCommand, HomeTransferSourceOperation, HomeTransferSourceResponse,
-    HomeTransferSourceService,
-};
-pub use queue::{QueueCapacitySource, QueueConfigError, QueueRuntimeError, QueueStatus};
 pub use recovery::{
-    DurableRecoveryMaintenanceRequest, RecoveryLeaseAcquisition, RecoveryLeaseClaimOperation,
     RecoveryMaintenanceOutcome, RecoveryMaintenanceReport, RecoveryMaintenanceRequest,
 };
 pub use retention::{
     DeleteOrphanDiffArtifactRequest, DeleteOrphanDiffArtifactResult, DiffArtifactDiagnosticEntry,
     DiffArtifactDoctorRequest, DiffArtifactDoctorResult, DiffArtifactOwnershipStatus,
-    DiffPurgeRequest, DiffPurgeResult, DiffRetentionPlanRequest, DiffRetentionPlanResult,
-};
-pub use semantic_projection::{
-    MAX_SNAPSHOT_GOAL_SUMMARIES, SemanticEventsPageRequest, SemanticEventsPageResult,
-    WorkspaceSemanticSnapshotRequest, WorkspaceSemanticSnapshotResult,
+    DiffPurgeRequest, DiffPurgeResult,
 };
 pub use service::{
     ActivityBootstrap, ActivityBootstrapStatus, ActivityLeaseOperation, ActivityOperation,
@@ -252,8 +227,8 @@ pub use forge_domain::{
     ExecutionOutputStream, FileContentHash, FileMutationId, FilePathState, LocationId,
     LocationRevision, RecoveryLeaseDurationMillis, RecoveryLeaseEpoch, RecoveryLeaseRevision,
     RecoveryMaintenanceLease, RegisteredActivity, RegisteredDiffEvidence, RegisteredExecution,
-    RegisteredGoal, ReleaseRecoveryLease, RenewRecoveryLease, RuntimeInstanceId, TimestampMillis,
-    WorkspaceId, WorkspaceRelativePath, WorkspaceRevision,
+    RegisteredGoal, ReleaseRecoveryLease, RuntimeInstanceId, TimestampMillis, WorkspaceId,
+    WorkspaceRelativePath, WorkspaceRevision,
 };
 pub use forge_workspace::{WorkspaceCandidateKind, WorkspaceLocator};
 

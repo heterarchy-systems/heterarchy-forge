@@ -20,13 +20,11 @@ use forge_control::{
 };
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, AgentInstanceId, AgentSessionId,
-    AgentSessionOpenRequestId, AuthenticatedPrincipal, GoalContract, GoalId, GoalObjective,
-    GoalStatement, OpenAgentSession, RegisteredGoal, RuntimeInstanceId, TimestampMillis,
-    WorkspaceId,
+    AgentSessionOpenRequestId, AuthenticatedPrincipal, OpenAgentSession, RuntimeInstanceId,
+    TimestampMillis, WorkspaceId,
 };
 use forge_persistence::GlobalRegistry;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 mod pure_support;
@@ -37,9 +35,6 @@ use pure_support::{
 
 /// Hang-detector ceiling only — never a performance assertion.
 const P99_SANITY_CEILING: Duration = Duration::from_secs(5);
-/// Durable page budget from the product constants; the readback scenario
-/// asserts responses stay within it.
-const MAX_EVENT_PAGE_ROWS: u32 = forge_backend::config::MAX_EVENT_PAGE_ROWS;
 
 struct WorkspaceSlot {
     workspace_root: PathBuf,
@@ -53,24 +48,11 @@ struct WorkspaceSlot {
 struct LoadFixture {
     root: PathBuf,
     workspace: WorkspaceSlot,
-    client: ForgeControlClient,
     worker: ForgeControlWorker,
     execution: ForgeExecutionCoordinator,
     approval: ForgeApprovalCoordinator,
     state: forge_backend::AppState,
     address: SocketAddr,
-}
-
-fn scope_query(slot: &WorkspaceSlot) -> String {
-    let scope = &slot.scope;
-    format!(
-        "workspace={}&workspace_revision={}&location_id={}&location_revision={}&relative_root={}",
-        scope.workspace_id().into_uuid(),
-        scope.workspace_revision().get(),
-        scope.locator().location_id().into_uuid(),
-        scope.locator().expected_revision().get(),
-        scope.locator().relative_root().to_string_lossy(),
-    )
 }
 
 fn open_and_bind_workspace(
@@ -111,7 +93,7 @@ fn open_and_bind_workspace(
     Ok(())
 }
 
-async fn build_fixture(sse_poll: Duration) -> Result<LoadFixture, Box<dyn std::error::Error>> {
+async fn build_fixture() -> Result<LoadFixture, Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!(
         "heterarchy-forge-backend-load-{}-{}",
         std::process::id(),
@@ -160,8 +142,7 @@ async fn build_fixture(sse_poll: Duration) -> Result<LoadFixture, Box<dyn std::e
         SECRET,
         forge_domain::ForgeBackendId::from_uuid(Uuid::from_u128(0xE001)),
         forge_domain::OrchestrationIssuerId::from_uuid(Uuid::from_u128(0xE002)),
-    )?
-    .with_sse_poll_interval(sse_poll);
+    )?;
     let state = assemble(
         config,
         forge_backend::http::BackendClients {
@@ -178,7 +159,6 @@ async fn build_fixture(sse_poll: Duration) -> Result<LoadFixture, Box<dyn std::e
     Ok(LoadFixture {
         root,
         workspace: slot,
-        client,
         worker,
         execution,
         approval,
@@ -214,30 +194,6 @@ async fn post_ok(
         return Err(format!("{op} failed ({status}): {response}").into());
     }
     Ok(response["result"].clone())
-}
-
-async fn get_bytes(
-    address: SocketAddr,
-    path: &str,
-) -> Result<(u16, Vec<u8>), Box<dyn std::error::Error>> {
-    let mut stream = tokio::net::TcpStream::connect(address).await?;
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {SECRET}\r\nConnection: close\r\n\r\n"
-    );
-    stream.write_all(request.as_bytes()).await?;
-    let mut response = Vec::new();
-    stream.read_to_end(&mut response).await?;
-    let text = String::from_utf8_lossy(&response).into_owned();
-    let status = text
-        .split_whitespace()
-        .nth(1)
-        .and_then(|status| status.parse::<u16>().ok())
-        .unwrap_or(0);
-    let body = text
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body.as_bytes().to_vec())
-        .unwrap_or_default();
-    Ok((status, body))
 }
 
 /// rank = ceil(`per_mille` * n / 1000), clamped into 1..=n in the integer
@@ -354,7 +310,7 @@ fn lease_release_payload(slot: &WorkspaceSlot, lease_id: Uuid, revision: i64) ->
 #[ignore = "load measurement; run explicitly with --ignored --nocapture"]
 async fn load_command_roundtrip_percentiles() -> Result<(), Box<dyn std::error::Error>> {
     print_machine_context();
-    let fixture = build_fixture(Duration::from_millis(50)).await?;
+    let fixture = build_fixture().await?;
     let stop = Arc::new(AtomicBool::new(false));
     let rss = spawn_rss_sampler(Arc::clone(&stop), Duration::from_millis(100));
 
@@ -428,100 +384,6 @@ async fn load_command_roundtrip_percentiles() -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-/// S2: SSE delivery latency — real planning writes (`goal_create` through the
-/// control authority) published while one live tail is connected; measures
-/// publish→frame detection, which includes the durable-poll cadence
-/// (50 ms floor in this configuration).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "load measurement; run explicitly with --ignored --nocapture"]
-async fn load_sse_delivery_latency_percentiles() -> Result<(), Box<dyn std::error::Error>> {
-    print_machine_context();
-    let fixture = build_fixture(Duration::from_millis(50)).await?;
-
-    let mut stream = tokio::net::TcpStream::connect(fixture.address).await?;
-    let request = format!(
-        "GET /api/v1/events/stream?{}&after=0 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {SECRET}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
-        scope_query(&fixture.workspace)
-    );
-    stream.write_all(request.as_bytes()).await?;
-
-    // Drain the fixture's replay: the 50 ms poll emits keepalive comments
-    // forever, so the tail never goes quiet — wait for at least one replayed
-    // id frame followed by the first keepalive tick after it.
-    let mut wire = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    let drain_deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if Instant::now() >= drain_deadline {
-            return Err("SSE replay drain exceeded its budget".into());
-        }
-        match tokio::time::timeout(Duration::from_millis(250), stream.read(&mut chunk)).await {
-            Ok(Ok(0) | Err(_)) => return Err("live tail ended during drain".into()),
-            Ok(Ok(read)) => wire.extend_from_slice(&chunk[..read]),
-            Err(_) => {}
-        }
-        let text = String::from_utf8_lossy(&wire);
-        if text.contains("\nid: ")
-            && text
-                .rfind("\nid: ")
-                .is_some_and(|last| text[last..].contains(": keepalive"))
-        {
-            break;
-        }
-    }
-    let mut known_ids = String::from_utf8_lossy(&wire).matches("\nid: ").count();
-    println!("S2-replay-frames-drained: {known_ids}");
-
-    let mut latencies = Vec::new();
-    for round in 0..50 {
-        let started = Instant::now();
-        let goal = RegisteredGoal::create(
-            GoalId::from_uuid(Uuid::now_v7()),
-            fixture.workspace.scope.workspace_id(),
-            fixture.workspace.activity_id,
-            GoalContract::new(
-                GoalObjective::new(format!("Load goal {round}"))?,
-                vec![GoalStatement::new("Publishes durable events".to_owned())?],
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            )?,
-            add_millis(timestamp_now()?, 1)?,
-        );
-        let _ = stage(
-            fixture.client.goal_create(
-                fixture.workspace.scope.clone(),
-                fixture.workspace.actor,
-                goal,
-            ),
-            "S2 goal_create",
-        )?;
-        loop {
-            let mut chunk = [0_u8; 4096];
-            match tokio::time::timeout(Duration::from_millis(250), stream.read(&mut chunk)).await {
-                Ok(Ok(0) | Err(_)) => return Err("live tail ended unexpectedly".into()),
-                Ok(Ok(read)) => {
-                    wire.extend_from_slice(&chunk[..read]);
-                }
-                Err(_) => {}
-            }
-            let seen = String::from_utf8_lossy(&wire).matches("\nid: ").count();
-            if seen > known_ids {
-                known_ids = seen;
-                break;
-            }
-            if started.elapsed() > P99_SANITY_CEILING {
-                return Err("SSE delivery hit the hang-detector ceiling".into());
-            }
-        }
-        latencies.push(started.elapsed().as_micros());
-    }
-    print_percentiles("S2-publish-to-frame(goal_create, poll=50ms)", latencies);
-    fixture.shutdown()?;
-    Ok(())
-}
-
 /// S3: same-Workspace fencing under contention — 16 workers × 25 rounds of
 /// overlapping-scope acquires; every round is either a win (200, released
 /// immediately) or a typed conflict. Measures the critical CAS path under
@@ -530,7 +392,7 @@ async fn load_sse_delivery_latency_percentiles() -> Result<(), Box<dyn std::erro
 #[ignore = "load measurement; run explicitly with --ignored --nocapture"]
 async fn load_same_workspace_fencing_contention() -> Result<(), Box<dyn std::error::Error>> {
     print_machine_context();
-    let fixture = build_fixture(Duration::from_millis(50)).await?;
+    let fixture = build_fixture().await?;
     let stop = Arc::new(AtomicBool::new(false));
     let rss = spawn_rss_sampler(Arc::clone(&stop), Duration::from_millis(100));
 
@@ -630,13 +492,12 @@ async fn load_same_workspace_fencing_contention() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
-/// S4: lease acquire→release cycle latency and durable readback latency with
-/// the page budget asserted against the product constant.
+/// S4: lease acquire→release cycle latency.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "load measurement; run explicitly with --ignored --nocapture"]
-async fn load_lease_cycle_and_readback_latency() -> Result<(), Box<dyn std::error::Error>> {
+async fn load_lease_cycle_latency() -> Result<(), Box<dyn std::error::Error>> {
     print_machine_context();
-    let fixture = build_fixture(Duration::from_millis(50)).await?;
+    let fixture = build_fixture().await?;
     let stop = Arc::new(AtomicBool::new(false));
     let rss = spawn_rss_sampler(Arc::clone(&stop), Duration::from_millis(100));
 
@@ -662,37 +523,6 @@ async fn load_lease_cycle_and_readback_latency() -> Result<(), Box<dyn std::erro
         cycles.push(started.elapsed().as_micros());
     }
     print_percentiles("S4-lease-acquire-release-cycle", cycles);
-
-    let query = scope_query(&fixture.workspace);
-    let mut readbacks = Vec::new();
-    let mut max_page_bytes = 0_usize;
-    for _ in 0..200 {
-        let started = Instant::now();
-        let (status, body) =
-            get_bytes(fixture.address, &format!("/api/v1/events?{query}&after=0")).await?;
-        let elapsed = started.elapsed().as_micros();
-        assert_eq!(
-            status,
-            200,
-            "events page: {}",
-            String::from_utf8_lossy(&body)
-        );
-        let page: Value = serde_json::from_slice(&body)?;
-        let rows = page["result"]["events"]
-            .as_array()
-            .ok_or("events array missing")?
-            .len();
-        assert!(
-            rows <= usize::try_from(MAX_EVENT_PAGE_ROWS)?,
-            "page exceeded the durable budget constant"
-        );
-        max_page_bytes = max_page_bytes.max(body.len());
-        readbacks.push(elapsed);
-    }
-    print_percentiles("S4-events-page-readback", readbacks);
-    println!(
-        "S4-budgets: max_event_page_rows={MAX_EVENT_PAGE_ROWS} max_observed_page_bytes={max_page_bytes}"
-    );
 
     stop.store(true, Ordering::Release);
     println!(

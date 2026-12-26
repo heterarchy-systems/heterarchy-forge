@@ -49,7 +49,7 @@ pub use discovery::{
     WorkspaceDiscoveryReason, WorkspaceKeyResolveError, WorkspaceLocator, WorkspaceLocatorError,
     WorkspaceSignals,
 };
-pub use git_safety::{CheckpointSide, FORGE_GIT_PROGRAM, GitCheckpointStore, GitSafetyError};
+pub use git_safety::{FORGE_GIT_PROGRAM, GitSafetyError};
 pub use node_workspace::{
     DagSettlementJournalState, DagSettlementReceipt, MAX_NODE_WORKSPACE_MANIFEST_DELTA_PATHS,
     NodeWorkspaceCandidateReceipt, NodeWorkspaceCompletedState, NodeWorkspaceCompletionReceipt,
@@ -59,7 +59,7 @@ pub use node_workspace::{
     handoff_verified_node_downstreams_in, inspect_dag_settlement, inspect_node_workspace,
     inspect_node_workspace_candidate_delta, inspect_node_workspace_manifest_delta,
     promote_verified_candidate_manifest_in, provision_node_workspace_in,
-    purge_goal_node_workspaces, seal_node_workspace_candidate_in, settle_dag_revision_workspace,
+    seal_node_workspace_candidate_in, settle_dag_revision_workspace,
     validate_node_workspace_candidate_write_scope, verify_dag_revision_settled,
 };
 pub use root_fingerprint::{

@@ -75,7 +75,6 @@ pub enum ControlErrorCode {
     AgentDagReplayConflict = 1895,
     CoordinatorNotFound = 1896,
     CoordinatorConflict = 1897,
-    HomeTransferFenced = 1899,
     AgentSessionNotFound = 1910,
     AgentSessionClosed = 1911,
     AgentSessionConflict = 1912,
@@ -150,7 +149,6 @@ impl ControlErrorCode {
             Self::AgentDagReplayConflict => "CONTROL_AGENT_DAG_REPLAY_CONFLICT",
             Self::CoordinatorNotFound => "CONTROL_COORDINATOR_NOT_FOUND",
             Self::CoordinatorConflict => "CONTROL_COORDINATOR_CONFLICT",
-            Self::HomeTransferFenced => "CONTROL_HOME_TRANSFER_FENCED",
             Self::AgentSessionNotFound => "CONTROL_AGENT_SESSION_NOT_FOUND",
             Self::AgentSessionClosed => "CONTROL_AGENT_SESSION_CLOSED",
             Self::AgentSessionConflict => "CONTROL_AGENT_SESSION_CONFLICT",
@@ -243,9 +241,6 @@ impl ControlErrorCode {
             }
             Self::CoordinatorNotFound => "the Activity planning Coordinator was not found",
             Self::CoordinatorConflict => "the Activity planning Coordinator fence conflicts",
-            Self::HomeTransferFenced => {
-                "new work is paused while a Home-transfer preparation holds this source"
-            }
             Self::Internal => "the control service encountered an internal failure",
             Self::AgentSessionNotFound => "the issued Agent session was not found",
             Self::AgentSessionClosed => "the Agent session is closed",
@@ -505,8 +500,7 @@ impl ControlErrorCode {
             | Self::AgentFocusConflict
             | Self::AgentDagPlanConflict
             | Self::AgentDagReplayConflict
-            | Self::CoordinatorConflict
-            | Self::HomeTransferFenced => ControlErrorCategory::RevisionConflict,
+            | Self::CoordinatorConflict => ControlErrorCategory::RevisionConflict,
             Self::ActivityLeaseConflict
             | Self::RecoveryLeaseConflict
             | Self::WriterLeaseNotFound
@@ -590,8 +584,7 @@ impl ControlErrorCode {
             | Self::AgentFocusConflict
             | Self::AgentDagPlanConflict
             | Self::CoordinatorNotFound
-            | Self::CoordinatorConflict
-            | Self::HomeTransferFenced => ControlRecoveryAction::RefreshWork,
+            | Self::CoordinatorConflict => ControlRecoveryAction::RefreshWork,
             Self::FileNotFound | Self::FileConflict => ControlRecoveryAction::ReadSource,
             Self::ActivityLeaseConflict
             | Self::RecoveryLeaseConflict

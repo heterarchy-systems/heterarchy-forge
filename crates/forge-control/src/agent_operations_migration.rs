@@ -6,8 +6,8 @@
 //! existing `WorkspaceStore` authority.
 
 use forge_persistence::{
-    AgentOperationsExportPage, AgentOperationsFreeze, AgentOperationsFreezeState,
-    AgentOperationsMigrationError, WorkspaceStore, WorkspaceStoreError,
+    AgentOperationsFreeze, AgentOperationsFreezeState, AgentOperationsMigrationError,
+    WorkspaceStore, WorkspaceStoreError,
 };
 use uuid::Uuid;
 
@@ -16,8 +16,8 @@ use crate::{ControlError, ControlErrorCode, ForgeControl, ResolvedWorkspaceScope
 const MAX_FREEZE_REVISION: u64 = i64::MAX as u64;
 
 pub use forge_wire::control::{
-    AgentOperationsExportRequest, AgentOperationsFreezeReadRequest,
-    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest,
+    AgentOperationsFreezeReadRequest, AgentOperationsFreezeReleaseRequest,
+    AgentOperationsFreezeRequest,
 };
 
 impl ForgeControl {
@@ -62,27 +62,6 @@ impl ForgeControl {
             return Err(agent_conflict());
         }
         Ok(result)
-    }
-
-    /// Read one bounded source page under the exact frozen migration identity.
-    pub fn agent_operations_export(
-        &self,
-        request: &AgentOperationsExportRequest,
-    ) -> Result<AgentOperationsExportPage, ControlError> {
-        validate_identity(request.migration_id, request.destination_id)?;
-        let (scope, store) = open_migration_scope(self, &request.scope)?;
-        let page = store
-            .export_agent_operations(request.migration_id, request.cursor)
-            .map_err(map_store_error)?;
-        if page.workspace_id() != scope.workspace_id()
-            || page.migration_id() != request.migration_id
-            || page.destination_id() != request.destination_id
-            || page.requested_cursor() != request.cursor
-        {
-            return Err(agent_conflict());
-        }
-        self.confirm_agent_read(&scope, &store)?;
-        Ok(page)
     }
 
     /// Release one source freeze with exact compare-and-set semantics.  The
@@ -160,7 +139,6 @@ fn map_store_error(error: WorkspaceStoreError) -> ControlError {
     }
     match error {
         WorkspaceStoreError::AgentOperationsMigration(source) => map_migration_error(source),
-        WorkspaceStoreError::AgentOperationsExport(source) => map_export_error(source),
         other => crate::service::map_store_error(other),
     }
 }
@@ -189,32 +167,5 @@ fn map_migration_error(error: AgentOperationsMigrationError) -> ControlError {
         | AgentOperationsMigrationError::DamagedSchema(_)
         | AgentOperationsMigrationError::CorruptRecord(_) => ControlErrorCode::PersistenceFailure,
     };
-    ControlError::with_source(code, error)
-}
-
-#[allow(
-    clippy::match_same_arms,
-    reason = "Migration errors retain a separate source remapping below."
-)]
-fn map_export_error(error: forge_persistence::AgentOperationsExportError) -> ControlError {
-    let code = match &error {
-        forge_persistence::AgentOperationsExportError::Migration(_) => {
-            ControlErrorCode::PersistenceFailure
-        }
-        forge_persistence::AgentOperationsExportError::Released(_)
-        | forge_persistence::AgentOperationsExportError::WorkspaceMismatch { .. }
-        | forge_persistence::AgentOperationsExportError::InvalidPage(_) => {
-            ControlErrorCode::AgentConflict
-        }
-        forge_persistence::AgentOperationsExportError::Sqlite(_)
-        | forge_persistence::AgentOperationsExportError::Agents(_)
-        | forge_persistence::AgentOperationsExportError::Events(_)
-        | forge_persistence::AgentOperationsExportError::Coordinators(_) => {
-            ControlErrorCode::PersistenceFailure
-        }
-    };
-    if let forge_persistence::AgentOperationsExportError::Migration(source) = error {
-        return map_migration_error(source);
-    }
     ControlError::with_source(code, error)
 }

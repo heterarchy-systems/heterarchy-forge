@@ -148,14 +148,6 @@ pub(crate) fn begin_execution_in_transaction(
     transaction: &Transaction<'_>,
     command: &BeginExecution,
 ) -> Result<BeginExecutionRecord, ExecutionStoreError> {
-    if crate::workspace_goal_deletion::artifact_identity_is_pending(
-        transaction,
-        crate::workspace_goal_deletion::GoalDeletionArtifactIdentity::GeneratedPackage(
-            command.id(),
-        ),
-    )? {
-        return Err(ExecutionStoreError::IdentityConflict);
-    }
     if let Some(record) = get_execution_tx(transaction, command.id())? {
         if begin_matches(&record, command) {
             if let Some(provenance) = record.provenance() {
@@ -172,22 +164,6 @@ pub(crate) fn begin_execution_in_transaction(
             });
         }
         return Err(ExecutionStoreError::IdentityConflict);
-    }
-    if let Some(provenance) = command.provenance() {
-        crate::workspace_home_transfers::guards::ensure_actor_open(
-            transaction,
-            command.workspace_id(),
-            provenance.agent_id(),
-            provenance.session_id(),
-        )
-        .map_err(|error| ExecutionStoreError::HomeTransfer(Box::new(error)))?;
-    } else {
-        crate::workspace_home_transfers::guards::ensure_activity_open(
-            transaction,
-            command.workspace_id(),
-            command.activity_id(),
-        )
-        .map_err(|error| ExecutionStoreError::HomeTransfer(Box::new(error)))?;
     }
     let activity: Option<(Vec<u8>, i64)> = transaction
         .query_row(
@@ -1578,8 +1554,6 @@ pub(crate) fn get_execution_tx(
 
 #[derive(Debug, Error)]
 pub enum ExecutionStoreError {
-    #[error(transparent)]
-    HomeTransfer(#[from] Box<crate::HomeTransferStoreError>),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]

@@ -32,8 +32,6 @@ const RESERVATIONS_TABLE_SQL: &str = "CREATE TABLE agent_binding_reservations (r
 /// reservation.
 #[derive(Debug, Error)]
 pub enum AgentBindingReservationError {
-    #[error(transparent)]
-    HomeTransfer(#[from] Box<crate::HomeTransferStoreError>),
     #[error("Agent binding reservation request identity is nil")]
     InvalidRequestId,
     #[error("Agent binding reservation Activity identity is nil")]
@@ -281,12 +279,6 @@ fn ensure_fresh_reservation_identity_available(
     freeze: &AgentOperationsFreeze,
     request: &AgentBindingReservationRequest,
 ) -> Result<(), AgentBindingReservationError> {
-    crate::workspace_home_transfers::guards::ensure_session_open(
-        connection,
-        freeze.workspace_id(),
-        request.session_id(),
-    )
-    .map_err(|error| AgentBindingReservationError::HomeTransfer(Box::new(error)))?;
     if exists_agent_id(connection, request.agent_id())? {
         return Err(AgentBindingReservationError::AgentIdConflict(
             request.agent_id(),

@@ -11,18 +11,12 @@ use thiserror::Error;
 
 pub use forge_wire::{FORGE_API_VERSION, MAX_BODY_BYTES};
 
-/// Maximum semantic event page size (`1..=64` rows).
-pub const MAX_EVENT_PAGE_ROWS: u32 = 64;
-
 /// Default command bridge deadline. Commands admitted to the bridge that hit
 /// this deadline return `UNKNOWN_OUTCOME`; the bridge worker may still finish
 /// the synchronous control call and its durable effect.
 pub const DEFAULT_COMMAND_DEADLINE: Duration = Duration::from_secs(30);
 
-/// Default live-tail polling cadence over the durable semantic event table.
-pub const DEFAULT_SSE_POLL_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Maximum admitted connection tasks, including idle sockets and SSE.
+/// Maximum admitted connection tasks, including idle sockets.
 /// The accept loop may hold one extra transient socket while rejecting it.
 pub const DEFAULT_HTTP_CONNECTION_LIMIT: usize = 128;
 /// Absolute deadline for acquiring headers and, separately, a request body.
@@ -41,9 +35,7 @@ pub struct BackendConfig {
     issuer: forge_domain::OrchestrationIssuerId,
     issuer_auth: crate::auth::IssuerAuth,
     command_deadline: Duration,
-    sse_poll_interval: Duration,
     max_inflight_commands: usize,
-    max_sse_subscribers: usize,
     bridge_workers: usize,
     http_connection_limit: usize,
     http_input_deadline: Duration,
@@ -59,7 +51,6 @@ impl std::fmt::Debug for BackendConfig {
             .field("issuer", &self.issuer)
             .field("command_deadline", &self.command_deadline)
             .field("max_inflight_commands", &self.max_inflight_commands)
-            .field("max_sse_subscribers", &self.max_sse_subscribers)
             .field("bridge_workers", &self.bridge_workers)
             .field("http_connection_limit", &self.http_connection_limit)
             .field("http_input_deadline", &self.http_input_deadline)
@@ -92,9 +83,7 @@ impl BackendConfig {
             issuer,
             issuer_auth: crate::auth::IssuerAuth::new(&bearer_secret),
             command_deadline: DEFAULT_COMMAND_DEADLINE,
-            sse_poll_interval: DEFAULT_SSE_POLL_INTERVAL,
             max_inflight_commands: 64,
-            max_sse_subscribers: 64,
             bridge_workers: 2,
             http_connection_limit: DEFAULT_HTTP_CONNECTION_LIMIT,
             http_input_deadline: DEFAULT_HTTP_INPUT_DEADLINE,
@@ -130,21 +119,8 @@ impl BackendConfig {
         self.command_deadline
     }
 
-    pub fn with_sse_poll_interval(mut self, interval: Duration) -> Self {
-        self.sse_poll_interval = interval.max(Duration::from_millis(50));
-        self
-    }
-
-    pub(crate) const fn sse_poll_interval(&self) -> Duration {
-        self.sse_poll_interval
-    }
-
     pub(crate) const fn max_inflight_commands(&self) -> usize {
         self.max_inflight_commands
-    }
-
-    pub(crate) const fn max_sse_subscribers(&self) -> usize {
-        self.max_sse_subscribers
     }
 
     pub(crate) const fn bridge_workers(&self) -> usize {

@@ -2,7 +2,6 @@ mod admission_identity;
 mod binding_rejection;
 mod evaluation_evidence_migration;
 mod home_source_migration;
-mod home_source_owner;
 mod native_closure;
 mod recovery_maintenance;
 mod recovery_runs;
@@ -13,7 +12,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Barrier, mpsc};
+use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,10 +24,9 @@ use forge_domain::{
     DagNodeObjective, DagNodeOrdinal, DagNodeTitle, DagRevision, DagRevisionId, DagRevisionNumber,
     EstablishWorkspace, GoalContract, GoalId, GoalNodeAttribution, GoalObjective, GoalStatement,
     GoalWorkAttribution, LocationId, ReconcileExpiredActivities, RecoveryLeaseDurationMillis,
-    RecoveryLeaseTransitionError, RegisteredActivity, RegisteredDagNode, RegisteredGoal,
-    ReleaseActivityLease, RenewActivityLease, RuntimeInstanceId, SourceWriteAuthority,
-    TimestampMillis, WorkspaceId, WorkspaceRelativePath, WorkspaceRevision, WorkspaceRoot,
-    WriterLeaseId, WriterLeaseRevision,
+    RegisteredActivity, RegisteredDagNode, RegisteredGoal, ReleaseActivityLease,
+    RenewActivityLease, RuntimeInstanceId, SourceWriteAuthority, TimestampMillis, WorkspaceId,
+    WorkspaceRelativePath, WorkspaceRevision, WorkspaceRoot, WriterLeaseId, WriterLeaseRevision,
 };
 use rusqlite::{Connection, ErrorCode, TransactionBehavior, params};
 use uuid::Uuid;
@@ -84,8 +82,8 @@ use super::{
     WorkspaceDoctorOutcome, WorkspaceSchemaShape, WorkspaceStateRemovalBlocker, WorkspaceStore,
     WorkspaceStoreError, validate_doctor_snapshot_size, validate_schema_shape_for_version,
 };
+use crate::RecoveryLeaseClaimStatus;
 use crate::workspace_goals;
-use crate::{RecoveryLeaseClaimStatus, RecoveryStoreError};
 use forge_workspace::{FORGE_GIT_PROGRAM, WorkspaceStateExclusiveGate, WorkspaceStateLayout};
 
 fn unique_root(label: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -321,35 +319,6 @@ fn store_with_activity(
         timestamp(2)?,
     ))?;
     Ok((root, layout, store, activity.id()))
-}
-
-fn install_recovery_commit_failure_guard(
-    store: &WorkspaceStore,
-) -> Result<(), Box<dyn std::error::Error>> {
-    store.connection.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         CREATE TEMP TABLE recovery_commit_guard_parent (
-             id INTEGER PRIMARY KEY
-         );
-         CREATE TEMP TABLE recovery_commit_guard_child (
-             parent_id INTEGER REFERENCES recovery_commit_guard_parent(id)
-                 DEFERRABLE INITIALLY DEFERRED
-         );
-         CREATE TEMP TRIGGER recovery_commit_guard
-         AFTER UPDATE ON recovery_maintenance
-         BEGIN
-             INSERT INTO recovery_commit_guard_child(parent_id) VALUES (99);
-         END;",
-    )?;
-    Ok(())
-}
-
-fn assert_recovery_commit_unknown<T>(outcome: Result<T, WorkspaceStoreError>) {
-    assert!(matches!(
-        outcome,
-        Err(WorkspaceStoreError::RecoveryMaintenanceLeaseCommittedUnconfirmed { source })
-            if matches!(source.as_ref(), WorkspaceStoreError::Sqlite(_))
-    ));
 }
 
 fn journal_execution_fixture(
@@ -781,71 +750,6 @@ fn journal_binding_rejects_old_schema_without_migration() -> Result<(), Box<dyn 
 }
 
 #[test]
-fn queue_settings_post_commit_binding_failure_requires_readback()
--> Result<(), Box<dyn std::error::Error>> {
-    let (root, layout, mut store, _) = store_with_activity("queue-commit-unknown")?;
-    let original_identity = store.database_identity;
-    let settings = crate::QueueSettings::new(heterarchy_orchestration_policy::QueueCapacity::C64);
-    let outcome =
-        store.replace_workspace_queue_settings_with_hook(settings, None, timestamp(3)?, |store| {
-            store.database_identity.inode ^= 1;
-        });
-    assert!(matches!(
-        outcome,
-        Err(WorkspaceStoreError::WorkspaceQueueSettingsCommittedUnconfirmed { .. })
-    ));
-    store.database_identity = original_identity;
-    drop(store);
-    let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-        .ok_or("missing Workspace after committed preference")?;
-    let reopened = WorkspaceStore::open_existing(&existing)?;
-    let observed = reopened
-        .get_workspace_queue_settings()?
-        .ok_or("committed row missing")?;
-    assert_eq!(observed.settings(), settings);
-    assert_eq!(observed.revision(), crate::QueueSettingsRevision::INITIAL);
-    drop(reopened);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn queue_settings_sqlite_commit_failure_preserves_unknown_outcome()
--> Result<(), Box<dyn std::error::Error>> {
-    let (root, _layout, mut store, _) = store_with_activity("queue-sqlite-commit-unknown")?;
-    store.connection.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         CREATE TEMP TABLE queue_commit_guard_parent (
-             id INTEGER PRIMARY KEY
-         );
-         CREATE TEMP TABLE queue_commit_guard_child (
-             parent_id INTEGER REFERENCES queue_commit_guard_parent(id)
-                 DEFERRABLE INITIALLY DEFERRED
-         );
-         CREATE TEMP TRIGGER queue_commit_guard
-         AFTER INSERT ON workspace_queue_settings
-         BEGIN
-             INSERT INTO queue_commit_guard_child(parent_id) VALUES (99);
-         END;",
-    )?;
-
-    let outcome = store.replace_workspace_queue_settings(
-        crate::QueueSettings::new(heterarchy_orchestration_policy::QueueCapacity::C32),
-        None,
-        timestamp(3)?,
-    );
-    assert!(matches!(
-        outcome,
-        Err(WorkspaceStoreError::WorkspaceQueueSettingsCommittedUnconfirmed { .. })
-    ));
-    assert_eq!(store.get_workspace_queue_settings()?, None);
-
-    drop(store);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
 fn writer_lease_post_commit_binding_failure_preserves_durable_acquisition()
 -> Result<(), Box<dyn std::error::Error>> {
     let (root, layout, mut store, activity_id) = store_with_activity("lease-commit-unknown")?;
@@ -1111,31 +1015,15 @@ fn goal_creation_watermark_fences_deleted_identity_and_survives_reopen()
     );
     drop(store);
 
-    let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-        .ok_or("Workspace missing before Goal deletion")?;
-    let gate = WorkspaceStateExclusiveGate::acquire(
-        existing.workspace_root(),
-        existing.root_fingerprint()?,
-    )?;
-    let mut deletion = WorkspaceStore::open_goal_deletion(&existing, &gate)?;
-    let request = forge_domain::GoalDeletionRequest::new(
-        forge_domain::GoalDeletionTarget::Goal,
-        goal.workspace_id(),
-        goal.activity_id(),
-        goal.id(),
-        goal.timestamps().created_at(),
-        goal.revision(),
-        None,
-    );
-    let crate::GoalDeletionAdmission::Staged(stage) =
-        deletion.stage_local(request, timestamp(40)?)?
-    else {
-        return Err("SQL-only Goal deletion unexpectedly resumed cleanup".into());
-    };
-    assert!(stage.cleanup_id().is_none());
-    assert!(stage.artifacts().is_empty());
-    drop(deletion);
-    drop(gate);
+    // An older Forge could delete a Goal and leave only its watermark behind.
+    let connection = Connection::open(layout.database_path())?;
+    for table in ["goal_statements", "goal_verification_requirements", "goals"] {
+        connection.execute(
+            &format!("DELETE FROM {table} WHERE goal_id = ?1"),
+            params![goal.id().into_uuid().as_bytes()],
+        )?;
+    }
+    drop(connection);
 
     let existing = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
         .ok_or("Workspace missing after Goal deletion")?;
@@ -1426,108 +1314,6 @@ fn remove_recovery_runs_schema(connection: &Connection) -> Result<(), Box<dyn st
         DROP TABLE IF EXISTS recovery_runs;",
     )?;
     Ok(())
-}
-
-fn seed_assignment_for_offer_seal_migration(
-    store: &mut WorkspaceStore,
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-) -> Result<forge_domain::RegisteredAgentAssignment, Box<dyn std::error::Error>> {
-    let coordinator_agent = migration_test_agent(workspace_id, activity_id, 0xB510)?;
-    let target_agent = migration_test_agent(workspace_id, activity_id, 0xB520)?;
-    for (agent, event_id) in [
-        (&coordinator_agent, Uuid::from_u128(0xB511)),
-        (&target_agent, Uuid::from_u128(0xB521)),
-    ] {
-        crate::legacy_agent_seed::seed_agent(
-            &store.connection,
-            agent,
-            Some(forge_domain::AgentEventId::from_uuid(event_id)),
-        )?;
-    }
-    let coordinator_session = coordinator_agent
-        .session_id()
-        .ok_or("migration Coordinator session missing")?;
-    let binding = store.claim_activity_coordinator(
-        forge_domain::ClaimActivityCoordinator::new(
-            workspace_id,
-            activity_id,
-            coordinator_agent.id(),
-            AuthenticatedPrincipal::TrustedStdio,
-            timestamp(4)?,
-            coordinator_session,
-        ),
-        timestamp(99)?,
-    )?;
-    let coordinator = forge_domain::ActivityCoordinatorActor::new(
-        workspace_id,
-        activity_id,
-        coordinator_agent.id(),
-        binding.revision(),
-        AuthenticatedPrincipal::TrustedStdio,
-        coordinator_session,
-    );
-    let goal = RegisteredGoal::create(
-        GoalId::from_uuid(Uuid::from_u128(0xB530)),
-        workspace_id,
-        activity_id,
-        GoalContract::new(
-            GoalObjective::new("Preserve this Assignment during migration".to_owned())?,
-            vec![GoalStatement::new(
-                "The prior Assignment remains readable".to_owned(),
-            )?],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        )?,
-        timestamp(5)?,
-    );
-    let goal = store.insert_goal(coordinator, &goal, timestamp(99)?)?;
-    let definition = DagNodeDefinition::new(
-        DagNodeId::from_uuid(Uuid::from_u128(0xB531)),
-        DagNodeOrdinal::new(0)?,
-        DagNodeTitle::new("Retained Assignment".to_owned())?,
-        DagNodeObjective::new("Remain durably registered".to_owned())?,
-        vec![DagAcceptanceCriterion::new(
-            "The Assignment row remains".to_owned(),
-        )?],
-    )?;
-    let dag = DagRevision::new(
-        DagRevisionId::from_uuid(Uuid::from_u128(0xB532)),
-        goal.id(),
-        goal.revision(),
-        DagRevisionNumber::INITIAL,
-        None,
-        vec![definition.clone()],
-        Vec::new(),
-        timestamp(6)?,
-    )?;
-    let node = RegisteredDagNode::create(goal.id(), dag.number(), definition, timestamp(6)?);
-    let _ = store.insert_dag_revision(&dag, std::slice::from_ref(&node), &[], None)?;
-    let target = forge_domain::AgentAssignmentTarget::new(
-        target_agent.id(),
-        target_agent
-            .session_id()
-            .ok_or("migration target session missing")?,
-        target_agent.principal(),
-        target_agent.revision(),
-    );
-    let offer = forge_domain::OfferAgentAssignment::new(
-        forge_domain::AgentAssignmentId::from_uuid(Uuid::from_u128(0xB533)),
-        coordinator,
-        target,
-        goal.id(),
-        goal.revision(),
-        goal.timestamps().created_at(),
-        dag.number(),
-        forge_domain::DagHeadRevision::INITIAL,
-        node.id(),
-        node.revision(),
-        None,
-        timestamp(7)?,
-    );
-    Ok(store.offer_agent_assignment(&offer, timestamp(99)?)?)
 }
 
 fn migration_test_agent(
@@ -2609,13 +2395,6 @@ fn outdated_workspace_schemas_are_rejected_without_mutation()
             }) if actual == version
         ));
         assert!(matches!(
-            WorkspaceStore::inspect_recovery_maintenance_lease_live_read_only(&existing),
-            Err(WorkspaceStoreError::OutdatedSchema {
-                actual,
-                current: CURRENT_SCHEMA_VERSION
-            }) if actual == version
-        ));
-        assert!(matches!(
             WorkspaceStore::open_existing(&existing),
             Err(WorkspaceStoreError::OutdatedSchema {
                 actual,
@@ -2638,6 +2417,16 @@ fn outdated_workspace_schemas_are_rejected_without_mutation()
         fs::remove_dir_all(root)?;
     }
     Ok(())
+}
+
+/// Sequence, kind, Goal and revision of one durable semantic event.
+type StoredEvent = (i64, String, Vec<u8>, i64);
+
+fn stored_events(connection: &Connection) -> rusqlite::Result<Vec<StoredEvent>> {
+    connection
+        .prepare("SELECT sequence, event_kind, subject_goal_id, revision FROM semantic_events ORDER BY sequence")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+        .collect()
 }
 
 #[test]
@@ -2666,23 +2455,17 @@ fn goal_transition_appends_monotonic_semantic_events_atomically()
         timestamp(10)?,
     );
     let _ = workspace_goals::insert_goal(&mut store.connection, &first)?;
-    let page = store.semantic_events_page(workspace, 0, 64)?;
-    assert_eq!(page.events().len(), 1);
-    assert_eq!(page.events()[0].sequence(), 1);
-    assert_eq!(
-        page.events()[0].event().kind(),
-        crate::SemanticEventKind::GoalCreated
-    );
-    assert_eq!(
-        page.events()[0].event().subjects().goal_id,
-        Some(first.id())
-    );
-    assert_eq!(page.events()[0].event().revision(), first.revision().get());
-    assert_eq!(page.high_water(), 1);
-    assert_eq!(page.retained_low(), 0);
+    let created = |goal: &RegisteredGoal, sequence: i64| {
+        (
+            sequence,
+            crate::SemanticEventKind::GoalCreated.as_str().to_owned(),
+            goal.id().into_uuid().as_bytes().to_vec(),
+            goal.revision().get(),
+        )
+    };
+    assert_eq!(stored_events(&store.connection)?, [created(&first, 1)]);
 
-    // A second transition appends with the next monotonic sequence, and
-    // the after-cursor observes only the newer event.
+    // A second transition appends with the next monotonic sequence.
     let second = RegisteredGoal::create(
         GoalId::from_uuid(Uuid::from_u128(0x5E51)),
         workspace,
@@ -2691,28 +2474,8 @@ fn goal_transition_appends_monotonic_semantic_events_atomically()
         timestamp(11)?,
     );
     let _ = workspace_goals::insert_goal(&mut store.connection, &second)?;
-    let page = store.semantic_events_page(workspace, 1, 64)?;
-    assert_eq!(page.events().len(), 1);
-    assert_eq!(page.events()[0].sequence(), 2);
-    assert_eq!(
-        page.events()[0].event().subjects().goal_id,
-        Some(second.id())
-    );
-    assert_eq!(page.high_water(), 2);
-    assert!(matches!(
-        store.semantic_events_page(workspace, 0, 0),
-        Err(WorkspaceStoreError::SemanticEvents(
-            crate::SemanticEventError::InvalidLimit { limit: 0 }
-        ))
-    ));
-    let foreign = WorkspaceId::from_uuid(Uuid::from_u128(0x5E5F));
-    assert!(matches!(
-        store.semantic_events_page(foreign, 0, 64),
-        Err(WorkspaceStoreError::SemanticEventsWorkspaceMismatch {
-            expected,
-            actual,
-        }) if expected == workspace && actual == foreign
-    ));
+    let both = [created(&first, 1), created(&second, 2)];
+    assert_eq!(stored_events(&store.connection)?, both);
 
     // Atomicity: when the event append fails after the authoritative row
     // write, the whole caller transaction rolls back with it. Remove the
@@ -2734,11 +2497,11 @@ fn goal_transition_appends_monotonic_semantic_events_atomically()
     );
     let persisted = crate::workspace_goals::get_goal(&store.connection, third.id())?;
     assert!(persisted.is_none(), "rollback must remove the Goal row");
-    let event_count: i64 =
-        store
-            .connection
-            .query_row("SELECT COUNT(*) FROM semantic_events", [], |row| row.get(0))?;
-    assert_eq!(event_count, 2, "rollback must not leave a partial event");
+    assert_eq!(
+        stored_events(&store.connection)?,
+        both,
+        "rollback must not leave a partial event"
+    );
     drop(store);
     fs::remove_dir_all(root)?;
     Ok(())
@@ -3980,398 +3743,6 @@ fn state_removal_preflight_rejects_an_owned_recovery_lease()
         ))
     ));
     drop(gate);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn recovery_expired_takeover_persists_new_owner_epoch_and_revision()
--> Result<(), Box<dyn std::error::Error>> {
-    let root = unique_root("recovery-expired-takeover")?;
-    let layout = WorkspaceStateLayout::initialize(&root)?;
-    let workspace_command = command(&layout, workspace_id(0xE100), location_id(0xE101), 1)?;
-    let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-
-    let first = ClaimRecoveryLease::new(
-        workspace_command.id(),
-        runtime_id(0xE102),
-        RecoveryLeaseDurationMillis::new(1_000)?,
-        timestamp(1)?,
-    )?;
-    let first = store.claim_recovery_maintenance_lease(first)?;
-    assert_eq!(first.status(), RecoveryLeaseClaimStatus::Acquired);
-    assert_eq!(first.lease().epoch().get(), 1);
-    assert_eq!(first.lease().revision().get(), 2);
-    assert_eq!(first.lease().lease_until(), Some(timestamp(1_001)?));
-
-    let takeover = ClaimRecoveryLease::new(
-        workspace_command.id(),
-        runtime_id(0xE103),
-        RecoveryLeaseDurationMillis::new(1_000)?,
-        timestamp(1_001)?,
-    )?;
-    let takeover = store.claim_recovery_maintenance_lease(takeover)?;
-    assert_eq!(takeover.status(), RecoveryLeaseClaimStatus::Acquired);
-    assert_eq!(takeover.lease().owner_id(), Some(runtime_id(0xE103)));
-    assert_eq!(takeover.lease().epoch().get(), 2);
-    assert_eq!(takeover.lease().revision().get(), 3);
-    assert_eq!(takeover.lease().lease_until(), Some(timestamp(2_001)?));
-    assert_eq!(
-        store.get_recovery_maintenance_lease()?,
-        takeover.lease().clone()
-    );
-
-    drop(store);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn recovery_lease_claim_sqlite_commit_failure_is_unknown() -> Result<(), Box<dyn std::error::Error>>
-{
-    let root = unique_root("recovery-claim-commit-unknown")?;
-    let layout = WorkspaceStateLayout::initialize(&root)?;
-    let workspace_command = command(&layout, workspace_id(0xE120), location_id(0xE121), 1)?;
-    let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-    install_recovery_commit_failure_guard(&store)?;
-
-    let claim = ClaimRecoveryLease::new(
-        workspace_command.id(),
-        runtime_id(0xE122),
-        RecoveryLeaseDurationMillis::new(1_000)?,
-        timestamp(1)?,
-    )?;
-    let outcome = store.claim_recovery_maintenance_lease(claim);
-    assert_recovery_commit_unknown(outcome);
-    assert!(store.get_recovery_maintenance_lease()?.is_released());
-
-    drop(store);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn recovery_lease_renew_sqlite_commit_failure_is_unknown() -> Result<(), Box<dyn std::error::Error>>
-{
-    let root = unique_root("recovery-renew-commit-unknown")?;
-    let layout = WorkspaceStateLayout::initialize(&root)?;
-    let workspace_command = command(&layout, workspace_id(0xE130), location_id(0xE131), 1)?;
-    let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-    let owner = runtime_id(0xE132);
-    let acquired = store.claim_recovery_maintenance_lease(ClaimRecoveryLease::new(
-        workspace_command.id(),
-        owner,
-        RecoveryLeaseDurationMillis::new(1_000)?,
-        timestamp(1)?,
-    )?)?;
-    install_recovery_commit_failure_guard(&store)?;
-
-    let renew = forge_domain::RenewRecoveryLease::new(
-        workspace_command.id(),
-        owner,
-        acquired.lease().epoch(),
-        acquired.lease().revision(),
-        RecoveryLeaseDurationMillis::new(1_000)?,
-        timestamp(500)?,
-    )?;
-    assert_recovery_commit_unknown(store.renew_recovery_maintenance_lease(renew));
-    assert_eq!(
-        store.get_recovery_maintenance_lease()?,
-        acquired.lease().clone()
-    );
-
-    drop(store);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn recovery_lease_release_sqlite_commit_failure_is_unknown()
--> Result<(), Box<dyn std::error::Error>> {
-    let root = unique_root("recovery-release-commit-unknown")?;
-    let layout = WorkspaceStateLayout::initialize(&root)?;
-    let workspace_command = command(&layout, workspace_id(0xE140), location_id(0xE141), 1)?;
-    let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-    let owner = runtime_id(0xE142);
-    let acquired = store.claim_recovery_maintenance_lease(ClaimRecoveryLease::new(
-        workspace_command.id(),
-        owner,
-        RecoveryLeaseDurationMillis::new(1_000)?,
-        timestamp(1)?,
-    )?)?;
-    install_recovery_commit_failure_guard(&store)?;
-
-    let release = forge_domain::ReleaseRecoveryLease::new(
-        workspace_command.id(),
-        owner,
-        acquired.lease().epoch(),
-        acquired.lease().revision(),
-        timestamp(500)?,
-    );
-    assert_recovery_commit_unknown(store.release_recovery_maintenance_lease(release));
-    assert_eq!(
-        store.get_recovery_maintenance_lease()?,
-        acquired.lease().clone()
-    );
-
-    drop(store);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn recovery_lease_post_commit_binding_failure_requires_reopen_readback()
--> Result<(), Box<dyn std::error::Error>> {
-    let root = unique_root("recovery-post-commit-binding-unknown")?;
-    let layout = WorkspaceStateLayout::initialize(&root)?;
-    let workspace_command = command(&layout, workspace_id(0xE150), location_id(0xE151), 1)?;
-    let mut store = WorkspaceStore::open(&layout, &workspace_command)?;
-    let original_identity = store.database_identity;
-    let owner = runtime_id(0xE152);
-    let claim = ClaimRecoveryLease::new(
-        workspace_command.id(),
-        owner,
-        RecoveryLeaseDurationMillis::new(1_000)?,
-        timestamp(1)?,
-    )?;
-    let outcome = store.claim_recovery_maintenance_lease_with_hook(claim, |store| {
-        store.database_identity.inode ^= 1;
-    });
-    assert!(matches!(
-        outcome,
-        Err(WorkspaceStoreError::RecoveryMaintenanceLeaseCommittedUnconfirmed { .. })
-    ));
-    store.database_identity = original_identity;
-    drop(store);
-
-    let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-    let reopened = WorkspaceStore::open_existing(&existing)?;
-    let persisted = reopened.get_recovery_maintenance_lease()?;
-    assert_eq!(persisted.owner_id(), Some(owner));
-    assert_eq!(persisted.epoch().get(), 1);
-    assert_eq!(persisted.revision().get(), 2);
-    drop(reopened);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn recovery_lease_live_read_only_preserves_row_and_path_identities()
--> Result<(), Box<dyn std::error::Error>> {
-    let root = unique_root("recovery-live-read-only")?;
-    let layout = WorkspaceStateLayout::initialize(&root)?;
-    let workspace_command = command(&layout, workspace_id(0xE160), location_id(0xE161), 1)?;
-    let store = WorkspaceStore::open(&layout, &workspace_command)?;
-    let expected = store.get_recovery_maintenance_lease()?;
-    drop(store);
-
-    let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-    let database = existing.database_path();
-    let wal = super::sidecar_path(&database, "-wal");
-    let shm = super::sidecar_path(&database, "-shm");
-    let before = (
-        super::inspect_regular_file(&database, true)?,
-        super::inspect_regular_file(&wal, true)?,
-        super::inspect_regular_file(&shm, true)?,
-    );
-
-    let observed = WorkspaceStore::inspect_recovery_maintenance_lease_live_read_only(&existing)?;
-    assert_eq!(observed, expected);
-    assert_eq!(
-        (
-            super::inspect_regular_file(&database, true)?,
-            super::inspect_regular_file(&wal, true)?,
-            super::inspect_regular_file(&shm, true)?,
-        ),
-        before
-    );
-
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn independent_recovery_handles_have_one_winner_and_no_double_epoch()
--> Result<(), Box<dyn std::error::Error>> {
-    let root = unique_root("recovery-race")?;
-    let layout = WorkspaceStateLayout::initialize(&root)?;
-    let workspace_command = command(&layout, workspace_id(0xE110), location_id(0xE111), 1)?;
-    drop(WorkspaceStore::open(&layout, &workspace_command)?);
-    let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-    let first_store = WorkspaceStore::open_existing(&existing)?;
-    let second_store = WorkspaceStore::open_existing(&existing)?;
-    let first_command = ClaimRecoveryLease::new(
-        workspace_command.id(),
-        runtime_id(0xE112),
-        RecoveryLeaseDurationMillis::new(1_000)?,
-        timestamp(1)?,
-    )?;
-    let second_command = ClaimRecoveryLease::new(
-        workspace_command.id(),
-        runtime_id(0xE113),
-        RecoveryLeaseDurationMillis::new(1_000)?,
-        timestamp(1)?,
-    )?;
-
-    let (first, second) = std::thread::scope(|scope| {
-        let first = scope.spawn(move || {
-            let mut store = first_store;
-            store.claim_recovery_maintenance_lease(first_command)
-        });
-        let second = scope.spawn(move || {
-            let mut store = second_store;
-            store.claim_recovery_maintenance_lease(second_command)
-        });
-        (
-            first
-                .join()
-                .map_err(|_| std::io::Error::other("first recovery claim thread must not panic")),
-            second
-                .join()
-                .map_err(|_| std::io::Error::other("second recovery claim thread must not panic")),
-        )
-    });
-    let first = first??;
-    let second = second??;
-    let statuses = [first.status(), second.status()];
-    assert!(statuses.contains(&RecoveryLeaseClaimStatus::Acquired));
-    assert!(statuses.contains(&RecoveryLeaseClaimStatus::Busy));
-    let winner = if first.status() == RecoveryLeaseClaimStatus::Acquired {
-        first.lease()
-    } else {
-        second.lease()
-    };
-    assert_eq!(winner.epoch().get(), 1);
-    assert_eq!(winner.revision().get(), 2);
-
-    let final_store = WorkspaceStore::open_existing(&existing)?;
-    let persisted = final_store.get_recovery_maintenance_lease()?;
-    assert_eq!(persisted.epoch().get(), 1);
-    assert_eq!(persisted.revision().get(), 2);
-    assert_eq!(persisted.owner_id(), winner.owner_id());
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-fn assert_recovery_writer_lock_held(
-    connection: &mut Connection,
-) -> Result<(), WorkspaceStoreError> {
-    match connection.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(probe) => {
-            probe.rollback()?;
-            Err(WorkspaceStoreError::RecoveryLeaseClockObservation {
-                source: Box::new(std::io::Error::other("clock ran before the writer lock")),
-            })
-        }
-        Err(rusqlite::Error::SqliteFailure(error, _))
-            if error.code == rusqlite::ErrorCode::DatabaseBusy =>
-        {
-            Ok(())
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
-#[test]
-fn recovery_clock_is_sampled_after_lock_and_preserves_requested_duration()
--> Result<(), Box<dyn std::error::Error>> {
-    fn clock_test_error(message: &'static str) -> WorkspaceStoreError {
-        WorkspaceStoreError::RecoveryLeaseClockObservation {
-            source: Box::new(std::io::Error::other(message)),
-        }
-    }
-
-    let root = unique_root("recovery-clock-after-lock")?;
-    let layout = WorkspaceStateLayout::initialize(&root)?;
-    let workspace_command = command(&layout, workspace_id(0xE170), location_id(0xE171), 1)?;
-    drop(WorkspaceStore::open(&layout, &workspace_command)?);
-    let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-    let first_store = WorkspaceStore::open_existing(&existing)?;
-    let second_store = WorkspaceStore::open_existing(&existing)?;
-    let workspace_id = workspace_command.id();
-    let duration = RecoveryLeaseDurationMillis::new(1_000)?;
-    let owner_a = runtime_id(0xE172);
-    let owner_b = runtime_id(0xE173);
-    let mut lock_probe = Connection::open(existing.database_path())?;
-    lock_probe.busy_timeout(Duration::ZERO)?;
-
-    let (first_clock_tx, first_clock_rx) = mpsc::channel();
-    let (release_first_tx, release_first_rx) = mpsc::channel();
-    let first = thread::spawn(move || {
-        let mut store = first_store;
-        store.claim_recovery_maintenance_lease_with_clock(workspace_id, owner_a, duration, || {
-            assert_recovery_writer_lock_held(&mut lock_probe)?;
-            first_clock_tx
-                .send(())
-                .map_err(|_| clock_test_error("first clock observer was dropped"))?;
-            release_first_rx
-                .recv_timeout(Duration::from_secs(5))
-                .map_err(|_| clock_test_error("first clock release was dropped"))?;
-            TimestampMillis::new(2).map_err(|source| {
-                WorkspaceStoreError::RecoveryLeaseClockObservation {
-                    source: Box::new(source),
-                }
-            })
-        })
-    });
-    first_clock_rx.recv_timeout(Duration::from_secs(5))?;
-
-    let (second_started_tx, second_started_rx) = mpsc::channel();
-    let (second_clock_tx, second_clock_rx) = mpsc::channel();
-    let second = thread::spawn(move || {
-        second_started_tx
-            .send(())
-            .map_err(|_| clock_test_error("second claim was not admitted"))?;
-        let mut store = second_store;
-        store.claim_recovery_maintenance_lease_with_clock(workspace_id, owner_b, duration, || {
-            second_clock_tx
-                .send(())
-                .map_err(|_| clock_test_error("second clock observer was dropped"))?;
-            TimestampMillis::new(3).map_err(|source| {
-                WorkspaceStoreError::RecoveryLeaseClockObservation {
-                    source: Box::new(source),
-                }
-            })
-        })
-    });
-    second_started_rx.recv_timeout(Duration::from_secs(5))?;
-    assert!(matches!(
-        second_clock_rx.try_recv(),
-        Err(mpsc::TryRecvError::Empty)
-    ));
-    release_first_tx.send(())?;
-
-    let first = first
-        .join()
-        .map_err(|_| std::io::Error::other("first recovery clock thread panicked"))??;
-    second_clock_rx.recv_timeout(Duration::from_secs(5))?;
-    let second = second
-        .join()
-        .map_err(|_| std::io::Error::other("second recovery clock thread panicked"))??;
-
-    assert_eq!(first.status(), RecoveryLeaseClaimStatus::Acquired);
-    assert_eq!(first.lease().owner_id(), Some(owner_a));
-    assert_eq!(first.lease().updated_at(), timestamp(2)?);
-    assert_eq!(first.lease().lease_until(), Some(timestamp(1_002)?));
-    assert_eq!(first.lease().revision().get(), 2);
-    assert_eq!(second.status(), RecoveryLeaseClaimStatus::Busy);
-    assert_eq!(second.lease(), first.lease());
-
-    // A caller timestamp captured at t1 and applied after the t2 commit is
-    // still rejected by the explicit native command path.
-    let stale = ClaimRecoveryLease::new(workspace_id, owner_b, duration, timestamp(1)?)?;
-    let mut explicit_store = WorkspaceStore::open_existing(&existing)?;
-    assert!(matches!(
-        explicit_store.claim_recovery_maintenance_lease(stale),
-        Err(WorkspaceStoreError::Recovery(
-            RecoveryStoreError::Transition(RecoveryLeaseTransitionError::TimestampInversion)
-        ))
-    ));
-    assert_eq!(
-        explicit_store.get_recovery_maintenance_lease()?,
-        first.lease().clone()
-    );
-
     fs::remove_dir_all(root)?;
     Ok(())
 }

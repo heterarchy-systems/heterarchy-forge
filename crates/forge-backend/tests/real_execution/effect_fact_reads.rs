@@ -387,11 +387,11 @@ fn assert_dag_run_settled_projection(
     );
     assert_eq!(
         wire["fact"]["settled_tree_digest"],
-        forge_backend::events::hex_encode(&fact.settled_tree_digest())
+        forge_backend::ops::encode_hex(&fact.settled_tree_digest())
     );
     assert_eq!(
         wire["fact"]["converged_diff_digest"],
-        forge_backend::events::hex_encode(&fact.converged_diff_digest())
+        forge_backend::ops::encode_hex(&fact.converged_diff_digest())
     );
     assert_eq!(
         wire["fact"]["coordinator_agent_id"],
@@ -603,7 +603,7 @@ fn assert_review_projection(fact: &forge_persistence::AssignmentReviewedEffectFa
         wire["fact"]["result_digest"],
         json!(
             fact.result_digest()
-                .map(|digest| forge_backend::events::hex_encode(&digest))
+                .map(|digest| forge_backend::ops::encode_hex(&digest))
         )
     );
     assert_eq!(wire["fact"]["observed_at_ms"], fact.observed_at().get());
@@ -690,7 +690,7 @@ fn assert_submission_projection(
         wire["fact"]["source_digests"],
         json!(
             fact.source_digests()
-                .map(|digest| forge_backend::events::hex_encode(&digest))
+                .map(|digest| forge_backend::ops::encode_hex(&digest))
         )
     );
     assert_eq!(
@@ -706,7 +706,7 @@ fn assert_submission_projection(
         wire["fact"]["result_digest"],
         json!(
             fact.result_digest()
-                .map(|digest| forge_backend::events::hex_encode(&digest))
+                .map(|digest| forge_backend::ops::encode_hex(&digest))
         )
     );
     assert_eq!(wire["fact"]["submitted_at_ms"], fact.submitted_at().get());

@@ -19,20 +19,6 @@ mod tests {
     }
 
     #[test]
-    fn home_transfer_fenced_code_has_stable_revision_conflict_guidance() {
-        let view = ControlErrorView::from_service(ControlErrorCode::HomeTransferFenced, false);
-        assert_eq!(
-            ControlErrorCode::HomeTransferFenced.as_str(),
-            "CONTROL_HOME_TRANSFER_FENCED"
-        );
-        assert_eq!(view.category(), ControlErrorCategory::RevisionConflict);
-        assert_eq!(view.recovery_action(), ControlRecoveryAction::RefreshWork);
-        assert_eq!(view.outcome(), ControlOperationOutcome::Unknown);
-        assert!(!view.retryable());
-        assert!(view.summary().contains("new work is paused"));
-    }
-
-    #[test]
     fn structured_details_survive_view_and_after_admission() {
         let lease_id = WriterLeaseId::from_uuid(Uuid::from_u128(7));
         let details = ControlErrorDetails::WriterLeaseConflict { lease_id };

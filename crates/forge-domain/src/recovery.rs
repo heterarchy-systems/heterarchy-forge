@@ -188,8 +188,6 @@ pub enum RecoveryLeaseTransitionError {
     StaleRevision,
     #[error("recovery lease has expired")]
     Expired,
-    #[error("recovery lease renewal expiry must move forward")]
-    LeaseNotForward,
     #[error("recovery lease epoch overflowed at {current}")]
     EpochOverflow { current: i64 },
     #[error("recovery lease revision overflowed at {current}")]
@@ -229,64 +227,6 @@ impl ClaimRecoveryLease {
 
     pub const fn owner_id(self) -> RuntimeInstanceId {
         self.owner_id
-    }
-
-    pub const fn lease_until(self) -> TimestampMillis {
-        self.lease_until
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
-    }
-}
-
-/// Command to renew a currently owned recovery-maintenance lease.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RenewRecoveryLease {
-    workspace_id: WorkspaceId,
-    owner_id: RuntimeInstanceId,
-    expected_epoch: RecoveryLeaseEpoch,
-    expected_revision: RecoveryLeaseRevision,
-    lease_until: TimestampMillis,
-    observed_at: TimestampMillis,
-}
-
-impl RenewRecoveryLease {
-    /// Builds a renewal from a bounded duration and explicit observation.
-    pub fn new(
-        workspace_id: WorkspaceId,
-        owner_id: RuntimeInstanceId,
-        expected_epoch: RecoveryLeaseEpoch,
-        expected_revision: RecoveryLeaseRevision,
-        duration: RecoveryLeaseDurationMillis,
-        observed_at: TimestampMillis,
-    ) -> Result<Self, RecoveryLeaseDurationError> {
-        let lease_until = duration.checked_lease_until(observed_at)?;
-        Ok(Self {
-            workspace_id,
-            owner_id,
-            expected_epoch,
-            expected_revision,
-            lease_until,
-            observed_at,
-        })
-    }
-
-    pub const fn workspace_id(self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn owner_id(self) -> RuntimeInstanceId {
-        self.owner_id
-    }
-
-    pub const fn expected_epoch(self) -> RecoveryLeaseEpoch {
-        self.expected_epoch
-    }
-
-    pub const fn expected_revision(self) -> RecoveryLeaseRevision {
-        self.expected_revision
     }
 
     pub const fn lease_until(self) -> TimestampMillis {
@@ -360,14 +300,6 @@ pub enum RecoveryLeaseClaimDecision {
     Busy,
     /// The same owner requested a different live expiry; it must renew exactly.
     ClaimConflict,
-}
-
-/// Result of evaluating a renewal against one lease snapshot.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RecoveryLeaseRenewDecision {
-    /// The exact owner, epoch, and revision may renew the lease.
-    Renew,
 }
 
 /// Result of evaluating a release against one lease snapshot.
@@ -514,50 +446,6 @@ impl RecoveryMaintenanceLease {
                 Err(RecoveryLeaseTransitionError::ClaimConflict)
             }
         }
-    }
-
-    /// Evaluates renewal fencing and expiry-forward policy without mutation.
-    pub fn decide_renew(
-        &self,
-        command: &RenewRecoveryLease,
-    ) -> Result<RecoveryLeaseRenewDecision, RecoveryLeaseTransitionError> {
-        self.validate_workspace_and_timestamp(command.workspace_id(), command.observed_at())?;
-        if self.owner_id != Some(command.owner_id()) {
-            return Err(RecoveryLeaseTransitionError::StaleOwner);
-        }
-        if self.epoch != command.expected_epoch() {
-            return Err(RecoveryLeaseTransitionError::StaleEpoch);
-        }
-        if self.revision != command.expected_revision() {
-            return Err(RecoveryLeaseTransitionError::StaleRevision);
-        }
-        let Some(current_lease_until) = self.lease_until else {
-            return Err(RecoveryLeaseTransitionError::StaleOwner);
-        };
-        if current_lease_until.get() <= command.observed_at().get() {
-            return Err(RecoveryLeaseTransitionError::Expired);
-        }
-        if command.lease_until().get() <= current_lease_until.get() {
-            return Err(RecoveryLeaseTransitionError::LeaseNotForward);
-        }
-        Ok(RecoveryLeaseRenewDecision::Renew)
-    }
-
-    /// Applies a renewal with exact owner, epoch, and revision fencing.
-    pub fn renew(
-        &self,
-        command: &RenewRecoveryLease,
-    ) -> Result<Self, RecoveryLeaseTransitionError> {
-        let _ = self.decide_renew(command)?;
-        let revision = self.next_revision()?;
-        Ok(Self {
-            workspace_id: self.workspace_id,
-            owner_id: Some(command.owner_id()),
-            lease_until: Some(command.lease_until()),
-            epoch: self.epoch,
-            updated_at: command.observed_at(),
-            revision,
-        })
     }
 
     /// Evaluates release fencing without mutation.
@@ -769,31 +657,6 @@ mod tests {
     }
 
     #[test]
-    fn renew_requires_exact_fence_and_moves_expiry_forward() {
-        let acquired = RecoveryMaintenanceLease::released(workspace(1), timestamp(10))
-            .claim(&claim(workspace(1), owner(2), 10))
-            .expect("claim must acquire");
-        let command = RenewRecoveryLease::new(
-            workspace(1),
-            owner(2),
-            acquired.epoch(),
-            acquired.revision(),
-            duration(2_000),
-            timestamp(100),
-        )
-        .expect("renew command must be valid");
-
-        assert_eq!(
-            acquired.decide_renew(&command),
-            Ok(RecoveryLeaseRenewDecision::Renew)
-        );
-        let renewed = acquired.renew(&command).expect("renew must succeed");
-        assert_eq!(renewed.lease_until(), Some(timestamp(2_100)));
-        assert_eq!(renewed.epoch(), acquired.epoch());
-        assert_eq!(renewed.revision().get(), acquired.revision().get() + 1);
-    }
-
-    #[test]
     fn release_clears_owner_and_expiry_but_retains_epoch() {
         let acquired = RecoveryMaintenanceLease::released(workspace(1), timestamp(10))
             .claim(&claim(workspace(1), owner(2), 10))
@@ -818,74 +681,49 @@ mod tests {
         let acquired = RecoveryMaintenanceLease::released(workspace(1), timestamp(10))
             .claim(&claim(workspace(1), owner(2), 10))
             .expect("claim must acquire");
-        let expiry = duration(2_000);
-
-        let stale_owner = RenewRecoveryLease::new(
+        let stale_owner = ReleaseRecoveryLease::new(
             workspace(1),
             owner(3),
             acquired.epoch(),
             acquired.revision(),
-            expiry,
             timestamp(100),
-        )
-        .expect("renew command must be valid");
+        );
         assert_eq!(
-            acquired.renew(&stale_owner),
+            acquired.release(&stale_owner),
             Err(RecoveryLeaseTransitionError::StaleOwner)
         );
 
-        let stale_epoch = RenewRecoveryLease::new(
+        let stale_epoch = ReleaseRecoveryLease::new(
             workspace(1),
             owner(2),
             RecoveryLeaseEpoch::INITIAL,
             acquired.revision(),
-            expiry,
             timestamp(100),
-        )
-        .expect("renew command must be valid");
+        );
         assert_eq!(
-            acquired.renew(&stale_epoch),
+            acquired.release(&stale_epoch),
             Err(RecoveryLeaseTransitionError::StaleEpoch)
         );
 
-        let stale_revision = RenewRecoveryLease::new(
+        let stale_revision = ReleaseRecoveryLease::new(
             workspace(1),
             owner(2),
             acquired.epoch(),
             RecoveryLeaseRevision::INITIAL,
-            expiry,
             timestamp(100),
-        )
-        .expect("renew command must be valid");
+        );
         assert_eq!(
-            acquired.renew(&stale_revision),
+            acquired.release(&stale_revision),
             Err(RecoveryLeaseTransitionError::StaleRevision)
         );
     }
 
     #[test]
-    fn timestamp_inversion_and_non_forward_renewal_are_typed() {
+    fn timestamp_inversion_is_typed() {
         let released = RecoveryMaintenanceLease::released(workspace(1), timestamp(100));
         assert_eq!(
             released.claim(&claim(workspace(1), owner(2), 99)),
             Err(RecoveryLeaseTransitionError::TimestampInversion)
-        );
-
-        let acquired = released
-            .claim(&claim(workspace(1), owner(2), 100))
-            .expect("claim must acquire");
-        let not_forward = RenewRecoveryLease::new(
-            workspace(1),
-            owner(2),
-            acquired.epoch(),
-            acquired.revision(),
-            duration(1_000),
-            timestamp(100),
-        )
-        .expect("renew command must be valid");
-        assert_eq!(
-            acquired.renew(&not_forward),
-            Err(RecoveryLeaseTransitionError::LeaseNotForward)
         );
     }
 

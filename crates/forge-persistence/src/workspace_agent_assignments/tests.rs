@@ -1,5 +1,3 @@
-mod evaluation_evidence;
-
 use std::fs;
 use std::path::PathBuf;
 

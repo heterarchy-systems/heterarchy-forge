@@ -6,7 +6,6 @@ fn assignment_read_routes_advertise_current_session_authority() {
     assert!(CommandOp::AgentAssignmentList.requires_session_authority());
     assert!(CommandOp::AgentAssignmentMutate.requires_session_authority());
     assert!(!CommandOp::ActivityGet.requires_session_authority());
-    assert!(!CommandOp::QueueStatus.requires_session_authority());
 }
 
 #[test]
@@ -28,7 +27,6 @@ fn binding_lifecycle_receipts_require_current_session_authority() {
     for op in [
         CommandOp::AgentOperationsFreeze,
         CommandOp::AgentOperationsFreezeGet,
-        CommandOp::AgentOperationsExport,
         CommandOp::AgentOperationsFreezeRelease,
     ] {
         assert!(!op.requires_session_authority(), "{}", op.as_str());

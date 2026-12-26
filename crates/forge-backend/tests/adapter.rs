@@ -9,10 +9,9 @@ use std::time::Duration;
 use forge_backend::bridge::{BridgeDrainReport, BridgeOutcome, CommandExecutor};
 use forge_backend::config::BackendConfig;
 use forge_backend::error::ErrorCode;
-use forge_backend::events::{EventPage, EventQuery, EventQueryError, EventRecord, Subjects};
 use forge_backend::http::{AppState, ServerJoinState, ShutdownPhase, serve};
 use forge_backend::ops::Command;
-use forge_control::{ControlErrorCode, ControlErrorView, ResolvedWorkspaceScope};
+use forge_control::{ControlErrorCode, ControlErrorView};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -25,11 +24,6 @@ async fn http_connection_limit_sheds_excess_sockets_and_recovers_capacity()
     let state = AppState::new(
         config(0)?.with_http_connection_limit(2),
         fake_executor(8, QueueBehavior::Complete),
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
         adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
@@ -82,11 +76,6 @@ async fn http_trickled_headers_have_an_absolute_deadline() -> Result<(), Box<dyn
     let state = AppState::new(
         config(0)?.with_http_input_deadline(Duration::from_millis(100)),
         fake_executor(8, QueueBehavior::Complete),
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
         adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
@@ -137,16 +126,7 @@ async fn http_header_and_body_size_limits_reject_before_application_admission()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let executor = fake_executor(8, QueueBehavior::Complete);
-    let state = AppState::new(
-        config(0)?,
-        executor.clone(),
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
-        adapter_live_handles()?,
-    );
+    let state = AppState::new(config(0)?, executor.clone(), adapter_live_handles()?);
     let address = serve(state.clone()).await?;
     let mut stream = tokio::net::TcpStream::connect(address).await?;
     let mut headers =
@@ -188,57 +168,6 @@ async fn http_header_and_body_size_limits_reject_before_application_admission()
 }
 
 #[tokio::test]
-async fn http_input_deadline_does_not_terminate_a_live_sse_projection()
--> Result<(), Box<dyn std::error::Error>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let state = AppState::new(
-        config(0)?.with_http_input_deadline(Duration::from_millis(50)),
-        fake_executor(8, QueueBehavior::Complete),
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
-        adapter_live_handles()?,
-    );
-    let address = serve(state.clone()).await?;
-    let mut stream = tokio::net::TcpStream::connect(address).await?;
-    let request = format!(
-        "GET /api/v1/events/stream?{} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {SECRET}\r\n\r\n",
-        scope_query()
-    );
-    stream.write_all(request.as_bytes()).await?;
-    let mut head = Vec::new();
-    tokio::time::timeout(Duration::from_secs(1), async {
-        let mut byte = [0];
-        while !head.ends_with(b"\r\n\r\n") && head.len() < 4096 {
-            stream.read_exact(&mut byte).await?;
-            head.push(byte[0]);
-        }
-        Ok::<_, std::io::Error>(())
-    })
-    .await??;
-    assert!(String::from_utf8(head)?.starts_with("HTTP/1.1 200"));
-    // Keep consuming valid frames beyond four header/body deadline windows.
-    let until = tokio::time::Instant::now() + Duration::from_millis(200);
-    let mut byte = [0];
-    loop {
-        match tokio::time::timeout_at(until, stream.read(&mut byte)).await {
-            Err(_) => break,
-            Ok(Ok(0)) => return Err("input deadline closed a live SSE projection".into()),
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => return Err(error.into()),
-        }
-    }
-    let report = state.shutdown(Duration::from_secs(2)).await;
-    let mut tail = Vec::new();
-    tokio::time::timeout(Duration::from_secs(1), stream.read_to_end(&mut tail)).await??;
-    assert!(report.is_successful());
-    assert_eq!(state.http_connection_stats().active, 0);
-    Ok(())
-}
-
-#[tokio::test]
 async fn http_incomplete_body_times_out_before_application_admission()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -246,11 +175,6 @@ async fn http_incomplete_body_times_out_before_application_admission()
     let state = AppState::new(
         config(0)?.with_http_input_deadline(Duration::from_millis(100)),
         executor.clone(),
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
         adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
@@ -283,16 +207,7 @@ async fn http_shutdown_stops_partial_body_without_admitting_a_command()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::AsyncWriteExt;
     let executor = fake_executor(8, QueueBehavior::Complete);
-    let state = AppState::new(
-        config(0)?,
-        executor.clone(),
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
-        adapter_live_handles()?,
-    );
+    let state = AppState::new(config(0)?, executor.clone(), adapter_live_handles()?);
     let address = serve(state.clone()).await?;
     let mut stream = tokio::net::TcpStream::connect(address).await?;
     stream.write_all(b"POST /api/v1/commands/location.list HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{").await?;
@@ -326,9 +241,7 @@ fn config(port: u16) -> Result<BackendConfig, forge_backend::ConfigError> {
         forge_domain::ForgeBackendId::from_uuid(Uuid::from_u128(1)),
         forge_domain::OrchestrationIssuerId::from_uuid(Uuid::from_u128(2)),
     )?;
-    Ok(config
-        .with_command_deadline(Duration::from_secs(2))
-        .with_sse_poll_interval(Duration::from_millis(50)))
+    Ok(config.with_command_deadline(Duration::from_secs(2)))
 }
 
 /// Deterministic fake executor with an explicit queue capacity and optional
@@ -438,154 +351,6 @@ impl CommandExecutor for FakeExecutor {
     }
 }
 
-/// Bounded static event source for page/SSE tests.
-#[derive(Debug)]
-struct StaticEvents {
-    events: Vec<EventRecord>,
-    retained_low: u64,
-    unknown_workspace: std::sync::atomic::AtomicBool,
-}
-
-impl EventQuery for StaticEvents {
-    fn page(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        after: u64,
-        limit: u32,
-    ) -> Result<EventPage, EventQueryError> {
-        if scope != &test_scope().map_err(|_| EventQueryError::Failed)?
-            || self
-                .unknown_workspace
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(EventQueryError::UnknownWorkspace);
-        }
-        let events = self
-            .events
-            .iter()
-            .filter(|event| event.sequence > after)
-            .take(usize::try_from(limit).unwrap_or(0))
-            .cloned()
-            .collect();
-        Ok(EventPage {
-            events,
-            high_water: 3,
-            retained_low: self.retained_low,
-        })
-    }
-
-    fn snapshot(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<(u64, u64, serde_json::Value), EventQueryError> {
-        if scope != &test_scope().map_err(|_| EventQueryError::Failed)?
-            || self
-                .unknown_workspace
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(EventQueryError::UnknownWorkspace);
-        }
-        Ok((3, self.retained_low, serde_json::json!({ "goal_count": 1 })))
-    }
-}
-
-struct BlockingSnapshotEvents {
-    entered: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
-}
-
-impl std::fmt::Debug for BlockingSnapshotEvents {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("BlockingSnapshotEvents")
-            .finish_non_exhaustive()
-    }
-}
-
-impl EventQuery for BlockingSnapshotEvents {
-    fn page(
-        &self,
-        _scope: &ResolvedWorkspaceScope,
-        _after: u64,
-        _limit: u32,
-    ) -> Result<EventPage, EventQueryError> {
-        Ok(EventPage {
-            events: Vec::new(),
-            high_water: 0,
-            retained_low: 0,
-        })
-    }
-
-    fn snapshot(
-        &self,
-        _scope: &ResolvedWorkspaceScope,
-    ) -> Result<(u64, u64, serde_json::Value), EventQueryError> {
-        let entered = self
-            .entered
-            .lock()
-            .ok()
-            .and_then(|mut sender| sender.take());
-        if let Some(sender) = entered {
-            let _ = sender.send(());
-        }
-        let release = self
-            .release
-            .lock()
-            .map_err(|_| EventQueryError::Failed)?
-            .take()
-            .ok_or(EventQueryError::Failed)?;
-        release
-            .blocking_recv()
-            .map_err(|_| EventQueryError::Failed)?;
-        Ok((0, 0, serde_json::json!({ "goal_count": 0 })))
-    }
-}
-
-fn test_scope() -> Result<ResolvedWorkspaceScope, Box<dyn std::error::Error>> {
-    let locator = forge_control::WorkspaceLocator::new(
-        forge_domain::LocationId::from_uuid(Uuid::from_u128(1)),
-        forge_domain::LocationRevision::INITIAL,
-        std::path::Path::new("."),
-    )?;
-    Ok(ResolvedWorkspaceScope::from_observation(
-        forge_domain::WorkspaceId::from_uuid(WORKSPACE),
-        forge_domain::WorkspaceRevision::INITIAL,
-        locator,
-    ))
-}
-
-fn scope_query() -> String {
-    format!(
-        "workspace={WORKSPACE}&workspace_revision=1&location_id={}&location_revision=1&relative_root=.",
-        Uuid::from_u128(1)
-    )
-}
-
-fn sample_events() -> Vec<EventRecord> {
-    (1..=3)
-        .map(|sequence| {
-            let mut digest = [0_u8; 32];
-            digest[0] = u8::try_from(sequence).unwrap_or(0);
-            EventRecord {
-                sequence,
-                kind: "goal_created".to_owned(),
-                revision: 1,
-                observed_at_ms: 12,
-                digest,
-                subjects: Some(Subjects {
-                    goal_id: Some(Uuid::from_u128(0x60)),
-                    dag_revision: None,
-                    node_id: None,
-                    execution_id: None,
-                    change_set_id: None,
-                    diff_id: None,
-                    verification: None,
-                }),
-            }
-        })
-        .collect()
-}
-
 /// One-shot raw HTTP client used for every real-listener request.
 async fn http_request(
     address: std::net::SocketAddr,
@@ -658,9 +423,8 @@ fn body_of(response: &str) -> String {
 
 async fn spawn_server(
     executor: Arc<FakeExecutor>,
-    events: Arc<StaticEvents>,
 ) -> Result<(std::net::SocketAddr, AppState), Box<dyn std::error::Error>> {
-    let state = AppState::new(config(0)?, executor, events, adapter_live_handles()?);
+    let state = AppState::new(config(0)?, executor, adapter_live_handles()?);
     let address = serve(state.clone()).await?;
     Ok((address, state))
 }
@@ -791,15 +555,7 @@ const WORKSPACE: Uuid = Uuid::from_u128(0x50);
 async fn envelope_and_op_contract_rejects_mismatches_and_unknown_ops()
 -> Result<(), Box<dyn std::error::Error>> {
     let executor = fake_executor(8, QueueBehavior::Complete);
-    let (address, _state) = spawn_server(
-        Arc::clone(&executor),
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
-    )
-    .await?;
+    let (address, _state) = spawn_server(Arc::clone(&executor)).await?;
 
     // URL/body op mismatch is rejected before admission.
     let (status, response) = http_request(
@@ -843,15 +599,7 @@ async fn envelope_and_op_contract_rejects_mismatches_and_unknown_ops()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_read_planning_conflict_is_http_409_not_unknown_outcome()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (address, _state) = spawn_server(
-        fake_executor(8, QueueBehavior::GoalConflict),
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
-    )
-    .await?;
+    let (address, _state) = spawn_server(fake_executor(8, QueueBehavior::GoalConflict)).await?;
 
     let body = envelope_body(
         "goal.read",
@@ -876,326 +624,35 @@ async fn goal_read_planning_conflict_is_http_409_not_unknown_outcome()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bearer_gate_all_non_health_endpoints() -> Result<(), Box<dyn std::error::Error>> {
-    let (address, _state) = spawn_server(
-        fake_executor(8, QueueBehavior::Complete),
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
-    )
-    .await?;
-
-    // Missing bearer (capability and health are the only unauthenticated
-    // routes; events require the issuer).
-    let (status, response) = http_request(
-        address,
-        "GET",
-        &format!("/api/v1/events?{}", scope_query()),
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(status, 400);
-    assert_error_code(&response, ErrorCode::AuthFailed)?;
-
-    // Invalid bearer.
-    let (status, response) = http_request(
-        address,
-        "GET",
-        &format!(
-            "/api/v1/events?workspace=00000000-0000-0000-0000-000000000000&workspace_revision=1&location_id={}&location_revision=1&relative_root=.",
-            Uuid::from_u128(1)
-        ),
-        Some("wrong"),
-        None,
-    )
-    .await?;
-    assert_eq!(status, 400);
-    assert_error_code(&response, ErrorCode::AuthFailed)?;
+    let (address, _state) = spawn_server(fake_executor(8, QueueBehavior::Complete)).await?;
 
     // Health stays unauthenticated.
     let (status, _) = http_request(address, "GET", "/healthz", None, None).await?;
     assert_eq!(status, 200);
 
-    // Commands require the same issuer bearer.
+    // Commands require the issuer bearer: a missing or wrong one is refused.
     let body = envelope_body("goal.read", "{}");
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/goal.read",
-        None,
-        Some(&body),
-    )
-    .await?;
-    assert_eq!(status, 400);
-    assert_error_code(&response, ErrorCode::AuthFailed)?;
+    for bearer in [None, Some("wrong")] {
+        let (status, response) = http_request(
+            address,
+            "POST",
+            "/api/v1/commands/goal.read",
+            bearer,
+            Some(&body),
+        )
+        .await?;
+        assert_eq!(status, 400);
+        assert_error_code(&response, ErrorCode::AuthFailed)?;
+    }
     Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn event_page_bounds_resync_and_snapshot_shape() -> Result<(), Box<dyn std::error::Error>> {
-    let executor = fake_executor(8, QueueBehavior::Complete);
-    let (address, _state) = spawn_server(
-        executor,
-        Arc::new(StaticEvents {
-            events: sample_events(),
-            retained_low: 2,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
-    )
-    .await?;
-
-    // Workspace UUID alone is not an accepted event scope; every locator and
-    // revision component is required at the HTTP boundary.
-    let (status, _) = http_request(
-        address,
-        "GET",
-        &format!("/api/v1/events?workspace={WORKSPACE}&after=2&max=2"),
-        Some(SECRET),
-        None,
-    )
-    .await?;
-    assert_eq!(status, 400);
-
-    // Bounded page read from a live cursor.
-    let (status, response) = http_request(
-        address,
-        "GET",
-        &format!("/api/v1/events?{}&after=2&max=2", scope_query()),
-        Some(SECRET),
-        None,
-    )
-    .await?;
-    assert_eq!(status, 200);
-    let body = body_of(&response);
-    assert!(body.contains("\"sequence\":3"), "page body: {body}");
-    assert!(body.contains("\"high_water\":3"));
-
-    // Cursor behind the retained floor: typed RESYNC_REQUIRED.
-    let (status, response) = http_request(
-        address,
-        "GET",
-        &format!("/api/v1/events?{}&after=0&max=64", scope_query()),
-        Some(SECRET),
-        None,
-    )
-    .await?;
-    assert_eq!(status, 409);
-    assert_error_code(&response, ErrorCode::ResyncRequired)?;
-
-    // A UUID that names the same Workspace with a different Location scope
-    // cannot bypass the exact control scope; transport maps the fake's
-    // mismatch to a resumable resync response.
-    let (status, response) = http_request(
-        address,
-        "GET",
-        &format!(
-            "/api/v1/events?workspace={WORKSPACE}&workspace_revision=1&location_id={}&location_revision=1&relative_root=.&after=2&max=2",
-            Uuid::from_u128(2)
-        ),
-        Some(SECRET),
-        None,
-    )
-    .await?;
-    assert_eq!(status, 409);
-    assert_error_code(&response, ErrorCode::ResyncRequired)?;
-
-    // Snapshot exposes watermark + summary in one consistent read.
-    let (status, response) = http_request(
-        address,
-        "GET",
-        &format!("/api/v1/snapshot?{}", scope_query()),
-        Some(SECRET),
-        None,
-    )
-    .await?;
-    assert_eq!(status, 200);
-    let body = body_of(&response);
-    assert!(body.contains("\"watermark_seq\":3") && body.contains("\"goal_count\":1"));
-    let snapshot: serde_json::Value = serde_json::from_str(&body)?;
-    assert_eq!(
-        snapshot["result"]["scope"],
-        serde_json::json!({
-            "workspace_id": WORKSPACE,
-            "workspace_revision": 1,
-            "locator": {"location_id": Uuid::from_u128(1), "expected_revision": 1,
-                "relative_root": "."},
-        })
-    );
-
-    // Unknown workspace: typed rejection.
-    let (status, response) = http_request(
-        address,
-        "GET",
-        &format!(
-            "/api/v1/snapshot?workspace=00000000-0000-0000-0000-000000000099&workspace_revision=1&location_id={}&location_revision=1&relative_root=.",
-            Uuid::from_u128(1)
-        ),
-        Some(SECRET),
-        None,
-    )
-    .await?;
-    assert_eq!(status, 400);
-    assert_error_code(&response, ErrorCode::InvalidInput)?;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn disconnected_blocking_snapshot_reports_pending_event_task_until_release()
--> Result<(), Box<dyn std::error::Error>> {
-    use tokio::io::AsyncWriteExt;
-
-    let (entered_sender, entered_receiver) = tokio::sync::oneshot::channel();
-    let (release_sender, release_receiver) = tokio::sync::oneshot::channel();
-    let events = Arc::new(BlockingSnapshotEvents {
-        entered: std::sync::Mutex::new(Some(entered_sender)),
-        release: std::sync::Mutex::new(Some(release_receiver)),
-    });
-    let state = AppState::new(
-        config(0)?,
-        fake_executor(8, QueueBehavior::Complete),
-        events,
-        adapter_live_handles()?,
-    );
-    let address = serve(state.clone()).await?;
-    let mut stream = tokio::net::TcpStream::connect(address).await?;
-    let request = format!(
-        "GET /api/v1/snapshot?{} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {SECRET}\r\nConnection: close\r\n\r\n",
-        scope_query()
-    );
-    stream.write_all(request.as_bytes()).await?;
-    tokio::time::timeout(Duration::from_secs(2), entered_receiver).await??;
-    drop(stream);
-
-    let pending = state.shutdown(Duration::from_millis(20)).await;
-    assert_eq!(pending.pending_event_tasks, 1);
-    assert_ne!(state.phase(), ShutdownPhase::Join);
-    assert!(!pending.is_complete());
-    assert!(!pending.is_successful());
-
-    let _ = release_sender.send(());
-    let complete = state.shutdown(Duration::from_secs(2)).await;
-    assert_eq!(complete.pending_event_tasks, 0);
-    assert_eq!(complete.server, ServerJoinState::Joined);
-    assert!(complete.is_complete());
-    assert!(complete.is_successful());
-    assert_eq!(state.phase(), ShutdownPhase::Join);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sse_stream_replays_replays_live_tail_and_closes_slow_consumers()
--> Result<(), Box<dyn std::error::Error>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let executor = fake_executor(8, QueueBehavior::Complete);
-    let (address, state) = spawn_server(
-        executor,
-        Arc::new(StaticEvents {
-            events: sample_events(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
-    )
-    .await?;
-
-    // Real event-stream client over the real listener.
-    let mut stream = tokio::net::TcpStream::connect(address).await?;
-    let request = format!(
-        "GET /api/v1/events/stream?workspace={WORKSPACE}&workspace_revision=1&location_id=00000000-0000-0000-0000-000000000001&location_revision=1&relative_root=.&after=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {SECRET}\r\nAccept: text/event-stream\r\n\r\n"
-    );
-    stream.write_all(request.as_bytes()).await?;
-    let mut wire = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(3), async {
-        let mut chunk = [0_u8; 512];
-        loop {
-            match stream.read(&mut chunk).await {
-                Ok(0) | Err(_) => break,
-                Ok(read) => {
-                    wire.extend_from_slice(&chunk[..read]);
-                    let text = String::from_utf8_lossy(&wire);
-                    if text.contains("id: 3") && text.matches("id:").count() >= 2 {
-                        break;
-                    }
-                }
-            }
-        }
-    })
-    .await;
-    let text = String::from_utf8_lossy(&wire).into_owned();
-    assert!(
-        text.contains("text/event-stream"),
-        "SSE content type: {text}"
-    );
-    // Replay begins strictly after the cursor: sequences 2 and 3.
-    assert!(text.contains("id: 2"), "replay event ids: {text}");
-    assert!(text.contains("id: 3"));
-    assert!(!text.contains("id: 1"), "cursor must be exclusive");
-
-    // Last-Event-ID vs cursor mismatch is a typed rejection.
-    let (status, response) = http_request_with_extra_header(
-        address,
-        "/api/v1/events/stream?workspace=00000000-0000-0000-0000-000000000050&workspace_revision=1&location_id=00000000-0000-0000-0000-000000000001&location_revision=1&relative_root=.&after=3",
-        ("last-event-id", "2"),
-    )
-    .await?;
-    assert_eq!(status, 400);
-    assert_error_code(&response, ErrorCode::InvalidInput)?;
-    let shutdown = state.shutdown(Duration::from_millis(100)).await;
-    assert!(shutdown.is_successful());
-    let mut tail = Vec::new();
-    tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut tail)).await??;
-    let tail = String::from_utf8_lossy(&tail);
-    assert_eq!(
-        tail.matches("server shutdown; reconnect and resume from your cursor")
-            .count(),
-        1,
-        "shutdown emits one terminal SSE frame"
-    );
-    Ok(())
-}
-
-async fn http_request_with_extra_header(
-    address: std::net::SocketAddr,
-    path: &str,
-    header: (&str, &str),
-) -> Result<(u16, String), Box<dyn std::error::Error>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut stream = tokio::net::TcpStream::connect(address).await?;
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {SECRET}\r\n{}: {}\r\nConnection: close\r\n\r\n",
-        header.0, header.1
-    );
-    stream
-        .write_all(request.as_bytes())
-        .await
-        .map_err(Box::<dyn std::error::Error>::from)?;
-    let mut response = Vec::new();
-    stream
-        .read_to_end(&mut response)
-        .await
-        .map_err(Box::<dyn std::error::Error>::from)?;
-    let text = String::from_utf8_lossy(&response).into_owned();
-    let status = text
-        .split_whitespace()
-        .nth(1)
-        .and_then(|status| status.parse::<u16>().ok())
-        .unwrap_or(0);
-    Ok((status, text))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inflight_saturation_and_shutdown_phase_order() -> Result<(), Box<dyn std::error::Error>> {
     let executor = fake_executor(1, QueueBehavior::Stall);
-    let events = Arc::new(StaticEvents {
-        events: Vec::new(),
-        retained_low: 0,
-        unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-    });
     let state = AppState::new(
         config(0)?,
         Arc::clone(&executor) as Arc<dyn CommandExecutor>,
-        events,
         adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
@@ -1206,10 +663,10 @@ async fn inflight_saturation_and_shutdown_phase_order() -> Result<(), Box<dyn st
     state.stop_admission();
     let (status, response) = http_request(
         address,
-        "GET",
-        &format!("/api/v1/events?{}", scope_query()),
+        "POST",
+        "/api/v1/commands/goal.read",
         Some(SECRET),
-        None,
+        Some(&envelope_body("goal.read", "{}")),
     )
     .await?;
     assert_eq!(status, 503);
@@ -1243,13 +700,13 @@ async fn inflight_saturation_and_shutdown_phase_order() -> Result<(), Box<dyn st
         assert!(error.retryable());
     }
 
-    // Phases 2..4: stream close, bounded inflight drain, worker join. The
+    // Phases 2..3: bounded inflight drain, worker join. The
     // graceful shutdown then closes the listener, so any later connect is
     // expected to fail.
     let shutdown = state.shutdown(Duration::from_millis(100)).await;
     assert_eq!(shutdown.bridge.pending_commands, 0);
     assert_eq!(shutdown.bridge.pending_workers, 0);
-    assert_eq!(shutdown.pending_event_tasks, 0);
+    assert_eq!(shutdown.pending_tasks, 0);
     assert_eq!(shutdown.server, ServerJoinState::Joined);
     assert!(shutdown.is_complete());
     assert!(
@@ -1267,15 +724,7 @@ async fn inflight_saturation_and_shutdown_phase_order() -> Result<(), Box<dyn st
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn capability_and_health_shape() -> Result<(), Box<dyn std::error::Error>> {
     let executor = fake_executor(1, QueueBehavior::Stall);
-    let (address, state) = spawn_server(
-        executor,
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
-    )
-    .await?;
+    let (address, state) = spawn_server(executor).await?;
     assert!(matches!(serve(state.clone()).await,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists));
     let (status, _) = http_request(address, "GET", "/healthz", None, None).await?;
@@ -1297,11 +746,6 @@ async fn capability_and_health_shape() -> Result<(), Box<dyn std::error::Error>>
             "capability must advertise {operation} exactly once"
         );
     }
-    assert!(
-        capability["sse"]["slow_consumer"]
-            .as_str()
-            .is_some_and(|text| text.contains("RESYNC_REQUIRED"))
-    );
     Ok(())
 }
 
@@ -1309,15 +753,7 @@ async fn capability_and_health_shape() -> Result<(), Box<dyn std::error::Error>>
 async fn binding_rejection_http_rejects_source_owned_or_unknown_input()
 -> Result<(), Box<dyn std::error::Error>> {
     let executor = fake_executor(8, QueueBehavior::Complete);
-    let (address, state) = spawn_server(
-        Arc::clone(&executor),
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
-    )
-    .await?;
+    let (address, state) = spawn_server(Arc::clone(&executor)).await?;
     let mut payload = binding_rejection_payload();
     payload["reserved_at_ms"] = serde_json::json!(30);
     let (status, response) = http_request(
@@ -1346,11 +782,6 @@ async fn binding_rejection_lost_reply_preserves_exact_get_selector()
     let state = AppState::new(
         config(0)?.with_command_deadline(Duration::from_millis(20)),
         fake_executor(8, QueueBehavior::Stall),
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
         adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
@@ -1401,15 +832,7 @@ async fn binding_rejection_lost_reply_preserves_exact_get_selector()
 async fn admitted_command_missing_deadline_result_maps_to_unknown_outcome()
 -> Result<(), Box<dyn std::error::Error>> {
     let executor = fake_executor(8, QueueBehavior::Stall);
-    let (address, _state) = spawn_server(
-        executor,
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
-    )
-    .await?;
+    let (address, _state) = spawn_server(executor).await?;
     let body = envelope_body(
         "goal.read",
         r#"{"scope":{"workspace_id":"00000000-0000-0000-0000-000000000050","workspace_revision":1,"locator":{"location_id":"00000000-0000-0000-0000-000000000001","expected_revision":1,"relative_root":"."}},"activity_id":"00000000-0000-0000-0000-000000000002","goal_id":"00000000-0000-0000-0000-000000000004"}"#,
@@ -1448,11 +871,6 @@ async fn admitted_workspace_registration_unknown_outcome_carries_request_readbac
         let state = AppState::new(
             config(0)?.with_command_deadline(Duration::from_millis(20)),
             fake_executor(8, behavior),
-            Arc::new(StaticEvents {
-                events: Vec::new(),
-                retained_low: 0,
-                unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-            }),
             adapter_live_handles()?,
         );
         let address = serve(state.clone()).await?;
@@ -1510,11 +928,6 @@ async fn assert_mutation_readback(
     let state = AppState::new(
         config(0)?.with_command_deadline(Duration::from_millis(20)),
         executor,
-        Arc::new(StaticEvents {
-            events: Vec::new(),
-            retained_low: 0,
-            unknown_workspace: std::sync::atomic::AtomicBool::new(false),
-        }),
         adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
@@ -1569,7 +982,6 @@ async fn assert_mutation_readback(
     );
     assert!(reply["error"]["readback"].get("execution_id").is_none());
     assert_planning_readback(address, authority).await?;
-    assert_goal_deletion_readback(address, authority).await?;
     let shutdown = state.shutdown(Duration::from_millis(100)).await;
     assert!(shutdown.is_successful());
     Ok(())
@@ -1671,43 +1083,6 @@ async fn assert_planning_readback(
     Ok(())
 }
 
-async fn assert_goal_deletion_readback(
-    address: std::net::SocketAddr,
-    authority: &serde_json::Value,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let goal_id = Uuid::from_u128(0x601);
-    let payload = serde_json::json!({
-        "authority": {
-            "scope":authority["scope"], "activity_id":authority["activity"]["activity_id"],
-            "actor":{"session_id":authority["actor"]["session_id"],"principal":authority["actor"]["principal"],
-                "agent_id":authority["actor"]["agent_id"],"expected_coordinator_revision":1}
-        },
-        "target":"goal", "goal_id":goal_id, "goal_created_at_ms":11,
-        "expected_goal_revision":2, "expected_dag_head_revision":3, "observed_at_ms":12
-    });
-    let body = envelope_body("goal.delete", &payload.to_string());
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/goal.delete",
-        Some(SECRET),
-        Some(&body),
-    )
-    .await?;
-    assert_eq!(status, 202, "Goal deletion unknown: {response}");
-    let reply: serde_json::Value = serde_json::from_str(&body_of(&response))?;
-    assert_eq!(reply["error"]["retryable"], false);
-    assert_eq!(
-        reply["error"]["readback"],
-        serde_json::json!({
-            "kind":"goal_deletion", "workspace_id":authority["scope"]["workspace_id"],
-            "activity_id":authority["activity"]["activity_id"],"goal_id":goal_id,
-            "target":"goal", "goal_created_at_ms":11,"expected_goal_revision":2,"expected_dag_head_revision":3
-        })
-    );
-    Ok(())
-}
-
 /// Cancellation is a control instruction: while the command bridge is fully
 /// saturated (and rejects ordinary commands with a typed capacity error), an
 /// execution.cancel must still reach the execution coordinator through the
@@ -1719,8 +1094,6 @@ async fn assert_goal_deletion_readback(
 )]
 async fn execution_cancel_takes_the_fast_lane_when_the_bridge_is_saturated()
 -> Result<(), Box<dyn std::error::Error>> {
-    use std::sync::atomic::AtomicBool;
-
     let root = std::env::temp_dir().join(format!(
         "heterarchy-forge-cancel-fast-lane-{}",
         Uuid::now_v7()
@@ -1732,15 +1105,9 @@ async fn execution_cancel_takes_the_fast_lane_when_the_bridge_is_saturated()
     let mut execution = forge_control::ForgeExecutionCoordinator::start(control_client.clone(), 2)?;
 
     let executor = fake_executor(1, QueueBehavior::Stall);
-    let events = Arc::new(StaticEvents {
-        events: Vec::new(),
-        retained_low: 0,
-        unknown_workspace: AtomicBool::new(false),
-    });
     let state = AppState::new(
         config(0)?,
         Arc::clone(&executor) as Arc<dyn CommandExecutor>,
-        events,
         forge_backend::http::LiveRuntimeHandles {
             probe: Arc::new(control_client),
             execution_fast_lane: Arc::new(execution.client()),

@@ -25,22 +25,14 @@ mod dag_node_receipt_refs;
 mod dag_node_verification_e2e;
 #[path = "real_execution/effect_fact_reads.rs"]
 mod effect_fact_reads;
-#[path = "real_execution/evaluation_evidence.rs"]
-mod evaluation_evidence;
 #[path = "real_execution/lease_readback.rs"]
 mod lease_readback;
 #[path = "real_execution/location_removal.rs"]
 mod location_removal;
 #[path = "real_execution/planning_writes.rs"]
 mod planning_writes;
-#[path = "real_execution/queue_preference.rs"]
-mod queue_preference;
 #[path = "real_execution/readback_enrichment.rs"]
 mod readback_enrichment;
-#[path = "real_execution/recovery_leases.rs"]
-mod recovery_leases;
-#[path = "real_execution/recovery_maintenance.rs"]
-mod recovery_maintenance;
 #[path = "real_execution/registry_ops.rs"]
 mod registry_ops;
 #[path = "real_execution/research_package.rs"]
@@ -50,8 +42,6 @@ pub(crate) mod standalone;
 pub(crate) use standalone::native_rust_ci::{
     restore_fixture_verification_directories, start_package_backend,
 };
-#[path = "real_execution/home_source.rs"]
-mod home_source;
 #[path = "real_execution/workspace_registration.rs"]
 mod workspace_registration;
 
@@ -797,36 +787,6 @@ async fn exchange_json(
     Ok((status, serde_json::from_str(body)?))
 }
 
-async fn assert_http_snapshot(
-    address: SocketAddr,
-    fixture: &Fixture,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let scope = &fixture.scope;
-    let query = format!(
-        "workspace={}&workspace_revision={}&location_id={}&location_revision={}&relative_root={}",
-        scope.workspace_id().into_uuid(),
-        scope.workspace_revision().get(),
-        scope.locator().location_id().into_uuid(),
-        scope.locator().expected_revision().get(),
-        scope.locator().relative_root().display(),
-    );
-    let request = format!(
-        "GET /api/v1/snapshot?{query} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {SECRET}\r\nConnection: close\r\n\r\n"
-    );
-    let (status, body) =
-        tokio::time::timeout(HTTP_ROUNDTRIP_TIMEOUT, exchange_json(address, &request)).await??;
-    assert_eq!(status, 200, "snapshot: {body}");
-    assert_eq!(body["ok"], true);
-    assert_eq!(body["result"]["summary"]["goal_count"], 1);
-    assert_eq!(body["result"]["summary"]["goals_truncated"], false);
-    assert_eq!(
-        body["result"]["summary"]["goals"][0]["goal_id"],
-        json!(fixture.attribution.goal_id().into_uuid())
-    );
-    assert!(body["result"]["watermark_seq"].as_u64().is_some());
-    Ok(())
-}
-
 async fn read_response_bounded(
     stream: &mut tokio::net::TcpStream,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -846,15 +806,13 @@ async fn read_response_bounded(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn real_http_snapshot_plan_source_and_mutation_readback()
--> Result<(), Box<dyn std::error::Error>> {
+async fn real_http_plan_source_and_mutation_readback() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = prepare_fixture()?;
     let config = backend_config()?;
     let product_cache_root = fixture.root.join("product-cache");
     let destination_id = delegated_destination_id(&fixture)?;
     let state = assemble_fixture(config, &fixture, &product_cache_root, destination_id)?;
     let address = serve(state.clone()).await?;
-    assert_http_snapshot(address, &fixture).await?;
     assert_http_plan_reads(address, &fixture).await?;
     let diff_id =
         lease_readback::assert_http_lease_and_mutation_readback(address, &fixture).await?;

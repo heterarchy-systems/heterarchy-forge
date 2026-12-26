@@ -527,7 +527,7 @@ fn assert_package_execution(
         .ok_or("PackageV execution evidence was not persisted")?;
     let header = evidence.header();
     assert_eq!(
-        forge_backend::events::hex_encode(header.request_digest().as_bytes()),
+        forge_backend::ops::encode_hex(header.request_digest().as_bytes()),
         request_digest
     );
     let provenance = header
@@ -543,7 +543,7 @@ fn assert_package_execution(
         .ok_or("PackageV project-command evidence missing")?;
     assert_eq!(project_command.class(), ProjectCommandClass::Verify);
     assert_eq!(
-        forge_backend::events::hex_encode(project_command.catalog_fingerprint().hash().as_bytes()),
+        forge_backend::ops::encode_hex(project_command.catalog_fingerprint().hash().as_bytes()),
         catalog_fingerprint
     );
     let verification = evidence

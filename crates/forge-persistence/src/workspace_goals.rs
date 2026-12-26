@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::workspace_dags;
 use crate::workspace_goal_creation_watermarks;
-use crate::workspace_goal_deletion;
+
 use crate::workspace_semantic_events::{
     self, SemanticEventAppend, SemanticEventKind, SemanticEventSubjects,
 };
@@ -220,9 +220,6 @@ pub(crate) fn insert_goal_in_transaction(
     }
     if goal.revision() != GoalRevision::INITIAL || goal.status().kind() != GoalStatusKind::Active {
         return Err(GoalStoreError::InvalidTransition);
-    }
-    if workspace_goal_deletion::has_pending_goal_cleanup(transaction, goal.id())? {
-        return Err(GoalStoreError::CleanupJournalPending { goal_id: goal.id() });
     }
     let created_at_ms = goal.timestamps().created_at().get();
     if workspace_goal_creation_watermarks::greatest_created_at_ms(
@@ -1901,8 +1898,6 @@ pub enum GoalStoreError {
     IdentityConflict,
     #[error("Goal creation timestamp for {goal_id} must advance beyond retained history")]
     CreationTimestampNotIncreasing { goal_id: GoalId },
-    #[error("Goal {goal_id} cannot be reused while filesystem cleanup is pending")]
-    CleanupJournalPending { goal_id: GoalId },
     #[error("Goal revision conflict")]
     RevisionConflict,
     #[error("Goal revision overflow")]

@@ -4,55 +4,8 @@ use crate::{
     DiffByteCount, DiffId, DiffPayloadHash, DiffRevision, RegisteredDiffEvidence, TimestampMillis,
 };
 
-const MAX_RETENTION_KEEP_COUNT: u32 = 10_000;
-const MAX_RETENTION_PLAN_RESULTS: u32 = 256;
 const MAX_ARTIFACT_INVENTORY_RESULTS: u32 = 1_024;
 const MAX_ARTIFACT_NAME_BYTES: usize = 255;
-
-/// Explicit keep-most-recent policy input. No implicit/default deletion policy
-/// is encoded by this type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DiffRetentionKeepCount(u32);
-
-impl DiffRetentionKeepCount {
-    pub const fn new(value: u32) -> Result<Self, DiffRetentionBoundError> {
-        if value > MAX_RETENTION_KEEP_COUNT {
-            Err(DiffRetentionBoundError::KeepCount {
-                actual: value,
-                maximum: MAX_RETENTION_KEEP_COUNT,
-            })
-        } else {
-            Ok(Self(value))
-        }
-    }
-
-    pub const fn get(self) -> u32 {
-        self.0
-    }
-}
-
-/// Maximum purge candidates returned by one dry-run plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DiffRetentionPlanLimit(u32);
-
-impl DiffRetentionPlanLimit {
-    pub const DEFAULT: Self = Self(50);
-
-    pub const fn new(value: u32) -> Result<Self, DiffRetentionBoundError> {
-        if value == 0 || value > MAX_RETENTION_PLAN_RESULTS {
-            Err(DiffRetentionBoundError::PlanLimit {
-                actual: value,
-                maximum: MAX_RETENTION_PLAN_RESULTS,
-            })
-        } else {
-            Ok(Self(value))
-        }
-    }
-
-    pub const fn get(self) -> u32 {
-        self.0
-    }
-}
 
 /// Bounded descriptor inventory size for Diff artifact doctor/cleanup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -79,41 +32,8 @@ impl DiffArtifactInventoryLimit {
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum DiffRetentionBoundError {
-    #[error("Diff retention keep count {actual} exceeds {maximum}")]
-    KeepCount { actual: u32, maximum: u32 },
-    #[error("Diff retention plan limit {actual} is outside 1..={maximum}")]
-    PlanLimit { actual: u32, maximum: u32 },
     #[error("Diff artifact inventory limit {actual} is outside 1..={maximum}")]
     InventoryLimit { actual: u32, maximum: u32 },
-}
-
-/// Immutable dry-run retention plan. Candidates remain Ready until an explicit
-/// purge command performs its own revision CAS.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffRetentionPlan {
-    keep_recent: DiffRetentionKeepCount,
-    candidates: Vec<RegisteredDiffEvidence>,
-}
-
-impl DiffRetentionPlan {
-    pub fn new(
-        keep_recent: DiffRetentionKeepCount,
-        candidates: Vec<RegisteredDiffEvidence>,
-    ) -> Self {
-        Self {
-            keep_recent,
-            candidates,
-        }
-    }
-
-    pub const fn keep_recent(&self) -> DiffRetentionKeepCount {
-        self.keep_recent
-    }
-
-    pub fn candidates(&self) -> &[RegisteredDiffEvidence] {
-        &self.candidates
-    }
 }
 
 /// First durable transition for explicit payload deletion.
@@ -390,10 +310,6 @@ mod tests {
 
     #[test]
     fn explicit_bounds_and_native_names_fail_closed() -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(DiffRetentionKeepCount::new(0)?.get(), 0);
-        assert!(DiffRetentionKeepCount::new(10_001).is_err());
-        assert_eq!(DiffRetentionPlanLimit::new(256)?.get(), 256);
-        assert!(DiffRetentionPlanLimit::new(0).is_err());
         assert_eq!(DiffArtifactInventoryLimit::new(1_024)?.get(), 1_024);
         assert!(DiffArtifactInventoryName::new(Vec::new()).is_err());
         assert!(DiffArtifactInventoryName::new(b"../escape".to_vec()).is_err());

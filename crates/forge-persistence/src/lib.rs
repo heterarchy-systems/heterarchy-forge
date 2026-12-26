@@ -40,13 +40,7 @@ pub use workspace_agent_assignments::{
     AgentAssignmentOfferSealAuthority, AgentAssignmentOfferSealSnapshot, AgentAssignmentStoreError,
     DagNodeAssignmentSnapshot,
 };
-pub use workspace_goal_deletion::{
-    GoalDeletionArtifact, GoalDeletionArtifactKind, GoalDeletionArtifactProof,
-    GoalDeletionArtifactStatus, GoalDeletionCleanupOutcome, GoalDeletionCleanupReadback,
-    GoalDeletionCleanupStatus, GoalDeletionPendingInventory, GoalDeletionPendingSummary,
-    GoalDeletionStage, GoalDeletionStoreError,
-};
-pub use workspace_store::{GoalDeletionAdmission, GoalDeletionStore};
+pub use workspace_goal_deletion::GoalDeletionStoreError;
 pub(crate) mod workspace_evaluation_evidence;
 mod workspace_home_transfers;
 mod workspace_queue_settings;
@@ -99,10 +93,8 @@ pub use workspace_agent_departure_reconciliation::{
 };
 pub use workspace_agent_events::AgentEventStoreError;
 pub use workspace_agent_migration::{
-    AgentOperationsExportCursor, AgentOperationsExportError, AgentOperationsExportPage,
-    AgentOperationsExportRecord, AgentOperationsFreeze, AgentOperationsFreezeRequest,
-    AgentOperationsFreezeState, AgentOperationsInboxKey, AgentOperationsInboxReceipt,
-    AgentOperationsMigrationError, AgentOperationsPresenceRow,
+    AgentOperationsFreeze, AgentOperationsFreezeRequest, AgentOperationsFreezeState,
+    AgentOperationsMigrationError,
 };
 pub use workspace_agents::AgentStoreError;
 pub use workspace_approvals::ExecutionAdmissionContext;
@@ -142,26 +134,19 @@ pub use workspace_executions::{
     ExecutionEvidenceRecord, ExecutionStoreError,
 };
 pub use workspace_goals::{GoalCompletionReceipt, GoalEvidenceRecord, GoalStoreError};
-pub use workspace_queue_settings::{
-    QueueSettings, QueueSettingsRevision, QueueSettingsRevisionError, QueueSettingsTransitionError,
-    RegisteredQueueSettings, WorkspaceQueueSettingsStoreError,
-};
+pub use workspace_queue_settings::WorkspaceQueueSettingsStoreError;
 pub use workspace_recovery::{
     RecoveryLeaseClaimResult, RecoveryLeaseClaimStatus, RecoveryStoreError,
 };
 pub use workspace_semantic_events::{
-    GoalSnapshotState, GoalSnapshotSummary, MAX_WORKSPACE_SNAPSHOT_GOAL_SUMMARIES,
-    SemanticEventAppend, SemanticEventError, SemanticEventKind, SemanticEventPage,
-    SemanticEventRecord, SemanticEventSubjects, WorkspaceSemanticSnapshot,
+    SemanticEventAppend, SemanticEventError, SemanticEventKind, SemanticEventSubjects,
 };
 pub use workspace_store::{
     CurrentDagNodeReceiptRefScope, CurrentDagNodeReceiptRefsSnapshot, DagNodeCompletionReceiptRef,
-    DagNodeCompletionReceiptRefIdentity, EvaluationAssignmentReview,
-    EvaluationAssignmentSubmission, EvaluationEvidenceMutationIdentity, EvaluationT1ClosureOutcome,
-    RecoveryRunOperation, WORKSPACE_APPLICATION_ID, WorkspaceDoctorCount, WorkspaceDoctorIntegrity,
-    WorkspaceDoctorOutcome, WorkspaceDoctorReport, WorkspaceDoctorSourceObservation,
-    WorkspaceJournalBinding, WorkspaceStateRemovalBlocker, WorkspaceStore, WorkspaceStoreError,
-    WorkspaceStoreHealth,
+    DagNodeCompletionReceiptRefIdentity, RecoveryRunOperation, WORKSPACE_APPLICATION_ID,
+    WorkspaceDoctorCount, WorkspaceDoctorIntegrity, WorkspaceDoctorOutcome, WorkspaceDoctorReport,
+    WorkspaceDoctorSourceObservation, WorkspaceJournalBinding, WorkspaceStateRemovalBlocker,
+    WorkspaceStore, WorkspaceStoreError, WorkspaceStoreHealth,
 };
 pub use workspace_verification::{VerificationBeginResult, VerificationStoreError};
 pub use workspace_writer_leases::{MAX_ACTIVE_WRITER_LEASES, WriterLeaseStoreError};
@@ -177,11 +162,7 @@ pub use workspace_executions::native_closure::ExecutionNativeClosureSnapshot;
 
 pub use workspace_store::CURRENT_SCHEMA_VERSION as CURRENT_WORKSPACE_SCHEMA_VERSION;
 
-pub use workspace_home_transfers::{
-    HomeTransferSourceInventoryError, HomeTransferSourceOutcome, HomeTransferSourceRecord,
-    HomeTransferSourceRecordParts, HomeTransferSourceState, HomeTransferStoreError,
-    decode_home_transfer_source_request, encode_home_transfer_source_request,
-};
+pub use workspace_home_transfers::HomeTransferStoreError;
 
 pub(crate) const SQLITE_IN_CLAUSE_CHUNK: usize = 128;
 

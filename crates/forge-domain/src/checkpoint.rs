@@ -56,8 +56,6 @@ pub enum GitObjectFormat {
 pub struct GitObjectId([u8; SHA1_BYTES]);
 
 impl GitObjectId {
-    pub const BYTE_LEN: usize = SHA1_BYTES;
-
     pub const fn from_sha1_bytes(value: [u8; SHA1_BYTES]) -> Self {
         Self(value)
     }

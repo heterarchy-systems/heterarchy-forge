@@ -167,7 +167,7 @@ pub(super) fn record_json(record: &ExecutionEvidenceRecord) -> Value {
     json!({"execution_id":header.id().into_uuid(),"workspace_id":header.workspace_id().into_uuid(),
         "activity_id":header.activity_id().into_uuid(),"mode":match header.mode() {
             forge_domain::ExecutionMode::Shell=>"shell", forge_domain::ExecutionMode::Structured=>"structured"},
-        "request_digest":crate::events::hex_encode(header.request_digest().as_bytes()),
+        "request_digest":super::encode_hex(header.request_digest().as_bytes()),
         "cwd_base64":header.cwd().map(|path|base64::engine::general_purpose::STANDARD.encode(path.as_path().as_os_str().as_encoded_bytes())),
         "timeout_ms":header.limits().timeout().get(),"output_limit":header.limits().output().get(),
         "permissions":{"workspace_read":header.permissions().workspace_read(),"workspace_write":header.permissions().workspace_write(),

@@ -1003,14 +1003,6 @@ fn insert_input(
     evidence: VerificationInputEvidence,
     created_at: TimestampMillis,
 ) -> Result<(), VerificationStoreError> {
-    if crate::workspace_goal_deletion::artifact_identity_is_pending(
-        transaction,
-        crate::workspace_goal_deletion::GoalDeletionArtifactIdentity::VerificationInput(
-            evidence.input_id(),
-        ),
-    )? {
-        return Err(VerificationStoreError::IdentityConflict);
-    }
     let inserted = transaction.execute(
         "INSERT INTO verification_inputs (
             input_id, workspace_id, policy, fingerprint, file_count, total_bytes,

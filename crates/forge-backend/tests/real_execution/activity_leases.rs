@@ -899,12 +899,19 @@ fn lock_workspace_b(fixture: &Fixture) -> Result<WorkspaceBLock, Box<dyn std::er
     Ok(WorkspaceBLock { scope, connection })
 }
 
-fn queue_replace_payload(scope: &ResolvedWorkspaceScope) -> Value {
-    json!({
+/// A general-lane write that waits for the locked Workspace database.
+fn coordinator_claim_payload(
+    fixture: &Fixture,
+    scope: &ResolvedWorkspaceScope,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    Ok(json!({
         "scope": scope_json_from_scope(scope),
-        "capacity": 128,
-        "expected_revision": Value::Null,
-    })
+        "activity_id": fixture.activity_id.into_uuid(),
+        "session_id": fixture.session_id.into_uuid(),
+        "agent_id": fixture.agent_id.into_uuid(),
+        "principal": { "kind": "trusted_stdio" },
+        "observed_at_ms": timestamp_now()?.get(),
+    }))
 }
 
 fn single_renew_payload(
@@ -1047,9 +1054,6 @@ impl LeaseCapacityFixture {
         let state = forge_backend::AppState::new(
             config,
             executor,
-            std::sync::Arc::new(forge_backend::events::ControlEventQuery::new(
-                fixture.client.clone(),
-            )),
             forge_backend::http::LiveRuntimeHandles {
                 probe: std::sync::Arc::new(fixture.client.clone()),
                 execution_fast_lane: std::sync::Arc::new(fixture.execution.client()),
@@ -1237,18 +1241,19 @@ async fn exercise_lease_lane_while_workspace_b_is_locked(
 
 async fn open_general_queue_pair(
     address: SocketAddr,
+    fixture: &Fixture,
     scope: &ResolvedWorkspaceScope,
 ) -> Result<(tokio::net::TcpStream, tokio::net::TcpStream), Box<dyn std::error::Error>> {
     let first = super::binding_lifecycle::open_command_without_read(
         address,
-        "workspace.queue.settings.replace",
-        queue_replace_payload(scope),
+        "activity.coordinator_claim",
+        coordinator_claim_payload(fixture, scope)?,
     )
     .await?;
     let second = match super::binding_lifecycle::open_command_without_read(
         address,
-        "workspace.queue.settings.replace",
-        queue_replace_payload(scope),
+        "activity.coordinator_claim",
+        coordinator_claim_payload(fixture, scope)?,
     )
     .await
     {
@@ -1269,7 +1274,7 @@ async fn real_http_activity_lease_lane_progresses_while_general_workspace_b_is_l
     let address = serve(state.clone()).await?;
     let workspace_b = lock_workspace_b(&fixture)?;
     let (mut general_one, mut general_two) =
-        match open_general_queue_pair(address, &workspace_b.scope).await {
+        match open_general_queue_pair(address, &fixture, &workspace_b.scope).await {
             Ok(streams) => streams,
             Err(error) => {
                 drop(workspace_b.connection);
@@ -1279,42 +1284,27 @@ async fn real_http_activity_lease_lane_progresses_while_general_workspace_b_is_l
             }
         };
 
-    let (started_sender, started_receiver) = std::sync::mpsc::channel();
-    let (status_sender, status_receiver) = std::sync::mpsc::channel();
-    let status_client = fixture.client.clone();
-    let status_scope = workspace_b.scope.clone();
-    let status_worker = std::thread::spawn(move || {
-        let _ = started_sender.send(());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let result = status_client.workspace_queue_status(status_scope.workspace_id());
-            if result.as_ref().is_ok_and(|status| status.active_worker())
-                || result.is_err()
-                || Instant::now() >= deadline
-            {
-                let _ = status_sender.send(result);
-                break;
-            }
-            std::thread::yield_now();
-        }
+    // The general worker is held once an ordinary read stops returning.
+    let (read_sender, read_receiver) = std::sync::mpsc::channel();
+    let read_client = fixture.client.clone();
+    let reader = std::thread::spawn(move || {
+        while read_sender
+            .send(read_client.location_list().is_ok())
+            .is_ok()
+        {}
     });
-    let barrier_result: Result<(), Box<dyn std::error::Error>> =
-        match started_receiver.recv_timeout(Duration::from_secs(1)) {
-            Ok(()) => match status_receiver.recv_timeout(Duration::from_secs(5)) {
-                Ok(Ok(status)) => {
-                    assert!(status.active_worker());
-                    Ok(())
-                }
-                Ok(Err(error)) => Err(format!("Workspace B queue status failed: {error:?}").into()),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(
-                    "native general worker was not observed active before lease commands".into(),
-                ),
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    Err("Workspace B queue status worker disconnected".into())
-                }
-            },
-            Err(error) => Err(format!("Workspace B queue status did not start: {error:?}").into()),
-        };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let barrier_result: Result<(), Box<dyn std::error::Error>> = loop {
+        match read_receiver.recv_timeout(Duration::from_millis(250)) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break Ok(()),
+            Ok(true) if Instant::now() < deadline => {}
+            outcome => {
+                break Err(
+                    format!("general worker was never held by Workspace B: {outcome:?}").into(),
+                );
+            }
+        }
+    };
 
     let lease_result = exercise_lease_lane_while_workspace_b_is_locked(address, &fixture).await;
 
@@ -1325,15 +1315,14 @@ async fn real_http_activity_lease_lane_progresses_while_general_workspace_b_is_l
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;
-    let status_result = status_worker
-        .join()
-        .map_err(|_| "Workspace B queue status worker panicked");
+    drop(read_receiver);
+    let reader_result = reader.join().map_err(|_| "general reader panicked");
     let shutdown = state.shutdown(Duration::from_secs(5)).await;
     let fixture_result = fixture.shutdown();
     barrier_result?;
     lease_result?;
     general_result?;
-    status_result?;
+    reader_result?;
     if !shutdown.is_successful() {
         return Err("backend shutdown did not complete".into());
     }

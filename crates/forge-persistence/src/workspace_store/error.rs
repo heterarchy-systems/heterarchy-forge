@@ -1,12 +1,11 @@
 use super::{
     ActivityId, ActivityLeaseRevision, ActivityRevision, ActivityState,
     ActivitySuccessorStoreError, AgentDagStoreError, AgentEventStoreError, AgentStoreError,
-    ApprovalStoreError, CoordinatorStoreError, DiffStoreError, Error,
-    EvaluationEvidenceMutationIdentity, ExecutionStoreError, GoalStoreError, LocationId, PathBuf,
-    RecoveryStoreError, RuntimeInstanceId, StateLayoutError, TimestampMillis, Uuid,
-    VerificationStoreError, WorkspaceId, WorkspaceQueueSettingsStoreError, WorkspaceRevision,
-    WorkspaceRootFingerprint, WorkspaceStateGateError, WorkspaceStateRemovalBlocker,
-    WriterLeaseStoreError, io, workspace_goal_deletion,
+    ApprovalStoreError, CoordinatorStoreError, DiffStoreError, Error, ExecutionStoreError,
+    GoalStoreError, LocationId, PathBuf, RecoveryStoreError, RuntimeInstanceId, StateLayoutError,
+    TimestampMillis, Uuid, VerificationStoreError, WorkspaceId, WorkspaceQueueSettingsStoreError,
+    WorkspaceRevision, WorkspaceRootFingerprint, WorkspaceStateGateError,
+    WorkspaceStateRemovalBlocker, WriterLeaseStoreError, io, workspace_goal_deletion,
 };
 
 #[derive(Debug, Error)]
@@ -60,15 +59,8 @@ pub enum WorkspaceStoreError {
     EffectFactOutbox(#[from] crate::EffectFactOutboxError),
     #[error(transparent)]
     SemanticEvents(#[from] crate::SemanticEventError),
-    #[error("semantic events requested for Workspace {actual}; the bound Workspace is {expected}")]
-    SemanticEventsWorkspaceMismatch {
-        expected: WorkspaceId,
-        actual: WorkspaceId,
-    },
     #[error(transparent)]
     AdmissionEnvelope(#[from] crate::workspace_admission_envelopes::AdmissionEnvelopeError),
-    #[error(transparent)]
-    AgentOperationsExport(#[from] crate::AgentOperationsExportError),
     #[error(
         "Agent operations freeze committed, but its live binding could not be confirmed; read the same migration identity"
     )]
@@ -83,11 +75,6 @@ pub enum WorkspaceStoreError {
         #[source]
         source: Box<WorkspaceStoreError>,
     },
-    #[error("Goal deletion committed, but its live binding could not be confirmed")]
-    GoalDeletionCommittedUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
     #[error("planning committed, but its live binding could not be confirmed")]
     PlanningCommittedUnconfirmed {
         #[source]
@@ -98,43 +85,14 @@ pub enum WorkspaceStoreError {
         #[source]
         source: Box<WorkspaceStoreError>,
     },
-    #[error(
-        "evaluation source mutation {identity:?} may have committed; exact readback is required"
-    )]
-    EvaluationEvidenceCommittedUnconfirmed {
-        identity: EvaluationEvidenceMutationIdentity,
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync + 'static>,
-    },
     #[error("evaluation source evidence persistence failed")]
     EvaluationEvidence(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
     #[error(transparent)]
     HomeTransfer(#[from] crate::HomeTransferStoreError),
-    #[error("Home-transfer source preparation {preparation_id} requires durable readback")]
-    HomeTransferReadbackRequired {
-        preparation_id: Uuid,
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
     #[error(transparent)]
     AgentAssignment(#[from] crate::AgentAssignmentStoreError),
     #[error(transparent)]
     GoalDeletion(#[from] workspace_goal_deletion::GoalDeletionStoreError),
-    #[error("Workspace queue preference committed, but its live binding could not be confirmed")]
-    WorkspaceQueueSettingsCommittedUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error("recovery-maintenance lease committed, but its live binding could not be confirmed")]
-    RecoveryMaintenanceLeaseCommittedUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error("recovery lease clock or command observation failed")]
-    RecoveryLeaseClockObservation {
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync + 'static>,
-    },
     #[error("recovery classification original Workspace binding changed")]
     RecoveryClassificationBindingConflict,
     #[error("recovery classification may have committed; exact readback is required")]

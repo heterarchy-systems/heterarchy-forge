@@ -1,4 +1,4 @@
-//! Versioned wire envelope for requests, replies, and SSE event payloads.
+//! Versioned wire envelope for requests and replies.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -72,14 +72,4 @@ impl Reply {
             error: error.clone(),
         })
     }
-}
-
-/// Terminal in-stream hint emitted before a slow-consumer disconnect or a
-/// stream-level failure. Cursor-neutral: it carries no event id.
-#[must_use]
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct StreamResyncHint {
-    pub resync_required: bool,
-    pub reason: String,
-    pub high_water: Option<u64>,
 }

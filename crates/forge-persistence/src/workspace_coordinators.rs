@@ -21,7 +21,6 @@ use crate::workspace_agents::{self, AgentStoreError};
 
 const COORDINATORS_TABLE: &str = "activity_coordinators";
 const EXPECTED_COORDINATORS_TABLE_SQL: &str = "CREATE TABLE activity_coordinators (activity_id BLOB PRIMARY KEY NOT NULL REFERENCES activities(activity_id) CHECK(length(activity_id) = 16), workspace_id BLOB NOT NULL REFERENCES workspace(workspace_id) CHECK(length(workspace_id) = 16), agent_id BLOB NOT NULL CHECK(length(agent_id) = 16), revision INTEGER NOT NULL CHECK(revision >= 1), updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms >= 0), FOREIGN KEY(agent_id, workspace_id, activity_id) REFERENCES agent_instances(agent_id, workspace_id, activity_id))";
-const EXPORT_COORDINATORS_QUERY: &str = "SELECT substr(activity_id,1,17), substr(workspace_id,1,17), substr(agent_id,1,17), revision, updated_at_ms FROM activity_coordinators WHERE workspace_id = ?1 AND (?2 IS NULL OR activity_id > ?2) ORDER BY activity_id ASC LIMIT ?3";
 
 pub(crate) fn create_schema(connection: &Connection) -> Result<(), CoordinatorStoreError> {
     connection.execute_batch(EXPECTED_COORDINATORS_TABLE_SQL)?;
@@ -52,53 +51,6 @@ pub(crate) fn get(
     activity_id: ActivityId,
 ) -> Result<Option<ActivityCoordinatorBinding>, CoordinatorStoreError> {
     get_in_transaction(connection, activity_id)
-}
-
-/// Read Coordinator bindings for a frozen source in exact `activity_id` BLOB
-/// order.  The caller owns the surrounding read transaction.
-pub(crate) fn export_coordinators(
-    connection: &Connection,
-    workspace_id: WorkspaceId,
-    after: Option<ActivityId>,
-    limit: u32,
-) -> Result<Vec<ActivityCoordinatorBinding>, CoordinatorStoreError> {
-    let after_bytes = after.map(|value| value.into_uuid().into_bytes().to_vec());
-    let mut statement = connection.prepare(EXPORT_COORDINATORS_QUERY)?;
-    let mut rows = statement.query(params![
-        workspace_id.into_uuid().as_bytes(),
-        after_bytes,
-        limit,
-    ])?;
-    let mut coordinators = Vec::new();
-    while let Some(row) = rows.next()? {
-        let activity_id = ActivityId::from_uuid(decode_uuid(
-            &row.get::<_, Vec<u8>>(0)?,
-            "coordinator.activity_id",
-        )?);
-        let actual_workspace = WorkspaceId::from_uuid(decode_uuid(
-            &row.get::<_, Vec<u8>>(1)?,
-            "coordinator.workspace_id",
-        )?);
-        if actual_workspace != workspace_id {
-            return Err(CoordinatorStoreError::ActivityWorkspaceMismatch);
-        }
-        let agent_id = AgentInstanceId::from_uuid(decode_uuid(
-            &row.get::<_, Vec<u8>>(2)?,
-            "coordinator.agent_id",
-        )?);
-        let revision = ActivityCoordinatorRevision::new(row.get(3)?)
-            .map_err(|_| CoordinatorStoreError::CorruptRecord("coordinator.revision"))?;
-        let updated_at = TimestampMillis::new(row.get(4)?)
-            .map_err(|_| CoordinatorStoreError::CorruptRecord("coordinator.updated_at_ms"))?;
-        coordinators.push(ActivityCoordinatorBinding::new(
-            actual_workspace,
-            activity_id,
-            agent_id,
-            revision,
-            updated_at,
-        ));
-    }
-    Ok(coordinators)
 }
 
 pub(crate) fn claim(

@@ -110,7 +110,6 @@ async fn run_cross_process(
         .wait_for_endpoint(STARTUP_TIMEOUT, parse_backend_endpoint)
         .await?;
 
-    assert_http_snapshot(backend_address, fixture).await?;
     let diff_id =
         lease_readback::assert_http_lease_and_mutation_readback(backend_address, fixture).await?;
     readback_enrichment::assert_http_readback_enrichment(backend_address, fixture, diff_id).await?;

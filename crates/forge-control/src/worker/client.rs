@@ -12,16 +12,16 @@ use super::{
     AgentDepartureReconcileRequest, AgentExecutionAuthorityRequest, AgentFocusRequest,
     AgentInboxListRequest, AgentListRequest, AgentOperationsDelegateReferenceRequest,
     AgentOperationsDelegationReadRequest, AgentOperationsDelegationRequest,
-    AgentOperationsExportRequest, AgentOperationsFreezeReadRequest,
-    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest, AgentSessionResolveRequest,
-    AgentWorkUpdateRequest, ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId,
-    ApprovalCleanupOwner, ApprovalCleanupPermit, ApprovalCleanupPlan, ApprovalCleanupReadback,
-    ApprovalCreateRequest, ApprovalDecisionRequest, ApprovalExecutionGrantReadback,
-    ApprovalExpiryPlan, ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult,
-    ApprovalOnceRequest, ApprovalRequestId, Arc, AtomicBool, AuthorizedExecutionRead,
-    ClaimRecoveryLease, CloseActivity, CompleteExecution, ControlClientError, ControlError,
-    ControlErrorCode, CoordinatorClaimRequest, CoordinatorGetRequest, CoordinatorTransferRequest,
-    DagNodeAssignmentSnapshot, DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
+    AgentOperationsFreezeReadRequest, AgentOperationsFreezeReleaseRequest,
+    AgentOperationsFreezeRequest, AgentSessionResolveRequest, AgentWorkUpdateRequest,
+    ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId, ApprovalCleanupOwner,
+    ApprovalCleanupPermit, ApprovalCleanupPlan, ApprovalCleanupReadback, ApprovalCreateRequest,
+    ApprovalDecisionRequest, ApprovalExecutionGrantReadback, ApprovalExpiryPlan,
+    ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
+    ApprovalRequestId, Arc, AtomicBool, AuthorizedExecutionRead, CloseActivity, CompleteExecution,
+    ControlClientError, ControlError, ControlErrorCode, CoordinatorClaimRequest,
+    CoordinatorGetRequest, CoordinatorTransferRequest, DagNodeAssignmentSnapshot,
+    DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
     DagNodeCompletionReceiptRefsListCurrentRequest,
     DagNodeCompletionReceiptRefsListCurrentSnapshot, DagNodeCompletionReceiptSnapshot,
     DagNodeEvidenceScope, DagNodeId, DagNodeStartRequest, DagNodeUpdateRequest, DagRevisionNumber,
@@ -33,22 +33,19 @@ use super::{
     DagSettleRequest, DeleteOrphanDiffArtifactRequest, DeleteOrphanDiffArtifactResult,
     DiffArtifactDoctorRequest, DiffArtifactDoctorResult, DiffDoctorRequest, DiffDoctorResult,
     DiffListRequest, DiffListResult, DiffPurgeRequest, DiffPurgeResult, DiffReadRequest,
-    DiffReadResult, DiffRetentionPlanRequest, DiffRetentionPlanResult, EffectFactOutboxReadRequest,
-    ExecutionGrant, ExecutionId, ExecutionListLimit, ExecutionOutputCursor, ExecutionOutputEvent,
-    FailExecution, ForgeControlRequest, GoalCompletionRequest, GoalContractRevisionRequest, GoalId,
-    GoalListLimit, GoalReview, LocationId, LocationRevision, MAX_ACTIVITY_LEASE_OBSERVATION_IDS,
-    MarkExecutionRunning, Ordering, PendingControl, PreparedProjectCommandVerification,
-    ProjectCommandListRequest, ProjectCommandListResult, QueueMailbox, QueueRuntimeError,
-    QueueStatus, RecoveryLeaseClaimOperation, RecoveryMaintenanceLease, RecoveryMaintenanceReport,
-    RecoveryMaintenanceRequest, RegisterLocationRequest, RegisteredActivity,
-    RegisteredApprovalRequest, RegisteredDagNode, RegisteredExecution, RegisteredGoal,
-    RegisteredLocation, ReleaseActivityLease, ReleaseRecoveryLease, RenewActivityLease,
-    RenewRecoveryLease, ResolvedWorkspaceScope, Response, RuntimeInstanceId, SetLocationState,
+    DiffReadResult, EffectFactOutboxReadRequest, ExecutionGrant, ExecutionId, ExecutionListLimit,
+    ExecutionOutputCursor, ExecutionOutputEvent, FailExecution, ForgeControlRequest,
+    GoalCompletionRequest, GoalContractRevisionRequest, GoalId, GoalListLimit, GoalReview,
+    LocationId, LocationRevision, MAX_ACTIVITY_LEASE_OBSERVATION_IDS, MarkExecutionRunning,
+    Ordering, PendingControl, PreparedProjectCommandVerification, ProjectCommandListRequest,
+    ProjectCommandListResult, QueueMailbox, RecoveryMaintenanceReport, RecoveryMaintenanceRequest,
+    RegisterLocationRequest, RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode,
+    RegisteredExecution, RegisteredGoal, RegisteredLocation, ReleaseActivityLease,
+    RenewActivityLease, ResolvedWorkspaceScope, Response, RuntimeInstanceId, SetLocationState,
     StoredDagRevision, SyncSender, TimestampMillis, TrySendError, VerificationProjection,
     WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
-    WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceId,
-    WorkspaceLocator, WorkspaceQueueSettingsRequest, WriterLeaseAcquireRequest,
-    WriterLeaseGetRequest, WriterLeaseListPage, WriterLeaseListRequest,
+    WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceLocator,
+    WriterLeaseAcquireRequest, WriterLeaseGetRequest, WriterLeaseListPage, WriterLeaseListRequest,
     WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
     map_queue_enqueue_error, mpsc, queue_attribution_for_request, queue_timestamp_micros,
     service_class_for_request,
@@ -69,13 +66,6 @@ pub struct ForgeControlClient {
 }
 
 impl ForgeControlClient {
-    /// Run one service-scoped Home source Prepare, `AbortUnstarted`, or Get.
-    pub fn home_transfer_source(
-        &self,
-        command: crate::HomeTransferSourceCommand,
-    ) -> Result<crate::HomeTransferSourceResponse, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::HomeTransferSource { command, response })
-    }
     #[cfg(test)]
     pub(crate) fn journal_test_channel(capacity: usize) -> (Self, Receiver<ForgeControlRequest>) {
         let (sender, receiver) = mpsc::sync_channel(capacity);
@@ -94,62 +84,14 @@ impl ForgeControlClient {
     ) -> Result<ActivityReadSnapshot, ControlClientError> {
         self.submit(|response| ForgeControlRequest::ActivityRead { request, response })
     }
-    pub fn goal_delete_pending(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        limit: u32,
-    ) -> Result<forge_persistence::GoalDeletionPendingInventory, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::GoalDeletePending {
-            scope,
-            limit,
-            response,
-        })
-    }
-    pub fn goal_delete(
-        &self,
-        request: crate::GoalDeleteRequest,
-        product_cache_root: Option<std::path::PathBuf>,
-    ) -> Result<crate::GoalDeleteOutcome, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::GoalDelete {
-            request,
-            product_cache_root,
-            response,
-        })
-    }
     pub fn agent_assignment_mutate(
         &self,
         request: crate::AgentAssignmentMutationRequest,
+        destination_id: uuid::Uuid,
     ) -> Result<forge_domain::RegisteredAgentAssignment, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::AgentAssignmentMutate { request, response })
-    }
-
-    /// Mutate a submitted or reviewed assignment while passing the configured
-    /// source backend identity through the bounded worker to the source-clock
-    /// persistence method. Legacy native callers keep using
-    /// [`Self::agent_assignment_mutate`].
-    pub fn agent_assignment_mutate_with_source_clock(
-        &self,
-        request: crate::AgentAssignmentMutationRequest,
-        service: crate::EvaluationEvidenceService,
-    ) -> Result<forge_domain::RegisteredAgentAssignment, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::AgentAssignmentMutateWithSourceClock {
-                request,
-                service,
-                response,
-            },
-        )
-    }
-
-    /// Execute one closed source-evidence command through the single owner.
-    pub fn evaluation_evidence(
-        &self,
-        request: crate::EvaluationEvidenceRequest,
-        service: crate::EvaluationEvidenceService,
-    ) -> Result<crate::EvaluationEvidenceResponse, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::EvaluationEvidence {
+        self.submit(|response| ForgeControlRequest::AgentAssignmentMutate {
             request,
-            service,
+            destination_id,
             response,
         })
     }
@@ -272,13 +214,6 @@ impl ForgeControlClient {
         self.submit(|response| ForgeControlRequest::AgentOperationsFreezeRead { request, response })
     }
 
-    pub fn agent_operations_export(
-        &self,
-        request: AgentOperationsExportRequest,
-    ) -> Result<forge_persistence::AgentOperationsExportPage, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::AgentOperationsExport { request, response })
-    }
-
     pub fn agent_operations_freeze_release(
         &self,
         request: AgentOperationsFreezeReleaseRequest,
@@ -363,21 +298,6 @@ impl ForgeControlClient {
         self.submit(|response| ForgeControlRequest::EffectFactOutboxRead { request, response })
     }
 
-    pub fn semantic_events_page(
-        &self,
-        request: crate::semantic_projection::SemanticEventsPageRequest,
-    ) -> Result<crate::semantic_projection::SemanticEventsPageResult, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::SemanticEventsPage { request, response })
-    }
-
-    pub fn workspace_semantic_snapshot(
-        &self,
-        request: crate::semantic_projection::WorkspaceSemanticSnapshotRequest,
-    ) -> Result<crate::semantic_projection::WorkspaceSemanticSnapshotResult, ControlClientError>
-    {
-        self.submit(|response| ForgeControlRequest::WorkspaceSemanticSnapshot { request, response })
-    }
-
     pub fn agent_session_resolve(
         &self,
         request: AgentSessionResolveRequest,
@@ -387,44 +307,6 @@ impl ForgeControlClient {
 
     pub(super) fn new(sender: ControlSender, accepting: Arc<AtomicBool>) -> Self {
         Self { sender, accepting }
-    }
-
-    /// Read the bounded general-mailbox projection without entering the
-    /// effect-owning worker lane.
-    pub fn queue_status(&self) -> Result<QueueStatus, QueueRuntimeError> {
-        match &self.sender {
-            ControlSender::General(queue) => queue.status(queue_timestamp_micros()),
-            ControlSender::ActivityLease(_) => Err(QueueRuntimeError::Closed),
-        }
-    }
-
-    pub fn workspace_queue_status(
-        &self,
-        workspace_id: WorkspaceId,
-    ) -> Result<QueueStatus, QueueRuntimeError> {
-        match &self.sender {
-            ControlSender::General(queue) => queue.status_for(
-                crate::queue::QueueAttribution::Workspace(workspace_id),
-                queue_timestamp_micros(),
-            ),
-            ControlSender::ActivityLease(_) => Err(QueueRuntimeError::Closed),
-        }
-    }
-
-    pub fn workspace_queue_settings(
-        &self,
-        scope: ResolvedWorkspaceScope,
-    ) -> Result<Option<forge_persistence::RegisteredQueueSettings>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::WorkspaceQueueSettingsGet { scope, response })
-    }
-
-    pub fn replace_workspace_queue_settings(
-        &self,
-        request: WorkspaceQueueSettingsRequest,
-    ) -> Result<forge_persistence::RegisteredQueueSettings, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::WorkspaceQueueSettingsReplace { request, response },
-        )
     }
 
     pub fn location_list(&self) -> Result<Vec<RegisteredLocation>, ControlClientError> {
@@ -1458,55 +1340,6 @@ impl ForgeControlClient {
         self.submit(|response| ForgeControlRequest::DagRunPurge { request, response })
     }
 
-    /// Observe the durable Workspace recovery-maintenance lease through the
-    /// bounded control worker.  This is a read-only observation.
-    pub fn recovery_maintenance_lease(
-        &self,
-        scope: ResolvedWorkspaceScope,
-    ) -> Result<RecoveryMaintenanceLease, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::RecoveryLeaseGet { scope, response })
-    }
-
-    /// Claim or take over the Workspace recovery-maintenance lease through
-    /// the bounded control worker.
-    pub fn claim_recovery_maintenance_lease(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        command: ClaimRecoveryLease,
-    ) -> Result<RecoveryLeaseClaimOperation, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::RecoveryLeaseClaim {
-            scope,
-            command,
-            response,
-        })
-    }
-
-    /// Renew the owned recovery-maintenance lease with exact fencing.
-    pub fn renew_recovery_maintenance_lease(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        command: RenewRecoveryLease,
-    ) -> Result<RecoveryMaintenanceLease, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::RecoveryLeaseRenew {
-            scope,
-            command,
-            response,
-        })
-    }
-
-    /// Release the owned recovery-maintenance lease with exact fencing.
-    pub fn release_recovery_maintenance_lease(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        command: ReleaseRecoveryLease,
-    ) -> Result<RecoveryMaintenanceLease, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::RecoveryLeaseRelease {
-            scope,
-            command,
-            response,
-        })
-    }
-
     /// Run one explicit leased recovery-maintenance pass through the bounded
     /// control worker.
     pub fn run_recovery_maintenance(
@@ -1514,30 +1347,6 @@ impl ForgeControlClient {
         request: RecoveryMaintenanceRequest,
     ) -> Result<RecoveryMaintenanceReport, ControlClientError> {
         self.submit(|response| ForgeControlRequest::RecoveryMaintenanceRun { request, response })
-    }
-
-    pub fn run_durable_recovery_maintenance(
-        &self,
-        request: crate::DurableRecoveryMaintenanceRequest,
-    ) -> Result<RecoveryMaintenanceReport, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::RecoveryMaintenanceDurable {
-            request,
-            response,
-        })
-    }
-
-    pub fn recovery_maintenance_get(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        request_id: uuid::Uuid,
-        request_digest: [u8; 32],
-    ) -> Result<Option<forge_persistence::RecoveryRunReceipt>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::RecoveryMaintenanceGet {
-            scope,
-            request_id,
-            request_digest,
-            response,
-        })
     }
 
     pub fn create_pending_approval(
@@ -1711,13 +1520,6 @@ impl ForgeControlClient {
         request: DiffDoctorRequest,
     ) -> Result<DiffDoctorResult, ControlClientError> {
         self.submit(|response| ForgeControlRequest::DiffDoctor { request, response })
-    }
-
-    pub fn plan_diff_retention(
-        &self,
-        request: DiffRetentionPlanRequest,
-    ) -> Result<DiffRetentionPlanResult, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::DiffRetentionPlan { request, response })
     }
 
     pub fn purge_diff(

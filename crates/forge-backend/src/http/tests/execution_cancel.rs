@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::{BlockedSessionAuthority, DrainProbe, NoEvents};
+use super::{BlockedSessionAuthority, DrainProbe};
 use crate::http::{AppState, execution_cancel};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -44,7 +44,6 @@ fn make_state(
             entered: Mutex::new(None),
             release: Mutex::new(None),
         }),
-        Arc::new(NoEvents),
         runtime,
     ))
 }
@@ -153,7 +152,7 @@ async fn unfinished_cancellation_retains_capacity_and_shutdown_owner()
         );
         assert_eq!(fifth_reply["error"]["code"], "CAPACITY_EXCEEDED");
         assert_eq!(
-            pending.pending_event_tasks,
+            pending.pending_tasks,
             execution_cancel::CANCEL_FAST_LANE_PERMITS
         );
         assert!(!pending.is_complete());

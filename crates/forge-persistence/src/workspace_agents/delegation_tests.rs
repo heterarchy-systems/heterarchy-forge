@@ -14,8 +14,8 @@ use rusqlite::Connection;
 use uuid::Uuid;
 
 use crate::{
-    AgentBindingActivationRequest, AgentBindingReservationRequest, AgentOperationsExportCursor,
-    AgentOperationsFreezeRequest, WorkspaceStore,
+    AgentBindingActivationRequest, AgentBindingReservationRequest, AgentOperationsFreezeRequest,
+    WorkspaceStore,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -452,14 +452,6 @@ fn delegated_work_focus_and_coordinator_transfer_use_facts_and_deny_legacy_write
                 freeze.migration_id(),
                 freeze.revision(),
                 timestamp(50)?
-            )
-            .is_err()
-    );
-    assert!(
-        store
-            .export_agent_operations(
-                freeze.migration_id(),
-                AgentOperationsExportCursor::default()
             )
             .is_err()
     );

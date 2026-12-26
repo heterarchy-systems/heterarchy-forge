@@ -3,10 +3,7 @@
 //! The seal is a future-admission fence. Readback reports only the bounded
 //! current Assignment metadata; it never infers historical completion.
 
-use forge_control::{
-    AgentAssignmentOfferSealRequest, ForgeControlClient, GoalDeletionAuthority,
-    ResolvedWorkspaceScope,
-};
+use forge_control::{AgentAssignmentOfferSealRequest, ForgeControlClient, ResolvedWorkspaceScope};
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, AgentAssignmentId, AgentAssignmentState, TimestampMillis,
 };
@@ -82,7 +79,7 @@ fn control_request(command: &AssignmentOfferSealCommand) -> AgentAssignmentOffer
         command.scope.clone(),
         command.activity_id,
         command.assignment_id,
-        GoalDeletionAuthority::Coordinator(command.actor),
+        command.actor,
         command.observed_at,
     )
 }

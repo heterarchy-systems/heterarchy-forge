@@ -3,8 +3,6 @@
 use forge_domain::TimestampMillis;
 use uuid::Uuid;
 
-use crate::persistence::AgentOperationsExportCursor;
-
 use super::scope::ResolvedWorkspaceScope;
 
 /// Create or exactly replay one source freeze for a destination migration.
@@ -24,16 +22,6 @@ pub struct AgentOperationsFreezeReadRequest {
     pub scope: ResolvedWorkspaceScope,
     pub migration_id: Uuid,
     pub destination_id: Uuid,
-}
-
-/// Read one bounded page from the frozen source.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentOperationsExportRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub migration_id: Uuid,
-    pub destination_id: Uuid,
-    pub cursor: AgentOperationsExportCursor,
 }
 
 /// Release one source freeze with exact revision and timestamp fencing.

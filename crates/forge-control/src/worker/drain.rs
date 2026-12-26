@@ -48,7 +48,6 @@ where
             | ForgeControlRequest::AgentOperationsDelegationRead { .. }
             | ForgeControlRequest::AgentOperationsFreeze { .. }
             | ForgeControlRequest::AgentOperationsFreezeRead { .. }
-            | ForgeControlRequest::AgentOperationsExport { .. }
             | ForgeControlRequest::AgentOperationsFreezeRelease { .. }
             | ForgeControlRequest::AgentBindingActivate { .. }
             | ForgeControlRequest::AgentBindingActivateReference { .. }
@@ -62,8 +61,6 @@ where
             | ForgeControlRequest::AgentSetFocus { .. }
             | ForgeControlRequest::AgentVerifyExecutionAuthority { .. }
             | ForgeControlRequest::AgentAssignmentMutate { .. }
-            | ForgeControlRequest::AgentAssignmentMutateWithSourceClock { .. }
-            | ForgeControlRequest::EvaluationEvidence { .. }
             | ForgeControlRequest::AgentAssignmentOfferSeal { .. }
             | ForgeControlRequest::AgentAssignmentOfferSealGet { .. }
             | ForgeControlRequest::AgentPublishWorkUpdate { .. }
@@ -188,21 +185,10 @@ where
             | ForgeControlRequest::DagRunSettle { .. }
             | ForgeControlRequest::DagRunSettlementGet { .. }
             | ForgeControlRequest::DagRunPurge { .. }) => reject_queued_dag_run(request),
-            request @ (ForgeControlRequest::RecoveryLeaseGet { .. }
-            | ForgeControlRequest::RecoveryLeaseClaim { .. }
-            | ForgeControlRequest::RecoveryLeaseRenew { .. }
-            | ForgeControlRequest::RecoveryLeaseRelease { .. }
-            | ForgeControlRequest::RecoveryMaintenanceRun { .. }
-            | ForgeControlRequest::HomeTransferSource { .. }
-            | ForgeControlRequest::RecoveryMaintenanceDurable { .. }
-            | ForgeControlRequest::RecoveryMaintenanceGet { .. }) => {
-                reject_queued_recovery(request);
+            ForgeControlRequest::RecoveryMaintenanceRun { response, .. } => {
+                let _ignored = response.send(worker_shutting_down());
             }
-            request @ (ForgeControlRequest::WorkspaceQueueSettingsGet { .. }
-            | ForgeControlRequest::WorkspaceQueueSettingsReplace { .. }
-            | ForgeControlRequest::GoalDelete { .. }
-            | ForgeControlRequest::GoalDeletePending { .. }
-            | ForgeControlRequest::ApprovalCreate { .. }
+            request @ (ForgeControlRequest::ApprovalCreate { .. }
             | ForgeControlRequest::ApprovalListPending { .. }
             | ForgeControlRequest::ApprovalGet { .. }
             | ForgeControlRequest::ApprovalGetWithGrant { .. }
@@ -221,16 +207,9 @@ where
             request @ (ForgeControlRequest::DiffList { .. }
             | ForgeControlRequest::DiffRead { .. }
             | ForgeControlRequest::DiffDoctor { .. }
-            | ForgeControlRequest::DiffRetentionPlan { .. }
             | ForgeControlRequest::DiffPurge { .. }
             | ForgeControlRequest::DiffArtifactDoctor { .. }
             | ForgeControlRequest::DeleteOrphanDiffArtifact { .. }) => reject_queued_diff(request),
-            ForgeControlRequest::SemanticEventsPage { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::WorkspaceSemanticSnapshot { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
             ForgeControlRequest::ActivitySuccessorCreate { response, .. } => {
                 let _ignored = response.send(worker_shutting_down());
             }
@@ -278,9 +257,6 @@ pub(super) fn reject_queued_agent(request: ForgeControlRequest) {
         ForgeControlRequest::AgentOperationsFreezeRead { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        ForgeControlRequest::AgentOperationsExport { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
         ForgeControlRequest::AgentBindingActivate { response, .. }
         | ForgeControlRequest::AgentBindingActivateReference { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
@@ -322,11 +298,7 @@ pub(super) fn reject_queued_agent_state(request: ForgeControlRequest) {
         ForgeControlRequest::AgentGetContext { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        ForgeControlRequest::AgentAssignmentMutate { response, .. }
-        | ForgeControlRequest::AgentAssignmentMutateWithSourceClock { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::EvaluationEvidence { response, .. } => {
+        ForgeControlRequest::AgentAssignmentMutate { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::AgentAssignmentOfferSeal { response, .. } => {
@@ -415,20 +387,6 @@ pub(super) fn reject_queued_workspace(request: ForgeControlRequest) {
 
 pub(super) fn reject_queued_approval(request: ForgeControlRequest) {
     match request {
-        ForgeControlRequest::WorkspaceQueueSettingsGet { response, .. } => {
-            let _ignored =
-                response.send(Err(ControlError::new(ControlErrorCode::WorkerShuttingDown)));
-        }
-        ForgeControlRequest::GoalDelete { response, .. } => {
-            let _ignored =
-                response.send(Err(ControlError::new(ControlErrorCode::WorkerShuttingDown)));
-        }
-        ForgeControlRequest::GoalDeletePending { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::WorkspaceQueueSettingsReplace { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
         ForgeControlRequest::ApprovalCreate { response, .. }
         | ForgeControlRequest::ApprovalDecide { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
@@ -606,30 +564,6 @@ pub(super) fn reject_queued_dag_run(request: ForgeControlRequest) {
     }
 }
 
-pub(super) fn reject_queued_recovery(request: ForgeControlRequest) {
-    match request {
-        ForgeControlRequest::HomeTransferSource { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::RecoveryLeaseGet { response, .. }
-        | ForgeControlRequest::RecoveryLeaseRenew { response, .. }
-        | ForgeControlRequest::RecoveryLeaseRelease { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::RecoveryMaintenanceRun { response, .. }
-        | ForgeControlRequest::RecoveryMaintenanceDurable { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::RecoveryMaintenanceGet { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::RecoveryLeaseClaim { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        _ => {}
-    }
-}
-
 pub(super) fn reject_queued_diff(request: ForgeControlRequest) {
     match request {
         ForgeControlRequest::DiffList { response, .. } => {
@@ -639,9 +573,6 @@ pub(super) fn reject_queued_diff(request: ForgeControlRequest) {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::DiffDoctor { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::DiffRetentionPlan { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::DiffPurge { response, .. } => {

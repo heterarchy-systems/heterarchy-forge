@@ -245,10 +245,6 @@ impl ConfinedWorkspace {
         }))
     }
 
-    pub(crate) fn ensure_for_git(&self, committed: bool) -> Result<(), ConfinedFilesystemError> {
-        self.ensure_root_with_committed(committed)
-    }
-
     /// Observe one absent or regular path for CAS without returning content.
     pub fn observe(
         &self,
@@ -762,30 +758,6 @@ pub(crate) fn directory_identity(
     })
 }
 
-pub(crate) fn directory_identity_by_path(
-    path: &Path,
-) -> Result<DirectoryIdentity, ConfinedFilesystemError> {
-    let dir = rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|source| {
-        if matches!(source, Errno::NOENT | Errno::NOTDIR) {
-            ConfinedFilesystemError::WorkspaceUnavailable
-        } else if source == Errno::LOOP {
-            ConfinedFilesystemError::SymlinkRejected
-        } else {
-            ConfinedFilesystemError::Syscall {
-                operation: FilesystemOperation::OpenCheckpointStore,
-                committed: false,
-                source,
-            }
-        }
-    })?;
-    directory_identity(&dir)
-}
-
 pub(crate) fn ensure_directory_identity(
     fd: &OwnedFd,
     expected: DirectoryIdentity,
@@ -1173,7 +1145,6 @@ pub enum FilesystemOperation {
     RemoveStateRoot,
     SyncWorkspaceRoot,
     OpenDiffDirectory,
-    OpenCheckpointStore,
     OpenMutationLock,
     LockMutation,
     CreateDirectory,

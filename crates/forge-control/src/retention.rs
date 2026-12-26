@@ -5,8 +5,7 @@ use forge_domain::{
     BeginDiffPurge, CompleteDiffPurge, DeleteOrphanDiffArtifact, DiffArtifactInvalidInventoryEntry,
     DiffArtifactInventoryEntry, DiffArtifactInventoryKind, DiffArtifactInventoryLimit,
     DiffArtifactInventoryName, DiffId, DiffPayloadProjection, DiffPurgeRecord, DiffPurgeStatus,
-    DiffRetentionKeepCount, DiffRetentionPlan, DiffRetentionPlanLimit, DiffRevision,
-    RegisteredDiffEvidence, TimestampMillis,
+    DiffRevision, RegisteredDiffEvidence, TimestampMillis,
 };
 use forge_persistence::DiffDoctorReference;
 use forge_workspace::{ConfinedWorkspace, DiffArtifactDeleteStatus, diff_path_label};
@@ -15,27 +14,6 @@ use crate::diff::artifact_expectation;
 use crate::error::{ControlError, ControlErrorCode};
 use crate::filesystem::{map_diff_artifact_error, map_filesystem_error};
 use crate::service::{ForgeControl, ResolvedWorkspaceScope, map_activity_store_error};
-
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffRetentionPlanRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub keep_recent: DiffRetentionKeepCount,
-    pub limit: DiffRetentionPlanLimit,
-}
-
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffRetentionPlanResult {
-    scope: ResolvedWorkspaceScope,
-    plan: DiffRetentionPlan,
-}
-
-impl DiffRetentionPlanResult {
-    pub const fn plan(&self) -> &DiffRetentionPlan {
-        &self.plan
-    }
-}
 
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,17 +122,6 @@ impl DeleteOrphanDiffArtifactResult {
 }
 
 impl ForgeControl {
-    pub fn plan_diff_retention(
-        &self,
-        request: &DiffRetentionPlanRequest,
-    ) -> Result<DiffRetentionPlanResult, ControlError> {
-        let (scope, _layout, store) = self.open_diff_workspace(&request.scope)?;
-        let plan = store
-            .plan_diff_retention(request.keep_recent, request.limit)
-            .map_err(map_activity_store_error)?;
-        Ok(DiffRetentionPlanResult { scope, plan })
-    }
-
     pub fn purge_diff(&self, request: &DiffPurgeRequest) -> Result<DiffPurgeResult, ControlError> {
         let (scope, layout, mut store) = self.open_diff_workspace(&request.scope)?;
         let filesystem = ConfinedWorkspace::open(&layout).map_err(map_filesystem_error)?;
@@ -581,15 +548,13 @@ mod tests {
         let fixture = fixture()?;
         let change_set_id = ChangeSetId::from_uuid(Uuid::from_u128(0xE110));
         apply_retained_diff(&fixture, change_set_id)?;
-        let plan = fixture
-            .control
-            .plan_diff_retention(&DiffRetentionPlanRequest {
-                scope: fixture.scope.clone(),
-                keep_recent: DiffRetentionKeepCount::new(0)?,
-                limit: DiffRetentionPlanLimit::new(10)?,
-            })?;
-        assert_eq!(plan.plan().candidates().len(), 1);
-        let candidate = &plan.plan().candidates()[0];
+        let listed = fixture.control.diff_list(&crate::DiffListRequest {
+            scope: fixture.scope.clone(),
+            activity_id: fixture.activity.activity_id,
+            limit: forge_domain::DiffListLimit::DEFAULT,
+        })?;
+        assert_eq!(listed.diffs().len(), 1);
+        let candidate = &listed.diffs()[0];
         let doctor = fixture
             .control
             .diff_artifact_doctor(&DiffArtifactDoctorRequest {

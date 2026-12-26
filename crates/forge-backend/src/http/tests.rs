@@ -1,42 +1,8 @@
-use std::pin::Pin;
-use std::sync::{Arc, RwLock};
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
 
-use futures_core::Stream;
-use tokio_util::sync::CancellationToken;
-
-use super::{ShutdownPhase, SseStream};
+use super::ShutdownPhase;
 
 mod execution_cancel;
-
-#[test]
-fn late_stream_poll_does_not_miss_shutdown() -> Result<(), Box<dyn std::error::Error>> {
-    let (_sender, receiver) = tokio::sync::mpsc::channel(1);
-    let phase = Arc::new(RwLock::new(ShutdownPhase::StopAdmission));
-    let exit = CancellationToken::new();
-    let mut stream = SseStream {
-        receiver,
-        cancelled: Box::pin(exit.clone().cancelled_owned()),
-        exit,
-        phase: Arc::clone(&phase),
-        poller: None,
-        terminal_emitted: false,
-    };
-    let mut context = Context::from_waker(Waker::noop());
-    assert!(Pin::new(&mut stream).poll_next(&mut context).is_pending());
-    *phase
-        .write()
-        .map_err(|_| std::io::Error::other("shutdown phase lock poisoned"))? = ShutdownPhase::Join;
-    assert!(matches!(
-        Pin::new(&mut stream).poll_next(&mut context),
-        Poll::Ready(Some(Ok(_)))
-    ));
-    assert!(matches!(
-        Pin::new(&mut stream).poll_next(&mut context),
-        Poll::Ready(None)
-    ));
-    Ok(())
-}
 
 #[derive(Debug)]
 struct DrainProbe {
@@ -67,27 +33,6 @@ impl crate::bridge::CommandExecutor for DrainProbe {
             let _ = release.blocking_recv();
         }
         crate::bridge::BridgeDrainReport::default()
-    }
-}
-
-#[derive(Debug)]
-struct NoEvents;
-
-impl crate::events::EventQuery for NoEvents {
-    fn page(
-        &self,
-        _scope: &forge_control::ResolvedWorkspaceScope,
-        _after: u64,
-        _limit: u32,
-    ) -> Result<crate::events::EventPage, crate::events::EventQueryError> {
-        Err(crate::events::EventQueryError::Failed)
-    }
-
-    fn snapshot(
-        &self,
-        _scope: &forge_control::ResolvedWorkspaceScope,
-    ) -> Result<(u64, u64, serde_json::Value), crate::events::EventQueryError> {
-        Err(crate::events::EventQueryError::Failed)
     }
 }
 
@@ -166,7 +111,6 @@ async fn readiness_cancellation_and_timeout_retain_capacity_and_shutdown_ownersh
                 entered: std::sync::Mutex::new(None),
                 release: std::sync::Mutex::new(None),
             }),
-            Arc::new(NoEvents),
             super::LiveRuntimeHandles {
                 probe: Arc::new(client),
                 execution_fast_lane: Arc::new(execution.client()),
@@ -207,7 +151,7 @@ async fn readiness_cancellation_and_timeout_retain_capacity_and_shutdown_ownersh
             "an unfinished probe retains its slot"
         );
         assert_eq!(
-            pending.pending_event_tasks, 1,
+            pending.pending_tasks, 1,
             "shutdown must account for the probe"
         );
         assert!(!pending.is_complete());
@@ -250,7 +194,6 @@ async fn cancelling_shutdown_observer_retains_one_cleanup_owner()
     let state = super::AppState::new(
         config,
         probe.clone(),
-        Arc::new(NoEvents),
         super::LiveRuntimeHandles {
             probe: Arc::new(client),
             execution_fast_lane: Arc::new(execution.client()),

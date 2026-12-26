@@ -1,11 +1,9 @@
-//! Multi-workspace isolation integration suite: verifies per-workspace
-//! semantic-event sequences, `WriterLease` scoping, and execution-journal
-//! isolation across three concurrently registered workspaces.
+//! Multi-workspace isolation integration suite: verifies `WriterLease`
+//! scoping and execution-journal isolation across three concurrently registered workspaces.
 
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -17,13 +15,11 @@ use forge_control::{
 };
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, AgentInstanceId, AgentSessionId,
-    AgentSessionOpenRequestId, AuthenticatedPrincipal, GoalContract, GoalId, GoalObjective,
-    GoalStatement, OpenAgentSession, RegisteredGoal, RuntimeInstanceId, TimestampMillis,
-    WorkspaceId,
+    AgentSessionOpenRequestId, AuthenticatedPrincipal, OpenAgentSession, RuntimeInstanceId,
+    TimestampMillis, WorkspaceId,
 };
 use forge_persistence::GlobalRegistry;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 mod pure_support;
@@ -47,7 +43,6 @@ struct WorkspaceSlot {
 struct MultiFixture {
     root: PathBuf,
     workspaces: Vec<WorkspaceSlot>,
-    client: ForgeControlClient,
     worker: ForgeControlWorker,
     execution: ForgeExecutionCoordinator,
     approval: ForgeApprovalCoordinator,
@@ -191,10 +186,7 @@ async fn build_fixture() -> Result<MultiFixture, Box<dyn std::error::Error>> {
             SECRET,
             forge_domain::ForgeBackendId::from_uuid(Uuid::from_u128(0xE001)),
             forge_domain::OrchestrationIssuerId::from_uuid(Uuid::from_u128(0xE002)),
-        )?
-        // Match the other bounded SSE fixtures while retaining the real
-        // multi-Workspace event source and the existing read deadline.
-        .with_sse_poll_interval(Duration::from_millis(50)),
+        )?,
         forge_backend::http::BackendClients {
             control: &client,
             execution: &execution.client(),
@@ -210,49 +202,12 @@ async fn build_fixture() -> Result<MultiFixture, Box<dyn std::error::Error>> {
     Ok(MultiFixture {
         root,
         workspaces: slots,
-        client,
         worker,
         execution,
         approval,
         lease_worker,
         address,
     })
-}
-
-fn scope_query(slot: &WorkspaceSlot) -> String {
-    let scope = &slot.scope;
-    format!(
-        "workspace={}&workspace_revision={}&location_id={}&location_revision={}&relative_root={}",
-        scope.workspace_id().into_uuid(),
-        scope.workspace_revision().get(),
-        scope.locator().location_id().into_uuid(),
-        scope.locator().expected_revision().get(),
-        scope.locator().relative_root().to_string_lossy(),
-    )
-}
-
-async fn get_json(
-    address: SocketAddr,
-    path: &str,
-) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-    let mut stream = tokio::net::TcpStream::connect(address).await?;
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {SECRET}\r\nConnection: close\r\n\r\n"
-    );
-    stream.write_all(request.as_bytes()).await?;
-    let mut response = Vec::new();
-    stream.read_to_end(&mut response).await?;
-    let text = String::from_utf8_lossy(&response).into_owned();
-    let status = text
-        .split_whitespace()
-        .nth(1)
-        .and_then(|status| status.parse::<u16>().ok())
-        .unwrap_or(0);
-    let body = text
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body.to_owned())
-        .unwrap_or_default();
-    Ok((status, serde_json::from_str(&body)?))
 }
 
 async fn post_ok(
@@ -265,169 +220,6 @@ async fn post_ok(
         return Err(format!("{op} failed ({status}): {response}").into());
     }
     Ok(response["result"].clone())
-}
-
-async fn open_stream(
-    address: SocketAddr,
-    slot: &WorkspaceSlot,
-    after: u64,
-) -> Result<tokio::net::TcpStream, Box<dyn std::error::Error>> {
-    let mut stream = tokio::net::TcpStream::connect(address).await?;
-    let request = format!(
-        "GET /api/v1/events/stream?{}&after={after} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {SECRET}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
-        scope_query(slot)
-    );
-    stream.write_all(request.as_bytes()).await?;
-    Ok(stream)
-}
-
-async fn read_until(
-    stream: &mut tokio::net::TcpStream,
-    condition: impl Fn(&str) -> bool,
-    budget: Duration,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let mut wire = Vec::new();
-    tokio::time::timeout(budget, async {
-        let mut chunk = [0_u8; 2048];
-        loop {
-            match stream.read(&mut chunk).await {
-                Ok(0) | Err(_) => break,
-                Ok(read) => {
-                    wire.extend_from_slice(&chunk[..read]);
-                    if condition(&String::from_utf8_lossy(&wire)) {
-                        break;
-                    }
-                }
-            }
-        }
-    })
-    .await
-    .map_err(|_| "stream read exceeded its budget")?;
-    Ok(String::from_utf8_lossy(&wire).into_owned())
-}
-
-/// Read whatever arrives within `budget`; budget expiry is success (used for
-/// proving a stream stays quiet, where silence is the expected outcome).
-async fn read_for(
-    stream: &mut tokio::net::TcpStream,
-    budget: Duration,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let mut wire = Vec::new();
-    let _ = tokio::time::timeout(budget, async {
-        let mut chunk = [0_u8; 2048];
-        loop {
-            match stream.read(&mut chunk).await {
-                Ok(0) | Err(_) => break,
-                Ok(read) => wire.extend_from_slice(&chunk[..read]),
-            }
-        }
-    })
-    .await;
-    Ok(String::from_utf8_lossy(&wire).into_owned())
-}
-
-/// 산출물 2a: per-Workspace event sequences and digests never cross, and a
-/// live tail observes only its own Workspace's new event.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn three_workspaces_keep_event_sequences_digests_and_tails_isolated()
--> Result<(), Box<dyn std::error::Error>> {
-    let fixture = build_fixture().await?;
-    let mut digest_sets = Vec::new();
-    let mut high_waters = Vec::new();
-    for slot in &fixture.workspaces {
-        let (status, reply) = get_json(
-            fixture.address,
-            &format!("/api/v1/events?{}&after=0", scope_query(slot)),
-        )
-        .await?;
-        assert_eq!(status, 200, "events for {}: {reply}", slot.name);
-        let events = reply["result"]["events"]
-            .as_array()
-            .ok_or("events array missing")?;
-        assert!(!events.is_empty(), "workspace {} has events", slot.name);
-        let mut previous = 0_u64;
-        let mut digests = Vec::new();
-        for event in events {
-            let sequence = event["sequence"].as_u64().ok_or("sequence missing")?;
-            assert!(sequence > previous, "per-workspace sequence is contiguous");
-            previous = sequence;
-            digests.push(event["digest"].as_str().ok_or("digest missing")?.to_owned());
-        }
-        let (status, snapshot) = get_json(
-            fixture.address,
-            &format!("/api/v1/snapshot?{}", scope_query(slot)),
-        )
-        .await?;
-        assert_eq!(status, 200, "snapshot for {}: {snapshot}", slot.name);
-        high_waters.push(
-            snapshot["result"]["watermark_seq"]
-                .as_u64()
-                .ok_or("watermark missing")?,
-        );
-        digest_sets.push(digests);
-    }
-    // Digests are pairwise disjoint across Workspaces.
-    for (index, digests) in digest_sets.iter().enumerate() {
-        for (other_index, other) in digest_sets.iter().enumerate() {
-            if index == other_index {
-                continue;
-            }
-            for digest in digests {
-                assert!(
-                    !other.contains(digest),
-                    "workspace {} digest leaked into workspace {}",
-                    fixture.workspaces[index].name,
-                    fixture.workspaces[other_index].name
-                );
-            }
-        }
-    }
-
-    // Concurrent live tails: a new event in beta must reach beta's tail only.
-    let mut tails = Vec::new();
-    for (index, slot) in fixture.workspaces.iter().enumerate() {
-        tails.push(open_stream(fixture.address, slot, high_waters[index]).await?);
-    }
-    let beta = &fixture.workspaces[1];
-    let new_goal = RegisteredGoal::create(
-        GoalId::from_uuid(Uuid::now_v7()),
-        beta.scope.workspace_id(),
-        beta.activity_id,
-        GoalContract::new(
-            GoalObjective::new("Beta live-tail proof".to_owned())?,
-            vec![GoalStatement::new(
-                "Beta publishes while others watch".to_owned(),
-            )?],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        )?,
-        add_millis(timestamp_now()?, 1)?,
-    );
-    let _ = stage(
-        fixture
-            .client
-            .goal_create(beta.scope.clone(), beta.actor, new_goal),
-        "beta live goal_create",
-    )?;
-    let beta_wire = read_until(
-        &mut tails[1],
-        |wire| wire.matches("id:").count() >= 1,
-        Duration::from_secs(4),
-    )
-    .await?;
-    assert!(beta_wire.contains("id:"), "beta tail saw its own event");
-    for index in [0_usize, 2_usize] {
-        let quiet = read_for(&mut tails[index], Duration::from_millis(1_500)).await?;
-        assert!(
-            !quiet.contains("id:"),
-            "workspace {} tail must stay quiet: {quiet}",
-            fixture.workspaces[index].name
-        );
-    }
-    fixture.shutdown()?;
-    Ok(())
 }
 
 /// 산출물 2b: `WriterLease` authority is Workspace-scoped — cross-Workspace

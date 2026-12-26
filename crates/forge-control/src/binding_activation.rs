@@ -399,14 +399,6 @@ fn map_reservation_error(error: WorkspaceStoreError) -> ControlError {
     if let WorkspaceStoreError::AgentBindingReservation(ref source) = error {
         use forge_persistence::AgentBindingReservationError as Error;
         let code = match source {
-            Error::HomeTransfer(source)
-                if matches!(
-                    source.as_ref(),
-                    forge_persistence::HomeTransferStoreError::Fenced { .. }
-                ) =>
-            {
-                ControlErrorCode::HomeTransferFenced
-            }
             Error::InvalidRequestId
             | Error::InvalidActivityId
             | Error::InvalidAgentId
@@ -444,17 +436,6 @@ fn map_activation_error(error: WorkspaceStoreError) -> ControlError {
     if let WorkspaceStoreError::AgentBindingActivation(ref source) = error {
         use forge_persistence::AgentBindingActivationError as Error;
         let code = match source {
-            Error::Agent(forge_persistence::AgentStoreError::HomeTransfer(source))
-                if matches!(
-                    source.as_ref(),
-                    forge_persistence::HomeTransferStoreError::Fenced { .. }
-                ) =>
-            {
-                ControlErrorCode::HomeTransferFenced
-            }
-            Error::Agent(forge_persistence::AgentStoreError::HomeTransfer(_)) => {
-                ControlErrorCode::PersistenceFailure
-            }
             Error::InvalidRequestId
             | Error::ZeroMembershipDigest
             | Error::InvalidMetadata { .. }
@@ -539,40 +520,4 @@ fn map_effect_fact_outbox_error(error: WorkspaceStoreError) -> ControlError {
         return ControlError::with_source(code, error);
     }
     crate::service::map_store_error(error)
-}
-
-#[cfg(test)]
-mod home_transfer_mapper_tests {
-    use super::{map_activation_error, map_reservation_error};
-    use crate::ControlErrorCode;
-    use forge_persistence::{
-        AgentBindingActivationError, AgentBindingReservationError, AgentStoreError,
-        HomeTransferStoreError, WorkspaceStoreError,
-    };
-    use uuid::Uuid;
-
-    #[test]
-    fn binding_home_fence_mappers_preserve_conflict_and_storage_failure_classes() {
-        let preparation_id = Uuid::from_u128(0xA17);
-        let reservation = map_reservation_error(WorkspaceStoreError::AgentBindingReservation(
-            AgentBindingReservationError::HomeTransfer(Box::new(HomeTransferStoreError::Fenced {
-                preparation_id,
-            })),
-        ));
-        assert_eq!(reservation.code(), ControlErrorCode::HomeTransferFenced);
-
-        let activation = map_activation_error(WorkspaceStoreError::AgentBindingActivation(
-            AgentBindingActivationError::Agent(AgentStoreError::HomeTransfer(Box::new(
-                HomeTransferStoreError::Fenced { preparation_id },
-            ))),
-        ));
-        assert_eq!(activation.code(), ControlErrorCode::HomeTransferFenced);
-
-        let corrupt = map_activation_error(WorkspaceStoreError::AgentBindingActivation(
-            AgentBindingActivationError::Agent(AgentStoreError::HomeTransfer(Box::new(
-                HomeTransferStoreError::Corrupt("test"),
-            ))),
-        ));
-        assert_eq!(corrupt.code(), ControlErrorCode::PersistenceFailure);
-    }
 }

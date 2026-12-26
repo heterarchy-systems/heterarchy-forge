@@ -392,7 +392,6 @@ pub(crate) fn map_goal_store_error(error: WorkspaceStoreError) -> ControlError {
         WorkspaceStoreError::Goal(
             GoalStoreError::IdentityConflict
             | GoalStoreError::CreationTimestampNotIncreasing { .. }
-            | GoalStoreError::CleanupJournalPending { .. }
             | GoalStoreError::RevisionConflict
             | GoalStoreError::RevisionOverflow
             | GoalStoreError::InvalidTransition

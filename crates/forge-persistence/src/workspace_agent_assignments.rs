@@ -12,7 +12,6 @@ use forge_domain::{
     AgentAssignmentTransitionError, AgentAssignmentWorktreeReceipt, AgentInstanceId,
     AgentInstanceRevision, AgentSessionId, AuthenticatedPrincipal, CancelAgentAssignment,
     ClaimAgentAssignment, DagHeadRevision, DagNodeId, DagNodeRevision, DagRevisionNumber,
-    EvaluationClockReading, EvaluationReviewReceipt, EvaluationSubmissionReceipt, ForgeBackendId,
     GoalEvidenceRef, GoalId, GoalRevision, InterruptAgentAssignment, MAX_AGENT_ASSIGNMENT_SOURCES,
     MAX_AGENT_ASSIGNMENTS_PER_WORKSPACE, OfferAgentAssignment, RegisteredAgentAssignment,
     ReviewAgentAssignment, SubmitAgentAssignment, TimestampMillis, WorkCreditBudget, WorkspaceId,
@@ -566,13 +565,6 @@ pub(crate) fn claim(
         AgentAssignmentStoreError::AssignmentNotFound(command.assignment_id()),
     )?;
     let agent = validate_claim_context(&transaction, &current, command, admitted_at)?;
-    crate::workspace_home_transfers::guards::ensure_actor_open(
-        &transaction,
-        current.workspace_id(),
-        command.target().agent_id(),
-        Some(command.target().session_id()),
-    )
-    .map_err(|error| AgentAssignmentStoreError::HomeTransfer(Box::new(error)))?;
     start_claimed_node_and_focus(&transaction, &current, command, &agent)?;
     let updated = current.claim(
         command.target(),
@@ -690,81 +682,11 @@ fn start_claimed_node_and_focus(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy)]
-enum AssignmentCommitRecovery {
-    Existing,
-    EvaluationEvidence,
-}
-
 pub(crate) fn submit(
     connection: &mut Connection,
     command: &SubmitAgentAssignment,
     admitted_at: TimestampMillis,
 ) -> Result<RegisteredAgentAssignment, AgentAssignmentStoreError> {
-    submit_with_evidence(
-        connection,
-        command,
-        admitted_at,
-        |_transaction, _previous, _updated| Ok(None),
-        AssignmentCommitRecovery::Existing,
-    )
-    .map(|(assignment, _receipt)| assignment)
-}
-
-pub(crate) fn submit_with_source_clock<C>(
-    connection: &mut Connection,
-    command: &SubmitAgentAssignment,
-    admitted_at: TimestampMillis,
-    actual_backend: ForgeBackendId,
-    sample_clock: C,
-) -> Result<
-    (
-        RegisteredAgentAssignment,
-        Option<EvaluationSubmissionReceipt>,
-    ),
-    AgentAssignmentStoreError,
->
-where
-    C: FnOnce() -> EvaluationClockReading,
-{
-    submit_with_evidence(
-        connection,
-        command,
-        admitted_at,
-        move |transaction, previous, updated| {
-            crate::workspace_evaluation_evidence::record_submission_in_transaction(
-                transaction,
-                actual_backend,
-                previous,
-                updated,
-                sample_clock,
-            )
-            .map_err(|error| AgentAssignmentStoreError::EvaluationEvidence(Box::new(error)))
-        },
-        AssignmentCommitRecovery::EvaluationEvidence,
-    )
-}
-
-fn submit_with_evidence<F>(
-    connection: &mut Connection,
-    command: &SubmitAgentAssignment,
-    admitted_at: TimestampMillis,
-    record_evidence: F,
-    commit_recovery: AssignmentCommitRecovery,
-) -> Result<
-    (
-        RegisteredAgentAssignment,
-        Option<EvaluationSubmissionReceipt>,
-    ),
-    AgentAssignmentStoreError,
->
-where
-    F: FnOnce(
-        &Transaction<'_>,
-        &RegisteredAgentAssignment,
-        &RegisteredAgentAssignment,
-    ) -> Result<Option<EvaluationSubmissionReceipt>, AgentAssignmentStoreError>,
-{
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = get_in_transaction(&transaction, command.assignment_id())?.ok_or(
         AgentAssignmentStoreError::AssignmentNotFound(command.assignment_id()),
@@ -785,16 +707,12 @@ where
         command.target().principal(),
         Some(command.target().agent_revision()),
     )?;
-    require_evaluation_source_clock(&transaction, &current, commit_recovery)?;
     let updated = current.submit(
         command.target(),
         command.expected_revision(),
         command.result().clone(),
         command.observed_at(),
     )?;
-    // Sample the trusted source clock only after the exact assignment transition
-    // has validated and immediately before the mutation is persisted.
-    let receipt = record_evidence(&transaction, &current, &updated)?;
     update_assignment(&transaction, &current, &updated)?;
     insert_sources(
         &transaction,
@@ -809,136 +727,26 @@ where
     // the assignment CAS and its source rows. A fact failure must roll back
     // the complete submit so a retry cannot observe a partial lifecycle.
     crate::workspace_effect_fact_outbox::append_assignment_submitted(&transaction, &result)?;
-    transaction.commit().map_err(|source| {
-        if matches!(
-            commit_recovery,
-            AssignmentCommitRecovery::EvaluationEvidence
-        ) {
-            AgentAssignmentStoreError::EvaluationEvidenceCommitUnconfirmed {
-                identity: crate::EvaluationEvidenceMutationIdentity::Submission {
-                    assignment_id: result.id(),
-                    submitted_revision: result.revision(),
-                },
-                source: Box::new(source),
-            }
-        } else {
-            AgentAssignmentStoreError::Sqlite(source)
-        }
-    })?;
-    Ok((result, receipt))
-}
-
-pub(crate) fn accept(
-    connection: &mut Connection,
-    command: &ReviewAgentAssignment,
-    admitted_at: TimestampMillis,
-) -> Result<RegisteredAgentAssignment, AgentAssignmentStoreError> {
-    review_with_evidence(
-        connection,
-        command,
-        true,
-        admitted_at,
-        |_transaction, _previous, _updated| Ok(None),
-        AssignmentCommitRecovery::Existing,
-    )
-    .map(|(assignment, _receipt)| assignment)
-}
-
-pub(crate) fn accept_with_source_clock<C>(
-    connection: &mut Connection,
-    command: &ReviewAgentAssignment,
-    admitted_at: TimestampMillis,
-    actual_backend: ForgeBackendId,
-    sample_clock: C,
-) -> Result<(RegisteredAgentAssignment, Option<EvaluationReviewReceipt>), AgentAssignmentStoreError>
-where
-    C: FnOnce() -> EvaluationClockReading,
-{
-    review_with_evidence(
-        connection,
-        command,
-        true,
-        admitted_at,
-        move |transaction, previous, updated| {
-            crate::workspace_evaluation_evidence::record_review_in_transaction(
-                transaction,
-                actual_backend,
-                previous,
-                updated,
-                sample_clock,
-            )
-            .map_err(|error| AgentAssignmentStoreError::EvaluationEvidence(Box::new(error)))
+    transaction.commit().map_err(
+        |source| AgentAssignmentStoreError::ResultCommitUnconfirmed {
+            assignment_id: result.id(),
+            source: Box::new(source),
         },
-        AssignmentCommitRecovery::EvaluationEvidence,
-    )
+    )?;
+    Ok(result)
 }
 
-pub(crate) fn reject(
-    connection: &mut Connection,
-    command: &ReviewAgentAssignment,
-    admitted_at: TimestampMillis,
-) -> Result<RegisteredAgentAssignment, AgentAssignmentStoreError> {
-    review_with_evidence(
-        connection,
-        command,
-        false,
-        admitted_at,
-        |_transaction, _previous, _updated| Ok(None),
-        AssignmentCommitRecovery::Existing,
-    )
-    .map(|(assignment, _receipt)| assignment)
-}
-
-pub(crate) fn reject_with_source_clock<C>(
-    connection: &mut Connection,
-    command: &ReviewAgentAssignment,
-    admitted_at: TimestampMillis,
-    actual_backend: ForgeBackendId,
-    sample_clock: C,
-) -> Result<(RegisteredAgentAssignment, Option<EvaluationReviewReceipt>), AgentAssignmentStoreError>
-where
-    C: FnOnce() -> EvaluationClockReading,
-{
-    review_with_evidence(
-        connection,
-        command,
-        false,
-        admitted_at,
-        move |transaction, previous, updated| {
-            crate::workspace_evaluation_evidence::record_review_in_transaction(
-                transaction,
-                actual_backend,
-                previous,
-                updated,
-                sample_clock,
-            )
-            .map_err(|error| AgentAssignmentStoreError::EvaluationEvidence(Box::new(error)))
-        },
-        AssignmentCommitRecovery::EvaluationEvidence,
-    )
-}
-
-fn review_with_evidence<F>(
+pub(crate) fn review(
     connection: &mut Connection,
     command: &ReviewAgentAssignment,
     accepted: bool,
     admitted_at: TimestampMillis,
-    record_evidence: F,
-    commit_recovery: AssignmentCommitRecovery,
-) -> Result<(RegisteredAgentAssignment, Option<EvaluationReviewReceipt>), AgentAssignmentStoreError>
-where
-    F: FnOnce(
-        &Transaction<'_>,
-        &RegisteredAgentAssignment,
-        &RegisteredAgentAssignment,
-    ) -> Result<Option<EvaluationReviewReceipt>, AgentAssignmentStoreError>,
-{
+) -> Result<RegisteredAgentAssignment, AgentAssignmentStoreError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = get_in_transaction(&transaction, command.assignment_id())?.ok_or(
         AgentAssignmentStoreError::AssignmentNotFound(command.assignment_id()),
     )?;
     validate_current_coordinator_live(&transaction, command.coordinator(), admitted_at)?;
-    require_evaluation_source_clock(&transaction, &current, commit_recovery)?;
     let updated = if accepted {
         current.accept(
             command.coordinator(),
@@ -952,9 +760,6 @@ where
             command.observed_at(),
         )?
     };
-    // The source receipt binds this exact post-review version before any row is
-    // stored; a later SQL failure rolls the receipt back with the CAS.
-    let receipt = record_evidence(&transaction, &current, &updated)?;
     update_assignment(&transaction, &current, &updated)?;
     let result = get_in_transaction(&transaction, updated.id())?.ok_or(
         AgentAssignmentStoreError::CorruptRecord("assignment.reviewed"),
@@ -962,47 +767,13 @@ where
     // The durable review fact belongs to the same caller transaction as the
     // state CAS above; a fact failure rolls the review back with it.
     crate::workspace_effect_fact_outbox::append_assignment_reviewed(&transaction, &result)?;
-    transaction.commit().map_err(|source| {
-        if matches!(
-            commit_recovery,
-            AssignmentCommitRecovery::EvaluationEvidence
-        ) {
-            AgentAssignmentStoreError::EvaluationEvidenceCommitUnconfirmed {
-                identity: crate::EvaluationEvidenceMutationIdentity::Review {
-                    assignment_id: result.id(),
-                    submitted_revision: command.expected_revision(),
-                    review_revision: result.revision(),
-                },
-                source: Box::new(source),
-            }
-        } else {
-            AgentAssignmentStoreError::Sqlite(source)
-        }
-    })?;
-    Ok((result, receipt))
-}
-
-fn require_evaluation_source_clock(
-    transaction: &Transaction<'_>,
-    current: &RegisteredAgentAssignment,
-    commit_recovery: AssignmentCommitRecovery,
-) -> Result<(), AgentAssignmentStoreError> {
-    if matches!(commit_recovery, AssignmentCommitRecovery::Existing)
-        && crate::workspace_evaluation_evidence::assignment_requires_source_clock_in_transaction(
-            transaction,
-            current.workspace_id(),
-            current.id(),
-        )
-        .map_err(|error| AgentAssignmentStoreError::EvaluationEvidence(Box::new(error)))?
-    {
-        return Err(
-            AgentAssignmentStoreError::EvaluationEvidenceObservationRequired {
-                workspace_id: current.workspace_id(),
-                assignment_id: current.id(),
-            },
-        );
-    }
-    Ok(())
+    transaction.commit().map_err(
+        |source| AgentAssignmentStoreError::ResultCommitUnconfirmed {
+            assignment_id: result.id(),
+            source: Box::new(source),
+        },
+    )?;
+    Ok(result)
 }
 
 pub(crate) fn cancel(
@@ -1649,8 +1420,6 @@ fn decode_dag_node_revision(value: i64) -> Result<DagNodeRevision, AgentAssignme
 #[derive(Debug, Error)]
 pub enum AgentAssignmentStoreError {
     #[error(transparent)]
-    HomeTransfer(#[from] Box<crate::HomeTransferStoreError>),
-    #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     Agent(#[from] AgentStoreError),
@@ -1670,22 +1439,11 @@ pub enum AgentAssignmentStoreError {
     Focus(#[from] forge_domain::AgentFocusError),
     #[error(transparent)]
     EffectFact(#[from] crate::EffectFactOutboxError),
-    #[error("evaluation source evidence persistence failed")]
-    EvaluationEvidence(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
-    #[error(
-        "evaluation-bound Workspace {workspace_id} assignment {assignment_id} requires trusted source observation"
-    )]
-    EvaluationEvidenceObservationRequired {
-        workspace_id: WorkspaceId,
+    #[error("Agent assignment {assignment_id} submit or review commit is unconfirmed: {source}")]
+    ResultCommitUnconfirmed {
         assignment_id: AgentAssignmentId,
-    },
-    #[error(
-        "evaluation assignment mutation {identity:?} may have committed; exact readback is required"
-    )]
-    EvaluationEvidenceCommitUnconfirmed {
-        identity: crate::EvaluationEvidenceMutationIdentity,
         #[source]
-        source: Box<dyn std::error::Error + Send + Sync + 'static>,
+        source: Box<rusqlite::Error>,
     },
     #[error("Agent assignment {0} was not found")]
     AssignmentNotFound(AgentAssignmentId),

@@ -1,10 +1,9 @@
 //! Router composition, endpoint handlers, and the fixed shutdown order.
 //!
 //! Shutdown phases (design contract A5, fixed order):
-//! 1. `StopAdmission` — reject new commands and subscribers immediately.
-//! 2. `CloseStreams` — SSE streams observe the phase and emit a normal close.
-//! 3. `CancelInflight` — bounded drain of admitted bridge commands.
-//! 4. `Join` — the server task and bridge workers are joined by the owner.
+//! 1. `StopAdmission` — reject new commands immediately.
+//! 2. `CancelInflight` — bounded drain of admitted bridge commands.
+//! 3. `Join` — the server task and bridge workers are joined by the owner.
 //!
 //! The order is observable through [`ShutdownPhase`] and covered by a test.
 
@@ -22,14 +21,12 @@ pub use shutdown::{ServerJoinState, ShutdownReport};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -40,8 +37,7 @@ use crate::bridge::{BridgeOutcome, CommandExecutor};
 use crate::config::BackendConfig;
 use crate::envelope::{Reply, RequestEnvelope};
 use crate::error::ForgeError;
-use crate::events::{self, EventQuery, Frame, SubscriberGuard};
-use crate::ops::{CommandOp, LocatorDto, ScopeDto, parse_command};
+use crate::ops::{CommandOp, parse_command};
 
 /// Observable shutdown phases.
 #[must_use]
@@ -49,13 +45,11 @@ use crate::ops::{CommandOp, LocatorDto, ScopeDto, parse_command};
 pub enum ShutdownPhase {
     /// Phase 0: normal serving.
     Admitting,
-    /// Phase 1: admission stopped; new commands/subscribers rejected.
+    /// Phase 1: admission stopped; new commands rejected.
     StopAdmission,
-    /// Phase 2: SSE streams closing with a normal-close frame.
-    CloseStreams,
-    /// Phase 3: inflight commands draining with a bounded timeout.
+    /// Phase 2: inflight commands draining with a bounded timeout.
     CancelInflight,
-    /// Phase 4: every tracked event task, server, and bridge worker has exited.
+    /// Phase 3: every tracked task, server, and bridge worker has exited.
     Join,
 }
 
@@ -73,19 +67,16 @@ pub struct AppState {
     config: Arc<BackendConfig>,
     issuer: Arc<IssuerAuth>,
     executor: Arc<dyn CommandExecutor>,
-    events: Arc<dyn EventQuery>,
     runtime: LiveRuntimeHandles,
     cancel_permits: Arc<tokio::sync::Semaphore>,
     ready_probe: Arc<tokio::sync::Semaphore>,
     ready_cache: Arc<std::sync::Mutex<Option<(std::time::Instant, bool, String)>>>,
-    event_reads: Arc<tokio::sync::Semaphore>,
     execution_waits: Arc<tokio::sync::Semaphore>,
-    subscribers: Arc<tokio::sync::Semaphore>,
     phase: Arc<std::sync::RwLock<ShutdownPhase>>,
     shutdown: CancellationToken,
     server_task: Arc<tokio::sync::Mutex<shutdown::OwnedServer>>,
     shutdown_task: Arc<tokio::sync::Mutex<shutdown::ShutdownTask>>,
-    event_tasks: tokio_util::task::TaskTracker,
+    tasks: tokio_util::task::TaskTracker,
     connection_metrics: Arc<listener::ConnectionMetrics>,
 }
 
@@ -93,39 +84,28 @@ impl AppState {
     pub fn new(
         config: BackendConfig,
         executor: Arc<dyn CommandExecutor>,
-        events: Arc<dyn EventQuery>,
         runtime: LiveRuntimeHandles,
     ) -> Self {
         Self {
             execution_waits: Arc::new(tokio::sync::Semaphore::new(
                 config.max_inflight_commands().min(16),
             )),
-            subscribers: Arc::new(tokio::sync::Semaphore::new(config.max_sse_subscribers())),
             issuer: Arc::new(config.issuer_auth().clone()),
             phase: Arc::new(std::sync::RwLock::new(ShutdownPhase::Admitting)),
             shutdown: CancellationToken::new(),
             server_task: Arc::new(tokio::sync::Mutex::new(shutdown::OwnedServer::default())),
             shutdown_task: Arc::new(tokio::sync::Mutex::new(None)),
-            event_tasks: tokio_util::task::TaskTracker::new(),
+            tasks: tokio_util::task::TaskTracker::new(),
             connection_metrics: Arc::new(listener::ConnectionMetrics::default()),
             config: Arc::new(config),
             executor,
-            events,
             runtime,
             cancel_permits: Arc::new(tokio::sync::Semaphore::new(
                 execution_cancel::CANCEL_FAST_LANE_PERMITS,
             )),
             ready_probe: Arc::new(tokio::sync::Semaphore::new(1)),
             ready_cache: Arc::new(std::sync::Mutex::new(None)),
-            event_reads: Arc::new(tokio::sync::Semaphore::new(crate::events::MAX_EVENT_READS)),
         }
-    }
-
-    fn acquire_event_read(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ForgeError> {
-        self.event_reads
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ForgeError::capacity_exceeded("semantic event read admission"))
     }
 
     fn admission_read(&self) -> Result<std::sync::RwLockReadGuard<'_, ShutdownPhase>, ForgeError> {
@@ -176,9 +156,6 @@ pub fn router(state: AppState) -> Router {
         .route("/readyz", get(readyz))
         .route("/api/v1/capability", get(capability))
         .route("/api/v1/commands/{op}", post(commands))
-        .route("/api/v1/events", get(events_page))
-        .route("/api/v1/snapshot", get(snapshot))
-        .route("/api/v1/events/stream", get(events_stream))
         .layer(axum::extract::DefaultBodyLimit::max(
             crate::config::MAX_BODY_BYTES,
         ))
@@ -257,13 +234,11 @@ pub fn assemble(
         product_cache_root,
         destination_id,
     )?;
-    let events = Arc::new(crate::events::ControlEventQuery::new(client.clone()));
     let executor =
         crate::lease_bridge::RoutingExecutor::new(Arc::new(bridge), Arc::new(lease_bridge));
     let state = AppState::new(
         config,
         Arc::new(executor),
-        events,
         LiveRuntimeHandles {
             probe: Arc::new(client.clone()),
             execution_fast_lane: Arc::new(execution.clone()),
@@ -364,7 +339,7 @@ async fn readyz(State(state): State<AppState>) -> Response {
             .ready_probe
             .clone()
             .try_acquire_owned()
-            .map(|permit| (permit, state.event_tasks.token()))
+            .map(|permit| (permit, state.tasks.token()))
     };
     let Ok((permit, task_token)) = probe_admission else {
         let cached = state.ready_cache.lock().ok().and_then(|cache| {
@@ -440,8 +415,7 @@ fn readyz_body(
     (status, Json(body)).into_response()
 }
 
-/// Static, unauthenticated capability document: version, ops, SSE policy
-/// constants. No mutable or scoped state is exposed here.
+/// Static, unauthenticated capability document: version, ops and bounds. No mutable or scoped state is exposed here.
 async fn capability(State(state): State<AppState>) -> Response {
     let body = json!({
         "forge_api": crate::config::FORGE_API_VERSION,
@@ -463,20 +437,12 @@ async fn capability(State(state): State<AppState>) -> Response {
                 "session_bound": op.requires_session_authority(),
             }))
             .collect::<Vec<_>>(),
-        "sse": {
-            "event_id": "semantic sequence",
-            "last_event_id_header": "Last-Event-ID",
-            "keepalive": "cursor-neutral comment frame",
-            "slow_consumer": "bounded buffer; overflow closes with a final RESYNC_REQUIRED hint",
-            "poll_interval_ms": crate::config::DEFAULT_SSE_POLL_INTERVAL.as_millis(),
-        },
         "execution_cancel": {
             "fast_lane_permits": execution_cancel::CANCEL_FAST_LANE_PERMITS,
             "bypasses_command_queue": true,
         },
         "bounds": {
             "max_body_bytes": crate::config::MAX_BODY_BYTES,
-            "max_event_page_rows": crate::config::MAX_EVENT_PAGE_ROWS,
         },
     });
     (StatusCode::OK, Json(body)).into_response()
@@ -589,326 +555,5 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for PathOp {
             .unwrap_or_default()
             .to_owned();
         Ok(Self { op })
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct ScopeQuery {
-    workspace: Uuid,
-    workspace_revision: String,
-    location_id: Uuid,
-    location_revision: String,
-    relative_root: String,
-}
-
-impl ScopeQuery {
-    fn decode(&self) -> Result<forge_control::ResolvedWorkspaceScope, ForgeError> {
-        let workspace_revision = self
-            .workspace_revision
-            .parse::<i64>()
-            .map_err(|_| ForgeError::invalid_input("scope workspace revision is invalid"))?;
-        let location_revision = self
-            .location_revision
-            .parse::<i64>()
-            .map_err(|_| ForgeError::invalid_input("scope location revision is invalid"))?;
-        crate::ops::decode_scope(&ScopeDto {
-            workspace_id: self.workspace,
-            workspace_revision,
-            locator: LocatorDto {
-                location_id: self.location_id,
-                expected_revision: location_revision,
-                relative_root: self.relative_root.clone(),
-            },
-        })
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct EventsQuery {
-    #[serde(flatten)]
-    scope: ScopeQuery,
-    after: Option<u64>,
-    max: Option<u32>,
-}
-
-async fn events_page(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<EventsQuery>,
-) -> Response {
-    if let Err(response) = authorize(&state, &headers) {
-        return *response;
-    }
-    let scope = match query.scope.decode() {
-        Ok(scope) => scope,
-        Err(error) => return reject(Some(Uuid::nil()), &error),
-    };
-    let max = query.max.unwrap_or(crate::config::MAX_EVENT_PAGE_ROWS);
-    let after = query.after.unwrap_or(0);
-    let query_source = Arc::clone(&state.events);
-    let (permit, task_token) = {
-        let _admission = match state.admission_read() {
-            Ok(guard) => guard,
-            Err(error) => return reject(Some(Uuid::nil()), &error),
-        };
-        match state.acquire_event_read() {
-            Ok(permit) => (permit, state.event_tasks.token()),
-            Err(error) => return reject(Some(Uuid::nil()), &error),
-        }
-    };
-    let result = tokio::task::spawn_blocking(move || {
-        let (_permit, _task_token) = (permit, task_token);
-        events::page_or_resync(query_source.as_ref(), &scope, after, max)
-    })
-    .await;
-    match result {
-        Ok(Ok(page)) => ok(Uuid::nil(), events::event_page_json(&page)),
-        Ok(Err(error)) => reject(Some(Uuid::nil()), &error),
-        Err(_) => reject(Some(Uuid::nil()), &ForgeError::internal()),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct SnapshotQuery {
-    #[serde(flatten)]
-    scope: ScopeQuery,
-}
-
-async fn snapshot(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<SnapshotQuery>,
-) -> Response {
-    if let Err(response) = authorize(&state, &headers) {
-        return *response;
-    }
-    let scope = match query.scope.decode() {
-        Ok(scope) => scope,
-        Err(error) => return reject(Some(Uuid::nil()), &error),
-    };
-    let scope_json = match crate::ops::scope_json(&scope) {
-        Ok(value) => value,
-        Err(error) => return reject(Some(Uuid::nil()), &error),
-    };
-    let query_source = Arc::clone(&state.events);
-    let (permit, task_token) = {
-        let _admission = match state.admission_read() {
-            Ok(guard) => guard,
-            Err(error) => return reject(Some(Uuid::nil()), &error),
-        };
-        match state.acquire_event_read() {
-            Ok(permit) => (permit, state.event_tasks.token()),
-            Err(error) => return reject(Some(Uuid::nil()), &error),
-        }
-    };
-    let result = tokio::task::spawn_blocking(move || {
-        let (_permit, _task_token) = (permit, task_token);
-        query_source.snapshot(&scope)
-    })
-    .await;
-    match result {
-        Ok(Ok((watermark, retained_low, summary))) => ok(
-            Uuid::nil(),
-            json!({
-                "scope": scope_json,
-                "watermark_seq": watermark,
-                "retained_low": retained_low,
-                "summary": summary,
-            }),
-        ),
-        Ok(Err(crate::events::EventQueryError::UnknownWorkspace)) => reject(
-            Some(Uuid::nil()),
-            &ForgeError::invalid_input("the requested Workspace is unknown"),
-        ),
-        Ok(Err(crate::events::EventQueryError::ResyncRequired)) => reject(
-            Some(Uuid::nil()),
-            &ForgeError::resync_required(
-                "the requested Workspace scope is stale; resynchronize from a snapshot",
-            ),
-        ),
-        Ok(Err(crate::events::EventQueryError::CapacityExceeded)) => reject(
-            Some(Uuid::nil()),
-            &ForgeError::capacity_exceeded("semantic event read admission"),
-        ),
-        Ok(Err(crate::events::EventQueryError::Failed)) | Err(_) => {
-            reject(Some(Uuid::nil()), &ForgeError::internal())
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct StreamQuery {
-    #[serde(flatten)]
-    scope: ScopeQuery,
-    after: Option<u64>,
-}
-
-async fn events_stream(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<StreamQuery>,
-) -> Response {
-    if let Err(response) = authorize(&state, &headers) {
-        return *response;
-    }
-    let scope = match query.scope.decode() {
-        Ok(scope) => scope,
-        Err(error) => return reject(Some(Uuid::nil()), &error),
-    };
-    // Subscriber bound: typed saturation before any stream work.
-    let (guard, task_token) = {
-        let _admission = match state.admission_read() {
-            Ok(guard) => guard,
-            Err(error) => return reject(Some(Uuid::nil()), &error),
-        };
-        match SubscriberGuard::acquire(
-            state.subscribers.clone(),
-            state.config().max_sse_subscribers(),
-        ) {
-            Ok(guard) => (guard, state.event_tasks.token()),
-            Err(error) => return reject(Some(Uuid::nil()), &error),
-        }
-    };
-    let header_cursor = headers
-        .get("last-event-id")
-        .and_then(|value| value.to_str().ok())
-        .map(ToOwned::to_owned);
-    let cursor = match events::validate_cursor_pair(header_cursor.as_deref(), query.after) {
-        Ok(cursor) => cursor.unwrap_or(0),
-        Err(error) => return reject(Some(Uuid::nil()), &error),
-    };
-    let query_source = Arc::clone(&state.events);
-    let poll_interval = state.config().sse_poll_interval();
-    let phase = state.phase.clone();
-    let (frames, receiver) = tokio::sync::mpsc::channel::<Frame>(16);
-    let poller_exit = state.shutdown.child_token();
-    let poller_exit_stream = poller_exit.clone();
-    let poller_exit_reader = poller_exit.clone();
-    // One owned blocking poller per admitted subscriber, bounded by the
-    // subscriber semaphore above.
-    let poller_exit_worker = poller_exit_reader.clone();
-    let poller = tokio::task::spawn_blocking(move || {
-        let (_guard, _task_token) = (guard, task_token);
-        let exit = move || poller_exit_worker.is_cancelled();
-        events::replay_and_tail(
-            query_source.as_ref(),
-            &scope,
-            cursor,
-            &frames,
-            poll_interval,
-            &exit,
-        )
-    });
-    let stream = SseStream {
-        receiver,
-        cancelled: Box::pin(poller_exit_stream.clone().cancelled_owned()),
-        exit: poller_exit_stream,
-        phase: std::sync::Arc::clone(&phase),
-        poller: Some(poller),
-        terminal_emitted: false,
-    };
-    let response = Sse::new(stream)
-        .keep_alive(
-            KeepAlive::new()
-                .interval(std::time::Duration::from_secs(15))
-                .text("keepalive"),
-        )
-        .into_response();
-    let mut response = response;
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    response
-}
-
-/// The response-side stream. Maps bounded frames to SSE events and observes
-/// the shutdown phase for the normal close. Wake-aware over the bounded
-/// channel; never blocks the executor.
-struct SseStream {
-    receiver: tokio::sync::mpsc::Receiver<Frame>,
-    exit: CancellationToken,
-    cancelled: std::pin::Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
-    phase: Arc<std::sync::RwLock<ShutdownPhase>>,
-    poller: Option<tokio::task::JoinHandle<events::StreamEnd>>,
-    terminal_emitted: bool,
-}
-
-impl futures_core::Stream for SseStream {
-    type Item = Result<SseEvent, std::convert::Infallible>;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        use std::future::Future;
-
-        if self.terminal_emitted {
-            return self.as_mut().get_mut().poll_poller(cx);
-        }
-
-        if self.phase() >= ShutdownPhase::CloseStreams
-            || self.cancelled.as_mut().poll(cx).is_ready()
-        {
-            self.exit.cancel();
-            self.terminal_emitted = true;
-            return std::task::Poll::Ready(Some(Ok(SseEvent::default()
-                .comment("server shutdown; reconnect and resume from your cursor"))));
-        }
-        match std::pin::Pin::new(&mut self.receiver).poll_recv(cx) {
-            std::task::Poll::Ready(Some(Frame::Event { sequence, data })) => {
-                std::task::Poll::Ready(Some(Ok(SseEvent::default()
-                    .id(sequence.to_string())
-                    .data(data))))
-            }
-            // Cursor-neutral: no id and no data on keepalive frames.
-            std::task::Poll::Ready(Some(Frame::KeepAlive)) => {
-                std::task::Poll::Ready(Some(Ok(SseEvent::default().comment("keepalive"))))
-            }
-            std::task::Poll::Ready(Some(Frame::Resync(hint))) => {
-                self.exit.cancel();
-                self.terminal_emitted = true;
-                std::task::Poll::Ready(Some(Ok(SseEvent::default()
-                    .event("resync")
-                    .data(serde_json::to_string(&hint).unwrap_or_default()))))
-            }
-            std::task::Poll::Ready(None) => {
-                self.exit.cancel();
-                self.terminal_emitted = true;
-                self.as_mut().get_mut().poll_poller(cx)
-            }
-            std::task::Poll::Pending => std::task::Poll::Pending,
-        }
-    }
-}
-
-impl SseStream {
-    fn poll_poller(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<SseEvent, std::convert::Infallible>>> {
-        use std::future::Future;
-
-        let Some(poller) = self.poller.as_mut() else {
-            return std::task::Poll::Ready(None);
-        };
-        match std::pin::Pin::new(poller).poll(cx) {
-            std::task::Poll::Ready(_) => {
-                self.poller = None;
-                std::task::Poll::Ready(None)
-            }
-            std::task::Poll::Pending => std::task::Poll::Pending,
-        }
-    }
-
-    fn phase(&self) -> ShutdownPhase {
-        self.phase
-            .read()
-            .map_or(ShutdownPhase::Join, |phase| *phase)
-    }
-}
-
-impl Drop for SseStream {
-    fn drop(&mut self) {
-        self.exit.cancel();
     }
 }

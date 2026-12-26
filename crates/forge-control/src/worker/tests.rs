@@ -4,16 +4,13 @@ use std::path::Path;
 use forge_domain::{
     ActivityId, AgentInstanceId, AgentInstanceRevision, AgentSessionId, AuthenticatedPrincipal,
     DagNodeId, DagNodeRevision, DagRevisionNumber, ExecutionCommandId, ExecutionId,
-    GoalNodeAttribution, GoalRevision, LocationId, LocationRevision, RecoveryLeaseDurationMillis,
-    RecoveryLeaseEpoch, RecoveryLeaseRevision, TimestampMillis, WorkspaceId, WorkspaceRevision,
+    GoalNodeAttribution, GoalRevision, LocationId, LocationRevision, TimestampMillis, WorkspaceId,
+    WorkspaceRevision,
 };
 use forge_persistence::ApprovalCleanupAttemptId;
 use forge_workspace::WorkspaceLocator;
 use uuid::Uuid;
 
-use super::dispatch::{
-    rebase_release_recovery_lease, rebase_renew_recovery_lease, recovery_lease_duration,
-};
 use super::*;
 
 #[test]
@@ -58,56 +55,6 @@ fn queued_expiry_apply_reply_loss_observes_same_plan_after_sqlite_release()
     );
     worker.shutdown()?;
     fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn recovery_lease_worker_preserves_requested_windows_and_cas_fences()
--> Result<(), Box<dyn std::error::Error>> {
-    let workspace_id = WorkspaceId::from_uuid(Uuid::from_u128(0x7101));
-    let owner_id = RuntimeInstanceId::from_uuid(Uuid::from_u128(0x7102));
-    let duration = RecoveryLeaseDurationMillis::new(1_000)?;
-    let past = ClaimRecoveryLease::new(workspace_id, owner_id, duration, TimestampMillis::new(1)?)?;
-    assert_eq!(
-        recovery_lease_duration(past.observed_at(), past.lease_until())?,
-        duration
-    );
-
-    let future_observed_at = TimestampMillis::new(4_000_000_000_000)?;
-
-    let expected_epoch = RecoveryLeaseEpoch::new(7)?;
-    let expected_revision = RecoveryLeaseRevision::new(19)?;
-    let renewal = RenewRecoveryLease::new(
-        workspace_id,
-        owner_id,
-        expected_epoch,
-        expected_revision,
-        duration,
-        future_observed_at,
-    )?;
-    let rebased_renewal = rebase_renew_recovery_lease(renewal)?;
-    assert_eq!(rebased_renewal.workspace_id(), workspace_id);
-    assert_eq!(rebased_renewal.owner_id(), owner_id);
-    assert_eq!(rebased_renewal.expected_epoch(), expected_epoch);
-    assert_eq!(rebased_renewal.expected_revision(), expected_revision);
-    assert_eq!(
-        rebased_renewal.lease_until().get() - rebased_renewal.observed_at().get(),
-        duration.get()
-    );
-
-    let release = ReleaseRecoveryLease::new(
-        workspace_id,
-        owner_id,
-        expected_epoch,
-        expected_revision,
-        TimestampMillis::new(1)?,
-    );
-    let rebased_release = rebase_release_recovery_lease(release)?;
-    assert_eq!(rebased_release.workspace_id(), workspace_id);
-    assert_eq!(rebased_release.owner_id(), owner_id);
-    assert_eq!(rebased_release.expected_epoch(), expected_epoch);
-    assert_eq!(rebased_release.expected_revision(), expected_revision);
-    assert_ne!(rebased_release.observed_at().get(), 1);
     Ok(())
 }
 

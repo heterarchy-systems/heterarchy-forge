@@ -1,6 +1,6 @@
 # Forge HTTP backend
 
-This crate provides typed HTTP JSON commands and resumable SSE over the existing
+This crate provides typed HTTP JSON commands over the existing
 Forge control worker. The standalone host uses Orchestration's logical-session
 authority. HTTP API parity and deployment cutover are still in progress; the
 capability endpoint lists the operations implemented by the current binary.
@@ -116,7 +116,6 @@ The capability endpoint reports the current command surface:
 | `workspace.resolve` | Resolve the explicit Location/Workspace revision. |
 | `goal.list`, `goal.read`, `dag.read_current` | Read full Goal contracts and DAG nodes, readiness, dependencies, lineage and evidence counts. |
 | `goal.create`, `goal.revise`, `goal.transition`, `goal.complete` | Apply Coordinator-fenced Goal changes with immutable request receipts. |
-| `goal.delete`, `goal.delete_pending` | Apply generation-fenced native Goal/DAG cleanup and observe bounded pending journals. |
 | `goal.review`, `goal.mutation_readback` | Inspect completion checks or the exact historical Goal mutation receipt. |
 | `dag.plan_commit`, `dag.plan_readback` | Commit a full bounded DAG draft or observe the existing planning ledger. |
 | `node.assignment_read` | Read exact Goal/DAG/node metadata, its active assignment and current DAG head in one SQLite snapshot. |
@@ -127,25 +126,20 @@ The capability endpoint reports the current command surface:
 | `command.submit` | Submit exact session-bound sealed project command requests through the host-owned approval coordinator. Submission is separate from an execution success receipt. |
 | `approval.get`, `approval.pending` | Read an exact approval audit or bounded pending projection; pending observation reconciles only elapsed authority through the existing owner. |
 | `execution.begin`, `execution.read`, `execution.output`, `execution.cancel` | Start preapproved execution through the approval application owner and execution admission owner, read bounded binary-safe output, and cancel with current session and provenance checks. |
-| `execution.stop_workspace`, `execution.stop_workspace_get` | Capture one exact Pending execution/approval/grant/auto-scope stop through the existing administrative owner, request native cancellation, and observe the original paired receipt without repeating cancellation. |
 | `execution.get`, `execution.wait` | Read native execution metadata with generated evidence in one authorized snapshot, or wait asynchronously for bounded output/progress. |
 | `diff.read` | Read full durable Diff evidence and verified text content, or explicit missing/corrupt/summary health. |
 | `diff.inventory` | Read100 compact Activity-scoped GUI rows with exact scope, revision and aggregate metadata; selected full evidence remains in diff.read. |
-| `diff.list`, `diff.doctor`, `diff.retention_plan`, `diff.artifact_doctor` | Read bounded Diff inventory, metadata/artifact diagnostics and retention plans. |
+| `diff.list`, `diff.doctor`, `diff.artifact_doctor` | Read bounded Diff inventory and metadata/artifact diagnostics. |
 | `verification.projection` | Read bounded verification evidence and actual run disposition. |
 | `execution.inventory`, `execution.observe` | Issuer/operator read-only Activity/Goal-scoped execution metadata and actual Verification evidence; selected bounded output comes from the same SQLite snapshot. |
 | `activity.bootstrap`, `activity.successor_create`, `activity.successor_get`, `activity.coordinator_get`, `activity.coordinator_claim` | Bootstrap and observe work Activities and manage session-fenced successor/Coordinator work facts. |
 | `activity.list` | Read server-timed, bounded Activity lifecycle/liveness projections for one exact Workspace locator, UUID and revision. |
 | `activity.get`, `activity.close` | Read one exact Activity or administratively close the current runtime-owned lease with exact owner/revision CAS and typed uncertain-outcome readback. |
 | `activity.lease.renew`, `activity.lease.release`, `activity.lease.renew_batch`, `activity.lease.release_batch` | Renew or release exact caller-owned lease revisions through the dedicated bounded lane, preserving native atomic batch order and rollback. |
-| `recovery.lease.get`, `recovery.lease.claim`, `recovery.lease.renew`, `recovery.lease.release` | Observe or manage the native Workspace maintenance fence through owner/epoch/revision checks; these lease-only operations do not run classification. |
-| `recovery.maintenance.run`, `recovery.maintenance.get` | Atomically classify expired authority and record exact immutable request/cohort/lease evidence, or read the original historical receipt without classification. |
-| `queue.status`, `workspace.queue.status`, `workspace.queue.settings` | Read actual runtime queue counters and separate saved/effective Workspace preference under exact pre/post scope validation. |
-| `workspace.queue.settings.replace` | Persist an exact Workspace preference CAS and retain the committed record alongside a separate, fenced runtime observation. |
 | `agent.list`, `agent.get_context`, `agent.coordination_get`, `agent.inbox_list`, `agent.set_focus`, `agent.publish_work` | Observe work bindings and update session-fenced focus/work evidence; logical session issuance remains external. |
 | `agent.assignment.mutate`, `agent.assignment.get`, `agent.assignment.list` | Apply tagged assignment mutations and observe current assignment records through existing control authority. |
 | `agent.operations.delegate`, `agent.operations.delegation_get` | Seal the trusted destination manifest against an exact existing source freeze, or observe the durable delegation. |
-| `agent.operations.freeze`, `agent.operations.freeze_get`, `agent.operations.export`, `agent.operations.freeze_release` | Create or replay the source freeze, read its exact durable row, read bounded frozen-source pages, or release the pre-delegation fence with exact revision/timestamp CAS. |
+| `agent.operations.freeze`, `agent.operations.freeze_get`, `agent.operations.freeze_release` | Create or replay the source freeze, read its exact durable row, or release the pre-delegation fence with exact revision/timestamp CAS. |
 | `agent.binding.reserve`, `agent.binding.reservation_get` | Reserve an immutable future binding or observe its receipt under current session authority. Reservation creates no active Agent or work rights. |
 | `agent.binding.activate`, `agent.binding.activation_get` | Activate the reserved binding through the existing delegated owner or observe its immutable receipt. |
 | `agent.session.reconcile`, `agent.session.reconciliation_get` | Reconcile an existing Agent session with native revision fences or observe its immutable receipt. |
@@ -186,13 +180,11 @@ and use those keys to inspect durable state before deciding what to do next.
 Departure closes or hands off the native binding; it does not implicitly cancel
 an execution or change logical membership.
 
-The four source-migration operations are the bootstrap exception to the
+The three source-migration operations are the bootstrap exception to the
 existing-freeze-only delegation boundary. They remain service-bearer and
 destination-fenced, re-resolve the current Workspace scope through
 `forge-control`, and return the source Workspace/migration/destination/revision
-identity on every success. Export is a bounded observation over the five typed
-source record families and never computes a digest or advances a cursor. A lost
-admitted freeze or release reply is `UNKNOWN_OUTCOME` with the migration
+identity on every success. A lost admitted freeze or release reply is `UNKNOWN_OUTCOME` with the migration
 readback identity; callers read `agent.operations.freeze_get` before retrying.
 
 `workspace.registration_probe` takes a lossless encoded `locator` from the
@@ -393,9 +385,7 @@ within the original Activity scope. Never treat it as the original snapshot.
 `goal.mutation_readback` takes current `scope`, original `activity_id`,
 `goal_id`, `mutation_request_id` and optional `expected_request_digest`.
 Historical readback requires no current session/Coordinator and grants no retry
-authority. Receipts survive Goal deletion; a new generation of the same Goal
-UUID uses a new mutation request ID and can start at revision1. Unknown replies
-carry the exact Goal request identity and digest before admission.
+authority. Unknown replies carry the exact Goal request identity and digest before admission.
 
 `dag.plan_commit` takes the same planning authority plus `plan_request_id`,
 Goal ID/revision, optional expected parent/head, history ID/sequence,
@@ -403,10 +393,8 @@ observation time and full bounded `draft` (revision ID/number, nodes with
 acceptance/lifecycle, edges and lineage). Its digest is derived from the native
 draft. `dag.plan_readback` takes scope/Activity/Goal/plan request IDs and optional
 `expected_draft_digest`, and returns the existing immutable ledger metadata
-without inventing a replay flag. The existing cleanup policy removes DAG
-planning ledger rows on Goal/DAG deletion; a missing record is not proof the
-request never committed. The new Goal mutation receipts do not change that
-separate retention policy.
+without inventing a replay flag. A missing record is not proof the request
+never committed.
 
 Planning conflicts use `PLANNING_CONFLICT`. A result lost after commit retains
 `UNKNOWN_OUTCOME` and a command-owned `goal_mutation` or `dag_plan` readback
@@ -426,7 +414,7 @@ The remote request has a maximum five-second deadline and bounded headers/body.
 Forge's existing Workspace, Activity, Agent, Goal/DAG, approval, and lease
 checks remain authoritative for effects.
 
-Ctrl-C and SIGTERM stop HTTP admission, close streams and drain admitted work,
+Ctrl-C and SIGTERM stop HTTP admission and drain admitted work,
 then join the approval coordinator before stopping its execution dependency.
 Pending approval cleanup and execution cancellation retain the control worker.
 The control worker stops last. HTTP cleanup is observed again if work remained
@@ -439,12 +427,11 @@ effect. An operator-forced process termination still requires durable recovery.
 
 Readiness permits remain attached to the actual blocking probe until it exits,
 including after a timeout or disconnected caller. Shutdown accounts for these
-probes through the same owned task tracker used for event reads; a pending probe
+probes through its owned task tracker; a pending probe
 prevents a successful drain report. Health remains independent of readiness.
 
-HTTP/1 ingress is owned by a bounded listener over the same Axum Router and
-native SSE response types. The default is 128 admitted connection tasks, including
-idle connections and SSE streams. Excess connections are immediately closed
+HTTP/1 ingress is owned by a bounded listener over the same Axum Router. The default is 128 admitted connection tasks, including
+idle connections. Excess connections are immediately closed
 before HTTP/application admission; there is no additional waiting queue. The
 accept loop can hold one transient socket while rejecting it, in addition to
 the listener and admitted connections; it allocates no request task for it. The
@@ -463,7 +450,7 @@ independent of the command bridge; privileged acceptance during total socket
 saturation is not claimed.
 
 Output writes that make no progress for five seconds close their connection.
-A responsive SSE stream has no total-lifetime timeout. Shutdown stops the
+Shutdown stops the
 accept loop, gracefully closes each owned Hyper connection and joins all
 connection tasks. A pending root drain report keeps its server handle; it does
 not abort admitted work to manufacture a successful shutdown.
@@ -472,8 +459,7 @@ This host does not provide public TLS ingress or proof of a complete
 Orchestration/GUI consumer cutover. The Forge MCP crate has been removed from
 the current worktree. The Forge desktop now has an explicit HTTP consumer mode
 for Location, Workspace, Activity, Goal/review, DAG and verified Diff observations. Its default
-mode still composes local control/execution/approval workers. Mutation, full verification evidence
-and resumable streaming parity remain incomplete; those local owners cannot
+mode still composes local control/execution/approval workers. Mutation and full verification evidence remain incomplete; those local owners cannot
 yet be retired on the strength of the observation path alone.
 
 Run the existing Slint surface with
@@ -494,37 +480,6 @@ The native GUI smoke gate exercises the
 real window and checks that the server's opened Activity remains unchanged;
 it does not establish running-process, reconnect or mutation parity.
 
-Interactive backend mode owns one read-only Workspace SSE worker alongside the
-command observer. `GET /api/v1/snapshot` returns explicit validated `scope`,
-`watermark_seq`, `retained_low` and bounded Goal/DAG summary. Snapshot and SSE
-responses use nil correlation identity; command responses retain their non-nil
-request identity rule. The capability's `sse.last_event_id_header` advertises
-the exact `Last-Event-ID` request header. The client opens
-`/api/v1/events/stream` after that watermark, with the matching header, so
-commits during hydration replay.
-It validates complete chunked HTTP/SSE frames and the canonical semantic digest
-against the selected Workspace. Keepalive, shutdown and resync are cursor-neutral.
-
-Scope and notice queues are capacity1; pending notices coalesce query-family
-invalidations. Current state still comes from the existing typed queries, with
-round-robin refresh and250ms minimum cadence. Stale-generation replies cannot
-restore a closed view. Transient query failures retain last-observed identities
-and output, mark them stale and retry with a1s delay. Snapshot scope rejection
-clears the selected Workspace/stream epoch and reloads inventory. EOF or an
-in-stream resync reads a fresh snapshot with bounded250ms–8s backoff and small
-jitter; authentication or malformed protocol failure is explicitly unavailable.
-The streaming parser is separate from strict one-shot command parsing. Its
-headers32KiB, chunks64KiB and SSE frames16KiB are bounded, with100ms I/O polling,
-10s partial-SSE-frame timeout and45s idle policy against15s keepalive.
-
-The ignored native `backend_gui_realtime_requeries_the_updated_goal_from_durable_sse`
-test mutates an actual Coordinator-owned Goal, consumes its durable SSE event,
-and checks the actual revised Goal/DAG and advanced cursor in Slint without a
-local Registry/source/runtime owner. Real scripted-listener gates exercise the
-snapshot handoff, EOF/fresh-snapshot reconnect, idle cancellation and malformed
-digest/scope rejection. Whole backend-process restart, proxy/provider delivery,
-full UI command/session parity and measured performance require separate evidence.
-
 Activity selection now loads `goal.list`; Goal selection loads the full Goal,
 completion review and current DAG, followed by a full Goal readback to reject
 changed contracts/lifecycle/revisions. The existing Goal rows and DAG readiness,
@@ -535,11 +490,11 @@ No category is invented when reading a blocked Goal.
 
 Selection changes cancel obsolete observation I/O, clear descendant detail state
 and withhold stale replies. A failed Workspace refresh leaves no old selectable
-frame. Goal/DAG deletion, registration and runtime-owner controls stay unavailable
+frame. Registration and runtime-owner controls stay unavailable
 in this mode until their actual command/session consumers are connected. Native
 planning smoke uses a real activated Coordinator fixture and checks displayed
 node readiness/waiting, exact edge endpoints and dependency columns. It does
-not prove an atomic Goal+DAG snapshot or SSE replan/reconnect convergence.
+not prove an atomic Goal+DAG snapshot.
 Shared planning ScopeDto still requires a UTF-8 relative root; native locators
 that cannot be represented losslessly return an explicit error, never a lossy
 scope or local fallback. Full native-path transport parity remains outstanding.
@@ -566,7 +521,7 @@ do not clear healthy Goal/DAG observations. `verification.projection` is still
 workspace-wide latest-per-command; this Diff consumer does not present it as
 selected-Goal verification or claim a successful verification run.
 
-## Execution observations and Goal cleanup
+## Execution observations
 
 The service/operator observation API is distinct from Agent execution control.
 `execution.inventory` accepts `scope`, `activity_id`, optional `goal` with
@@ -621,26 +576,11 @@ wait budget plus the configured command response budget; expiry reports an
 unconfirmed observation with the original execution ID and no automatic retry.
 
 `goal.list` takes `scope`, `activity_id` and `limit` (`1..=100`).
-`goal.delete_pending` takes `scope` and `limit` (`1..=32`), returning bounded
-original deletion fences, cleanup progress and `has_more`.
-`goal.delete` takes the shared planning `authority`, target `goal` or `dag`,
-`goal_id`, `goal_created_at_ms`, `expected_goal_revision`, optional
-`expected_dag_head_revision`, and `observed_at_ms`. The native owner requires the
-head fence whenever the target currently has a DAG. Only Coordinator authority
-is exposed; no local-operator bypass is available over HTTP.
-
-Deletion returns native `complete`, `pending` or `blocked` progress. Pending
-recovery preserves the original generation and revision fences and requires a
-fresh authorized actor for another mutation. SQL-only completion may have no
-cleanup ID; absence from pending inventory or Goal lookup is not proof that a
-particular lost request committed. Unknown-outcome hints retain the original
-Goal generation and head fence. Neither absence nor a historical read grants an
-automatic retry. Existing Goal mutation receipts survive Goal deletion, while
-DAG planning records retain their existing cleanup policy.
 
 ## Goal identity reuse
 
-Schema 52 retains a per-Workspace/Goal creation watermark after Goal deletion.
+Schema 52 retains a per-Workspace/Goal creation watermark, including for Goals
+deleted by earlier versions.
 A newly created Goal using a previously observed UUID must have a strictly later
 creation timestamp; an unchanged existing Goal remains replayable. The server
 rejects a nonadvancing timestamp with `GOAL_CONFLICT` and does not silently replace
@@ -701,61 +641,7 @@ Existing `location.state` unknown outcomes also retain Location ID, expected
 revision and desired state. The general native worker supplies transition time
 after admission; direct deterministic control retains explicit clock inputs.
 
-## Recovery maintenance lease
-
-`recovery.maintenance.run` accepts exact `scope`, non-nil `request_id`, the original
-configured service echo (`backend_id`, `issuer`, `destination_id`,
-`runtime_instance_id`), `duration_ms`, `activity_limit` (1–1000) and
-`execution_limit` (1–256). The authenticated internal service supplies the actual
-backend owner; Control stamps wall time. Caller owner, clock and permission fields
-are rejected. An old boot echo is accepted only for an exact stored request replay.
-
-Request lookup, lease claim, Activity then Execution classification, immutable
-receipt and exact lease release share one SQLite transaction. Same-request replay
-returns the original receipt and counts; it cannot classify rows created later.
-Changed business metadata conflicts. `Busy`/`ClaimConflict` classify nothing.
-The receipt preserves before/after revisions, original lease fields, ordered
-targets and semantic/effect linkage. It describes a classification into
-`Interrupted`, which does not prove native process closure or release stop/source
-or Writer Lease authority.
-
-`recovery.maintenance.get` takes `scope`, `request_id` and the original 64-character
-lowercase `request_digest`. It is read-only. `absent_now` does not prove an already
-queued owner job cannot commit. Deadline/disconnect uncertainty carries this exact
-readback identity; use the same request identity for reconciliation. Schema61 adds
-empty history when migrating60 and does not infer receipts from legacy rows.
-
-`recovery.lease.get` takes exact `scope`. Claim adds non-nil `owner_id` and
-`duration_ms` (1,000..=300,000). Renew also requires `expected_epoch` (>=0)
-and `expected_revision` (>=1); release takes those fences without duration.
-
-These are authenticated service/operator operations. The owner UUID selects
-native runtime ownership; it is not authentication or logical membership.
-The bounded native control worker supplies time after admission and preserves
-the requested duration. Caller timestamps and expiry fields are rejected.
-Renewal must move expiry forward; the worker does not clamp or advance time.
-
-Replies contain `scope`, `status` and `lease` with `workspace_id`, `owner_id`,
-`lease_until_ms`, `epoch`, `revision` and `updated_at_ms`. Get is `observed`;
-claim is `acquired`, `already_owned`, `busy` or `claim_conflict`; other mutations
-are `renewed` or `released`. Claim replay is not an HTTP idempotency guarantee:
-server time may produce `claim_conflict` with the unchanged live lease.
-Retry authorization and request-equivalence flags remain false.
-
-Unknown mutation outcomes retain the `recovery_lease` readback key, including
-owner/operation, expected epoch/revision and duration/null. Read the original
-scope with get; a current row does not establish causal commit or authorize
-retry. A released row has no owner/expiry; native CAS validates the prior owner.
-Lease operations do not classify Activities/Executions, cancel processes or
-issue a maintenance run receipt. Composite maintenance remains a separate owner.
-
-Get observes current schema without migration or initialization. Missing
-WAL/SHM uses immutable read-only access with source observation fences. Existing
-paired live WAL uses a read-only transaction and physical identity fences so
-concurrent committed writes remain visible; SQLite may update its existing
-shared-memory read marks. Doctor retains its stricter private snapshot path.
-
-## Activity lifecycle and queue observations
+## Activity lifecycle observations
 
 Activity bootstrap, get, close and all four lease commands use a dedicated
 transport worker with a maximum of four admitted commands, backed by the narrow
@@ -793,30 +679,6 @@ the narrow client alongside control, execution and approval clients. Retain the
 native lease worker until HTTP owners drain and it is explicitly shut down.
 `AppState::new` remains a test port seam and does not establish host readiness.
 
-`workspace.queue.settings.replace` takes `scope`, `capacity` (32, 64, 128 or
-256) and required `expected_revision`. Explicit `null` inserts the first row;
-a positive existing revision updates that exact CAS. Omission, invalid capacity,
-unknown fields and caller timestamps are rejected. The native worker supplies
-the save time after admission. This service/operator command does not require
-or issue logical session, approval or execution authority.
-
-A confirmed save returns `save_status: "committed"` and actual `saved_preference`.
-`effective_runtime` is a separate optional observation. `runtime_application`
-reports `matched` only when initialized capacity, persisted revision and both
-persisted observations equal that saved record; otherwise it reports
-`different_or_pending`, `unavailable` or `scope_changed`, with typed redacted
-observation errors. An observation failure never erases a confirmed save.
-`observation: "separate_non_atomic_reads"` retains concurrent-update semantics;
-queue draining, active work and counters remain owned by the native mailbox.
-
-Admitted reply loss or native commit uncertainty returns HTTP202 with a
-`workspace_queue_settings` readback key: Workspace UUID, original expected
-preference revision/null and requested capacity. Read `workspace.queue.settings`
-with the original scope before deciding what to do next. That read is current
-state, not a historical receipt or proof that this exact request committed.
-Neither observation nor a matching capacity authorizes blind retry. Both query
-and save replies explicitly withhold retry and request-equivalence proof.
-
 `activity.get` takes `{scope, activity_id}`. It reads one actual durable row and
 returns an exact scope echo, lifecycle/revision/timestamps and lease owner,
 revision and expiry. `found:false` is explicit; this observation authorizes no
@@ -832,15 +694,6 @@ A lost reply or committed-but-unconfirmed result is HTTP202 `UNKNOWN_OUTCOME`
 with the exact `activity_lifecycle` readback tuple. Renew/close/release conversion
 preserves uncertainty even when a post-commit scope fence yields no Activity
 projection. A matching current row never proves which concurrent request won.
-
-`queue.status` takes an empty object. `workspace.queue.status` and
-`workspace.queue.settings` take `{scope}` and fence the registered scope before
-and after reading the existing runtime counters. Status contains actual active,
-pending/per-lane, capacity/source, generation/draining, age/rejection/high-water
-and global counters. A read itself may enter the queue; empty user work does not
-imply zero active work. Settings returns explicit optional `saved_preference`
-and `effective_runtime`, labeled `separate_non_atomic_reads`. Reads do not save
-preferences, change admission policy or mint approval/grant authority.
 
 `approval.pending` takes `{scope}` and returns `{pending, limit: 256, bounded: true}`.
 Each item carries Approval/Workspace/Activity/Execution IDs, action class, expiry
@@ -858,61 +711,5 @@ Approval/scheduling policy and grant issuance remain Orchestration-owned target
 contracts. Existing `command.submit` still traverses the transitional
 Forge-local approval coordinator; it does not establish completed ownership
 cutover. Approval decision/auto-policy mutation routes are not added as a parity
-shortcut. Native Agent binding/delegation/departure, recovery maintenance,
+shortcut. Native Agent binding/delegation/departure,
 Workspace removal and complete downstream HTTP caller parity remain open.
-
-### Workspace stop and exact readback
-
-`execution.stop_workspace` is an administrative cancellation request to the
-existing ApprovalCoordinator owner. The Workspace must already be attached by an
-actual owned operation, such as preapproved `execution.begin`. Listing, an Agent
-UUID, a session identity, or a caller-provided digest cannot create that permit.
-The original Scope and physical binding remain usable after Location disable.
-
-Both stop and `execution.stop_workspace_get` require the configured service bearer
-and a currently Open logical session resolved by the canonical provider. Service
-authentication and propagated session/principal are separate. The payload is:
-
-```text
-scope: existing ScopeDto
-stop_id: non-nil UUID
-durable_request_id: non-nil UUID retained across retries
-service: {backend_id, issuer, destination_id, runtime_instance_id}
-actor: {session_id, principal: existing PrincipalDto}
-```
-
-The four service fields must echo the configured backend/issuer/destination and
-the backend process boot identity. Activity runtime identity is not that boot.
-No observation time or arbitrary digest is accepted. Control computes the
-canonical digest from these identities, the exact Scope/revisions/locator bytes
-and the logical actor. Keep the original payload for readback; the transport
-envelope request ID may change on an exact retry.
-
-These commands use a dedicated four-slot HTTP owner lane. After owner admission,
-deadline or disconnect leaves the original task, receiver and slot owned until
-the actual reply settles; shutdown tracks them. A fifth concurrent retained call
-is rejected before admission. Ordinary command-bridge saturation does not route
-stop through a native fallback.
-
-The reply's `execution` and `authority` fields describe the atomic captured pair.
-Execution targets are bounded256; approval/grant/auto-scope targets are bounded256
-per family,768 total. `durable_status` remains `pending`. Native operation results
-are separate: positive count is `requested`; zero is `no_owned_execution` with
-`cancellation_requested: false`; errors remain `unknown` with exact readback keys.
-Counts are not terminal or release receipts. `owner_quiescence` separately reports
-`observed`, `not_observed` or `unknown` for the current live execution owner.
-An observation requires drained Start/terminal/output ownership and no uncertain
-cleanup; it is a snapshot, not durable stop completion or admission permission.
-Get returns `native: null` and `owner_quiescence: null` and does
-not cancel, recapture, clean up or release anything. `absent_now` describes a
-durable read snapshot, not non-admission or permission to choose another request.
-
-Known validation/capacity/identity refusal has no admitted-effect hint. Unknown
-admitted outcomes carry a `workspace_stop` hint with Workspace, stop/durable request
-IDs, canonical digest and original boot ID. Read back the same intent before any
-identical retry. Historical readback after restart requires its remaining original
-owner/binding recovery path; this API does not recreate native rights from stored
-IDs. Schema59 stores actual native closure/reap/output/manifest facts atomically
-with terminal evidence. Stop target settlement and admission release remain
-unimplemented follow-through. Source and Writer Lease quiescence are outside
-this execution-stop intent.

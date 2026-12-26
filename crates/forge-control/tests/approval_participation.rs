@@ -2,9 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use forge_control::{
-    AgentExecutionAuthorityRequest, ApprovalSubmissionStatus, ControlErrorCode,
-    ForgeApprovalCoordinator, ForgeControl, ForgeControlWorker, ForgeExecutionCoordinator,
-    SemanticEventsPageRequest, SubmitExecutionForApproval, WorkspaceSemanticSnapshotRequest,
+    AgentExecutionAuthorityRequest, ApprovalSubmissionStatus, ForgeApprovalCoordinator,
+    ForgeControl, ForgeControlWorker, ForgeExecutionCoordinator, SubmitExecutionForApproval,
 };
 use forge_domain::{
     ActivityId, AgentInstanceId, AgentInstanceRevision, AgentSessionId, AuthenticatedPrincipal,
@@ -13,8 +12,7 @@ use forge_domain::{
     ExecutionOutputLimit, ExecutionPermissions, ExecutionProgram, ExecutionRequest,
     ExecutionTimeoutMillis, FileContentHash, GoalId, GoalNodeAttribution, GoalRevision, LocationId,
     LocationRevision, ProjectCommandCatalogFingerprint, ProjectCommandClass,
-    ProjectCommandEvidence, RuntimeInstanceId, TimestampMillis, WorkspaceId, WorkspaceRevision,
-    WorkspaceRoot,
+    ProjectCommandEvidence, RuntimeInstanceId, TimestampMillis, WorkspaceId, WorkspaceRoot,
 };
 use forge_persistence::{GlobalRegistry, WorkspaceStore};
 use forge_workspace::{LocationService, WorkspaceStateLayout};
@@ -220,80 +218,6 @@ fn shutdown_is_scoped_to_the_coordinator_that_admitted_the_work()
 
     let _ = execution_a.shutdown()?;
     let _ = execution_b.shutdown()?;
-    fixture.control_worker.shutdown()?;
-    Ok(())
-}
-
-#[test]
-fn semantic_projections_require_exact_requested_workspace_scope()
--> Result<(), Box<dyn std::error::Error>> {
-    let mut fixture = fixture()?;
-    let correct_page = fixture
-        .control_client
-        .semantic_events_page(SemanticEventsPageRequest {
-            scope: fixture.scope.clone(),
-            after: 0,
-            limit: 64,
-        })?;
-    assert_eq!(correct_page.scope(), &fixture.scope);
-    let correct_snapshot =
-        fixture
-            .control_client
-            .workspace_semantic_snapshot(WorkspaceSemanticSnapshotRequest {
-                scope: fixture.scope.clone(),
-            })?;
-    assert_eq!(correct_snapshot.scope(), &fixture.scope);
-
-    let wrong_workspace = forge_control::ResolvedWorkspaceScope::from_observation(
-        WorkspaceId::from_uuid(Uuid::from_u128(0xB101)),
-        fixture.scope.workspace_revision(),
-        fixture.scope.locator().clone(),
-    );
-    let wrong_page = fixture
-        .control_client
-        .semantic_events_page(SemanticEventsPageRequest {
-            scope: wrong_workspace.clone(),
-            after: 0,
-            limit: 64,
-        });
-    assert_eq!(
-        wrong_page.err().map(|error| error.code()),
-        Some(ControlErrorCode::WorkspaceRevisionConflict)
-    );
-    let wrong_snapshot =
-        fixture
-            .control_client
-            .workspace_semantic_snapshot(WorkspaceSemanticSnapshotRequest {
-                scope: wrong_workspace,
-            });
-    assert_eq!(
-        wrong_snapshot.err().map(|error| error.code()),
-        Some(ControlErrorCode::WorkspaceRevisionConflict)
-    );
-
-    let stale_scope = forge_control::ResolvedWorkspaceScope::from_observation(
-        fixture.scope.workspace_id(),
-        WorkspaceRevision::new(fixture.scope.workspace_revision().get() + 1)?,
-        fixture.scope.locator().clone(),
-    );
-    let stale_page = fixture
-        .control_client
-        .semantic_events_page(SemanticEventsPageRequest {
-            scope: stale_scope.clone(),
-            after: 0,
-            limit: 64,
-        });
-    assert_eq!(
-        stale_page.err().map(|error| error.code()),
-        Some(ControlErrorCode::WorkspaceRevisionConflict)
-    );
-    let stale_snapshot = fixture
-        .control_client
-        .workspace_semantic_snapshot(WorkspaceSemanticSnapshotRequest { scope: stale_scope });
-    assert_eq!(
-        stale_snapshot.err().map(|error| error.code()),
-        Some(ControlErrorCode::WorkspaceRevisionConflict)
-    );
     fixture.control_worker.shutdown()?;
     Ok(())
 }

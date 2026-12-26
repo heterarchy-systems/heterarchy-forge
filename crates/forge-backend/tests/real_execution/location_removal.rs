@@ -151,7 +151,7 @@ fn prepare_removal_target(fixture: &Fixture) -> Result<RemovalTarget, Box<dyn st
     let store = WorkspaceStore::open(&layout, &establish)?;
     let workspace = store.workspace()?;
     drop(store);
-    let fingerprint = forge_backend::events::hex_encode(layout.root_fingerprint()?.as_bytes());
+    let fingerprint = forge_backend::ops::encode_hex(layout.root_fingerprint()?.as_bytes());
     Ok(RemovalTarget {
         location_id: location.id().into_uuid(),
         revision: location.revision().get(),

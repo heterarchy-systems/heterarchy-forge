@@ -1269,6 +1269,9 @@ pub(crate) fn map_store_error(error: WorkspaceStoreError) -> ControlError {
             ControlErrorCode::WorkspaceIdentityConflict
         }
         WorkspaceStoreError::ActivityNotFound(_) => ControlErrorCode::ActivityNotFound,
+        WorkspaceStoreError::GoalDeletion(
+            forge_persistence::GoalDeletionStoreError::DamagedSchema(_),
+        ) => ControlErrorCode::WorkspaceStateUnavailable,
         WorkspaceStoreError::ActivityIdConflict(_) => ControlErrorCode::ActivityConflict,
         WorkspaceStoreError::ActivityWorkspaceMismatch { .. }
         | WorkspaceStoreError::ActivityRevisionConflict { .. } => {
@@ -1309,8 +1312,7 @@ fn validate_activity_observation_ids(ids: &[ActivityId]) -> Result<(), ControlEr
 
 pub(crate) fn map_activity_store_error(error: WorkspaceStoreError) -> ControlError {
     match error {
-        WorkspaceStoreError::GoalDeletionCommittedUnconfirmed { .. }
-        | WorkspaceStoreError::ApprovalCleanupCommittedUnconfirmed { .. }
+        WorkspaceStoreError::ApprovalCleanupCommittedUnconfirmed { .. }
         | WorkspaceStoreError::Approval(
             forge_persistence::ApprovalStoreError::CleanupCommittedUnconfirmed { .. }
             | forge_persistence::ApprovalStoreError::CleanupRollbackUnconfirmed { .. },
@@ -1319,9 +1321,6 @@ pub(crate) fn map_activity_store_error(error: WorkspaceStoreError) -> ControlErr
         | WorkspaceStoreError::Execution(
             forge_persistence::ExecutionStoreError::CommittedUnconfirmed { .. },
         ) => ControlError::committed(),
-        WorkspaceStoreError::GoalDeletion(source) => {
-            crate::goal_deletion::map_goal_deletion_store_error(source)
-        }
         WorkspaceStoreError::Dag(source)
         | WorkspaceStoreError::Approval(forge_persistence::ApprovalStoreError::Dag(source)) => {
             crate::dag::map_dag_store_error(WorkspaceStoreError::Dag(source))
@@ -1342,24 +1341,6 @@ pub(crate) fn map_activity_store_error(error: WorkspaceStoreError) -> ControlErr
 )]
 fn map_activity_store_code(error: WorkspaceStoreError) -> ControlError {
     let code = match &error {
-        WorkspaceStoreError::Approval(forge_persistence::ApprovalStoreError::HomeTransfer(
-            source,
-        )) if matches!(
-            source.as_ref(),
-            forge_persistence::HomeTransferStoreError::Fenced { .. }
-        ) =>
-        {
-            ControlErrorCode::HomeTransferFenced
-        }
-        WorkspaceStoreError::Execution(forge_persistence::ExecutionStoreError::HomeTransfer(
-            source,
-        )) if matches!(
-            source.as_ref(),
-            forge_persistence::HomeTransferStoreError::Fenced { .. }
-        ) =>
-        {
-            ControlErrorCode::HomeTransferFenced
-        }
         WorkspaceStoreError::Approval(
             forge_persistence::ApprovalStoreError::ApprovalMissing
             | forge_persistence::ApprovalStoreError::GrantMissing,
@@ -1412,6 +1393,9 @@ fn map_activity_store_code(error: WorkspaceStoreError) -> ControlError {
             | forge_persistence::ExecutionStoreError::RevisionConflict,
         ) => ControlErrorCode::ExecutionConflict,
         WorkspaceStoreError::ActivityNotFound(_) => ControlErrorCode::ActivityNotFound,
+        WorkspaceStoreError::GoalDeletion(
+            forge_persistence::GoalDeletionStoreError::DamagedSchema(_),
+        ) => ControlErrorCode::WorkspaceStateUnavailable,
         WorkspaceStoreError::ActivityTerminal(_)
         | WorkspaceStoreError::ActivityLeaseUnavailable(_)
         | WorkspaceStoreError::ActivityLeaseRequired(_)
@@ -1453,6 +1437,9 @@ fn map_bootstrap_store_error(error: WorkspaceStoreError) -> ControlError {
     let code = match &error {
         WorkspaceStoreError::ActivityIdConflict(_) => ControlErrorCode::ActivityConflict,
         WorkspaceStoreError::ActivityNotFound(_) => ControlErrorCode::ActivityNotFound,
+        WorkspaceStoreError::GoalDeletion(
+            forge_persistence::GoalDeletionStoreError::DamagedSchema(_),
+        ) => ControlErrorCode::WorkspaceStateUnavailable,
         WorkspaceStoreError::ActivityWorkspaceMismatch { .. }
         | WorkspaceStoreError::ActivityRevisionConflict { .. }
         | WorkspaceStoreError::ActivityLeaseUnavailable(_)

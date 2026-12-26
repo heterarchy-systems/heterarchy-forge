@@ -24,7 +24,7 @@ pub enum ServerJoinState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShutdownReport {
     pub bridge: BridgeDrainReport,
-    pub pending_event_tasks: usize,
+    pub pending_tasks: usize,
     pub server: ServerJoinState,
     pub coordinator_failed: bool,
 }
@@ -32,7 +32,7 @@ pub struct ShutdownReport {
 impl ShutdownReport {
     pub fn is_complete(self) -> bool {
         self.bridge.is_complete()
-            && self.pending_event_tasks == 0
+            && self.pending_tasks == 0
             && self.server != ServerJoinState::Pending
             && !self.coordinator_failed
     }
@@ -71,7 +71,7 @@ impl AppState {
                     ownership_failed: true,
                     ..BridgeDrainReport::default()
                 },
-                pending_event_tasks: self.event_tasks.len(),
+                pending_tasks: self.tasks.len(),
                 server: self.server_task.lock().await.state,
                 coordinator_failed: true,
             },
@@ -81,9 +81,8 @@ impl AppState {
     async fn run_shutdown(&self, drain_timeout: Duration) -> ShutdownReport {
         let started = Instant::now();
         self.stop_admission();
-        self.set_phase(ShutdownPhase::CloseStreams);
         self.shutdown.cancel();
-        self.event_tasks.close();
+        self.tasks.close();
         self.set_phase(ShutdownPhase::CancelInflight);
         let executor = Arc::clone(&self.executor);
         let remaining = drain_timeout.saturating_sub(started.elapsed());
@@ -93,10 +92,10 @@ impl AppState {
                 ownership_failed: true,
                 ..BridgeDrainReport::default()
             });
-        if !self.event_tasks.is_empty() {
+        if !self.tasks.is_empty() {
             let _ = tokio::time::timeout(
                 drain_timeout.saturating_sub(started.elapsed()),
-                self.event_tasks.wait(),
+                self.tasks.wait(),
             )
             .await;
         }
@@ -105,7 +104,7 @@ impl AppState {
             .await;
         let report = ShutdownReport {
             bridge,
-            pending_event_tasks: self.event_tasks.len(),
+            pending_tasks: self.tasks.len(),
             server,
             coordinator_failed: false,
         };

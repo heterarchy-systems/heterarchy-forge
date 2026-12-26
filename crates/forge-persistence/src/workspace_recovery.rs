@@ -10,7 +10,7 @@ use forge_domain::{
     ClaimRecoveryLease, RecoveryLeaseClaimDecision, RecoveryLeaseEpoch, RecoveryLeaseEpochError,
     RecoveryLeaseRevision, RecoveryLeaseRevisionError, RecoveryLeaseTransitionError,
     RecoveryMaintenanceLease, RecoveryMaintenanceLeaseError, ReleaseRecoveryLease,
-    RenewRecoveryLease, RuntimeInstanceId, TimestampMillis, TimestampMillisError, WorkspaceId,
+    RuntimeInstanceId, TimestampMillis, TimestampMillisError, WorkspaceId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use thiserror::Error;
@@ -74,10 +74,6 @@ impl RecoveryLeaseClaimResult {
     /// Consume the result and return its lease snapshot.
     pub fn into_lease(self) -> RecoveryMaintenanceLease {
         self.lease
-    }
-
-    pub const fn is_acquired(&self) -> bool {
-        matches!(self.status, RecoveryLeaseClaimStatus::Acquired)
     }
 }
 
@@ -261,17 +257,6 @@ pub(crate) fn claim(
             current,
         )),
     }
-}
-
-/// Renew the row through exact owner, epoch, and revision fencing.
-pub(crate) fn renew(
-    transaction: &Transaction<'_>,
-    command: &RenewRecoveryLease,
-) -> Result<RecoveryMaintenanceLease, RecoveryStoreError> {
-    let current = get_in_transaction(transaction, command.workspace_id())?;
-    let next = current.renew(command)?;
-    update_compare_and_swap(transaction, &current, &next)?;
-    Ok(next)
 }
 
 /// Release the row through exact owner, epoch, and revision fencing.
@@ -602,51 +587,32 @@ mod tests {
     }
 
     #[test]
-    fn renewal_and_release_require_exact_fence() {
+    fn release_requires_exact_fence() {
         let (mut connection, workspace_id) = connection_with_released_row();
         let acquired = run_claim(&mut connection, &claim(workspace_id, owner(2), 10))
             .expect("claim must run")
             .into_lease();
-        let stale = RenewRecoveryLease::new(
+        let stale = ReleaseRecoveryLease::new(
             workspace_id,
             owner(3),
             acquired.epoch(),
             acquired.revision(),
-            duration(2_000),
             timestamp(20),
-        )
-        .expect("stale renewal must be valid input");
+        );
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .expect("transaction must begin");
         assert!(matches!(
-            renew(&transaction, &stale),
+            super::release(&transaction, &stale),
             Err(RecoveryStoreError::Transition(_))
         ));
         drop(transaction);
 
-        let renewal = RenewRecoveryLease::new(
+        let release_command = ReleaseRecoveryLease::new(
             workspace_id,
             owner(2),
             acquired.epoch(),
             acquired.revision(),
-            duration(2_000),
-            timestamp(20),
-        )
-        .expect("renewal must be valid");
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .expect("transaction must begin");
-        let renewed = renew(&transaction, &renewal).expect("renewal must succeed");
-        transaction.commit().expect("renewal must commit");
-        assert_eq!(renewed.lease_until(), Some(timestamp(2_020)));
-        assert_eq!(renewed.revision().get(), acquired.revision().get() + 1);
-
-        let release_command = ReleaseRecoveryLease::new(
-            workspace_id,
-            owner(2),
-            renewed.epoch(),
-            renewed.revision(),
             timestamp(21),
         );
         let transaction = connection
@@ -656,8 +622,8 @@ mod tests {
             super::release(&transaction, &release_command).expect("release must succeed");
         transaction.commit().expect("release must commit");
         assert!(released.is_released());
-        assert_eq!(released.epoch(), renewed.epoch());
-        assert_eq!(released.revision().get(), renewed.revision().get() + 1);
+        assert_eq!(released.epoch(), acquired.epoch());
+        assert_eq!(released.revision().get(), acquired.revision().get() + 1);
     }
 
     #[test]

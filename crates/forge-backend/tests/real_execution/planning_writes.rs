@@ -8,8 +8,6 @@ struct PlanningState {
     goal_id: Uuid,
     goal_revision: i64,
     coordinator_revision: i64,
-    old_creation_request_id: Uuid,
-    old_creation_receipt: Value,
     plan_request_id: Uuid,
     node_id: Uuid,
     plan_payload: Value,
@@ -217,7 +215,7 @@ async fn assert_goal_history(
 async fn assert_goal_lifecycle(
     address: SocketAddr,
     fixture: &Fixture,
-) -> Result<(Uuid, i64, i64, Uuid, Value), Box<dyn std::error::Error>> {
+) -> Result<(Uuid, i64, i64), Box<dyn std::error::Error>> {
     let (coordinator_revision, _) = current_plan_fences(fixture)?;
     let authority = planning_authority(fixture, coordinator_revision);
     let goal_id = Uuid::now_v7();
@@ -293,16 +291,10 @@ async fn assert_goal_lifecycle(
         coordinator_revision,
         authority,
         create,
-        create_receipt.clone(),
+        create_receipt,
     )
     .await?;
-    Ok((
-        goal_id,
-        4,
-        coordinator_revision,
-        create_request_id,
-        create_receipt,
-    ))
+    Ok((goal_id, 4, coordinator_revision))
 }
 
 async fn assert_goal_replay_and_stale(
@@ -442,7 +434,7 @@ async fn assert_plan_nodes(
     address: SocketAddr,
     fixture: &Fixture,
     state: &PlanningState,
-) -> Result<i64, Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let committed = post_ok(address, "dag.plan_commit", state.plan_payload.clone()).await?;
     assert_eq!(committed["replayed"], false);
     assert_eq!(committed["committed_dag_revision"], 1);
@@ -533,16 +525,14 @@ async fn assert_plan_nodes(
         })
         .ok_or("completed planning node disappeared")?;
     assert_eq!(node["status"], "completed");
-    current["head_revision"]
-        .as_i64()
-        .ok_or_else(|| "DAG head revision is missing".into())
+    assert!(current["head_revision"].is_i64());
+    Ok(())
 }
 
 async fn assert_goal_completion(
     address: SocketAddr,
     fixture: &Fixture,
     state: &PlanningState,
-    dag_head_revision: i64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let blocked = complete_payload(
         &planning_authority(fixture, state.coordinator_revision),
@@ -593,14 +583,13 @@ async fn assert_goal_completion(
     )
     .await?;
     assert_eq!(readback["receipt"], receipt);
-    assert_delete_recreate(address, fixture, state, dag_head_revision).await
+    assert_goal_listed(address, fixture, state).await
 }
 
-async fn assert_delete_recreate(
+async fn assert_goal_listed(
     address: SocketAddr,
     fixture: &Fixture,
     state: &PlanningState,
-    dag_head_revision: i64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let existing = fixture
         .client
@@ -609,27 +598,7 @@ async fn assert_delete_recreate(
             fixture.activity_id,
             GoalId::from_uuid(state.goal_id),
         )?
-        .ok_or("completed Goal disappeared before HTTP deletion")?;
-    assert_http_goal_delete(address, fixture, state, &existing, dag_head_revision).await?;
-    assert_same_uuid_recreation(address, fixture, state).await
-}
-
-async fn assert_http_goal_delete(
-    address: SocketAddr,
-    fixture: &Fixture,
-    state: &PlanningState,
-    existing: &forge_domain::RegisteredGoal,
-    dag_head_revision: i64,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let delete_payload = json!({
-        "authority": planning_authority(fixture, state.coordinator_revision),
-        "target": "goal",
-        "goal_id": state.goal_id,
-        "goal_created_at_ms": existing.timestamps().created_at().get(),
-        "expected_goal_revision": existing.revision().get(),
-        "expected_dag_head_revision": dag_head_revision,
-        "observed_at_ms": timestamp_now()?.get(),
-    });
+        .ok_or("completed Goal is missing")?;
     let listed = post_ok(
         address,
         "goal.list",
@@ -648,117 +617,6 @@ async fn assert_http_goal_delete(
                     && goal["revision"] == existing.revision().get()
             }))
     );
-
-    let mut stale_created_at = delete_payload.clone();
-    stale_created_at["goal_created_at_ms"] = json!(
-        existing
-            .timestamps()
-            .created_at()
-            .get()
-            .checked_add(1)
-            .ok_or("Goal creation timestamp overflow")?
-    );
-    assert_conflict(address, "goal.delete", stale_created_at).await?;
-
-    let mut stale_dag_head = delete_payload.clone();
-    stale_dag_head["expected_dag_head_revision"] = json!(
-        dag_head_revision
-            .checked_add(1)
-            .ok_or("DAG head revision overflow")?
-    );
-    assert_conflict(address, "goal.delete", stale_dag_head).await?;
-
-    // SQL-only deletion has no durable mutation receipt. Submit the exact
-    // current fences once and observe the HTTP outcome directly; the absence
-    // of a Goal is not a retry signal.
-    let deleted = post_ok(address, "goal.delete", delete_payload).await?;
-    assert_eq!(deleted["target"], "goal");
-    assert_eq!(deleted["goal_id"], state.goal_id.to_string());
-    assert_eq!(deleted["phase"], "complete");
-    assert_eq!(deleted["cleanup_id"], Value::Null);
-    assert_eq!(deleted["remaining_count"], 0);
-    assert_eq!(deleted["retry_authorized"], false);
-
-    let after_delete = post_ok(
-        address,
-        "goal.list",
-        json!({
-            "scope": scope_json(fixture),
-            "activity_id": fixture.activity_id.into_uuid(),
-            "limit": 32,
-        }),
-    )
-    .await?;
-    assert!(!after_delete["goals"].as_array().is_some_and(|goals| {
-        goals
-            .iter()
-            .any(|goal| goal["goal_id"] == state.goal_id.to_string())
-    }));
-    let pending = post_ok(
-        address,
-        "goal.delete_pending",
-        json!({"scope": scope_json(fixture), "limit": 32}),
-    )
-    .await?;
-    assert_eq!(pending["summaries"], json!([]));
-    assert_eq!(pending["has_more"], false);
-    assert_eq!(pending["retry_authorized"], false);
-    Ok(())
-}
-
-async fn assert_same_uuid_recreation(
-    address: SocketAddr,
-    fixture: &Fixture,
-    state: &PlanningState,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let new_request_id = Uuid::now_v7();
-    let recreated = post_ok(
-        address,
-        "goal.create",
-        create_payload(
-            &planning_authority(fixture, state.coordinator_revision),
-            state.goal_id,
-            new_request_id,
-            timestamp_now()?.get(),
-        ),
-    )
-    .await?;
-    assert_eq!(recreated["replayed"], false);
-    assert_eq!(recreated["receipt"]["result_goal_revision"], 1);
-    assert_ne!(state.old_creation_request_id, new_request_id);
-    let after_recreate = post_ok(
-        address,
-        "goal.list",
-        json!({
-            "scope": scope_json(fixture),
-            "activity_id": fixture.activity_id.into_uuid(),
-            "limit": 32,
-        }),
-    )
-    .await?;
-    assert!(after_recreate["goals"].as_array().is_some_and(|goals| {
-        goals
-            .iter()
-            .any(|goal| goal["goal_id"] == state.goal_id.to_string() && goal["revision"] == 1)
-    }));
-    let old = post_ok(
-        address,
-        "goal.mutation_readback",
-        mutation_readback_payload(fixture, state.goal_id, state.old_creation_request_id, None),
-    )
-    .await?;
-    assert_eq!(old["found"], true);
-    assert_eq!(old["receipt"], state.old_creation_receipt);
-    assert_eq!(old["receipt"]["result_goal_revision"], 1);
-    let new = post_ok(
-        address,
-        "goal.mutation_readback",
-        mutation_readback_payload(fixture, state.goal_id, new_request_id, None),
-    )
-    .await?;
-    assert_eq!(new["found"], true);
-    assert_eq!(new["receipt"], recreated["receipt"]);
-    assert_eq!(new["receipt"]["result_goal_revision"], 1);
     Ok(())
 }
 
@@ -766,13 +624,8 @@ pub(super) async fn assert_http_planning(
     address: SocketAddr,
     fixture: &Fixture,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (
-        goal_id,
-        goal_revision,
-        coordinator_revision,
-        old_creation_request_id,
-        old_creation_receipt,
-    ) = assert_goal_lifecycle(address, fixture).await?;
+    let (goal_id, goal_revision, coordinator_revision) =
+        assert_goal_lifecycle(address, fixture).await?;
     let (_, history_update_sequence) = current_plan_fences(fixture)?;
     let plan_request_id = Uuid::now_v7();
     let node_id = Uuid::now_v7();
@@ -790,12 +643,10 @@ pub(super) async fn assert_http_planning(
         goal_id,
         goal_revision,
         coordinator_revision,
-        old_creation_request_id,
-        old_creation_receipt,
         plan_request_id,
         node_id,
         plan_payload,
     };
-    let dag_head_revision = assert_plan_nodes(address, fixture, &state).await?;
-    assert_goal_completion(address, fixture, &state, dag_head_revision).await
+    assert_plan_nodes(address, fixture, &state).await?;
+    assert_goal_completion(address, fixture, &state).await
 }

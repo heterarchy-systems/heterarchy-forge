@@ -181,10 +181,6 @@ impl AgentPresenceRevision {
             Ok(Self(value))
         }
     }
-
-    pub const fn get(self) -> i64 {
-        self.0
-    }
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]

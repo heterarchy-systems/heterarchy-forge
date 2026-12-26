@@ -1,4 +1,4 @@
-//! Pure witness, receipt, effect-fact, export, and Home-transfer DTOs and codecs.
+//! Pure witness, receipt, effect-fact, and export DTOs and codecs.
 //!
 //! Contains zero SQLite or filesystem I/O dependencies.
 
@@ -7,8 +7,6 @@ pub mod agent_departure;
 pub mod agent_migration;
 pub mod dag_snapshots;
 pub mod effect_facts;
-pub mod evaluation_evidence;
-pub mod home_transfer;
 
 pub use agent_binding::{
     AgentBindingActivation, AgentBindingActivationRequest, AgentBindingActivationValidationError,
@@ -22,11 +20,8 @@ pub use agent_departure::{
     AgentDepartureValidationError,
 };
 pub use agent_migration::{
-    AGENT_OPERATIONS_EXPORT_PAGE_ROWS, AgentOperationsExportCursor, AgentOperationsExportPage,
-    AgentOperationsExportRecord, AgentOperationsExportValidationError, AgentOperationsFreeze,
-    AgentOperationsFreezeRequest, AgentOperationsFreezeState, AgentOperationsFreezeValidationError,
-    AgentOperationsInboxKey, AgentOperationsInboxReceipt, AgentOperationsPresenceRow,
-    AgentOperationsRowValidationError, InboxReceipt, PresenceRow,
+    AgentOperationsFreeze, AgentOperationsFreezeRequest, AgentOperationsFreezeState,
+    AgentOperationsFreezeValidationError,
 };
 pub use dag_snapshots::{
     AgentAssignmentOfferSealAuthority, AgentAssignmentOfferSealSnapshot, DagHead,
@@ -41,11 +36,4 @@ pub use effect_facts::{
     EffectFactVerificationEvidence, ExecutionTerminalEffectFact, MAX_DAG_RUN_SETTLED_QUERY_LIMIT,
     SubmissionSources,
 };
-pub use evaluation_evidence::{EvaluationEvidenceMutationIdentity, EvaluationT1ClosureOutcome};
 pub use forge_domain::{AgentBindingRejectionReceipt, AgentBindingRejectionRequest};
-pub use home_transfer::{
-    HomeTransferSourceCodecError, HomeTransferSourceInventoryCodecError, HomeTransferSourceOutcome,
-    HomeTransferSourceRecord, HomeTransferSourceRecordParts, HomeTransferSourceState,
-    MAX_REQUEST_BYTES as HOME_TRANSFER_MAX_REQUEST_BYTES, decode_home_transfer_source_request,
-    encode_home_transfer_source_request,
-};

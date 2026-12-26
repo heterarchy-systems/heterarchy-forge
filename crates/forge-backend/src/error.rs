@@ -79,15 +79,6 @@ pub struct ForgeError {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReadbackHint {
-    HomeTransferSource {
-        workspace_id: Uuid,
-        preparation_id: Uuid,
-        request_digest: String,
-    },
-    EvaluationEvidence {
-        workspace_id: Uuid,
-        identity: EvaluationEvidenceReadbackIdentity,
-    },
     AgentOperationsFreeze {
         workspace_id: Uuid,
         migration_id: Uuid,
@@ -95,11 +86,6 @@ pub enum ReadbackHint {
         operation: AgentOperationsFreezeReadbackOperation,
         expected_revision: Option<u64>,
         observed_at_ms: i64,
-    },
-    RecoveryMaintenance {
-        workspace_id: Uuid,
-        request_id: Uuid,
-        request_digest: String,
     },
     LocationState {
         location_id: Uuid,
@@ -113,14 +99,6 @@ pub enum ReadbackHint {
         expected_root_fingerprint: Option<String>,
         expected_state: Option<LocationRemovalReadbackState>,
     },
-    RecoveryLease {
-        workspace_id: Uuid,
-        owner_id: Uuid,
-        operation: RecoveryLeaseReadbackOperation,
-        expected_epoch: Option<i64>,
-        expected_revision: Option<i64>,
-        duration_ms: Option<i64>,
-    },
     ActivityBootstrap {
         workspace_id: Uuid,
         activity_id: Uuid,
@@ -130,11 +108,6 @@ pub enum ReadbackHint {
         workspace_id: Uuid,
         operation: ActivityLeaseReadbackOperation,
         leases: Vec<ActivityLeaseReadbackKey>,
-    },
-    WorkspaceQueueSettings {
-        workspace_id: Uuid,
-        expected_preference_revision: Option<u64>,
-        requested_capacity: u16,
     },
     AgentDelegation {
         workspace_id: Uuid,
@@ -178,15 +151,6 @@ pub enum ReadbackHint {
         locator: String,
         proposed_workspace_id: Uuid,
         expected_root_fingerprint: String,
-    },
-    GoalDeletion {
-        workspace_id: Uuid,
-        activity_id: Uuid,
-        goal_id: Uuid,
-        target: GoalDeletionReadbackTarget,
-        goal_created_at_ms: i64,
-        expected_goal_revision: i64,
-        expected_dag_head_revision: Option<i64>,
     },
     GoalMutation {
         workspace_id: Uuid,
@@ -237,40 +201,6 @@ pub enum ReadbackHint {
     },
 }
 
-/// Closed transport identity mirroring the native evaluation mutation cases.
-/// It intentionally carries identity only; an absent T1 cut does not certify
-/// that a closure attempt had no durable clock-health effect.
-#[must_use]
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum EvaluationEvidenceReadbackIdentity {
-    Manifest {
-        manifest_id: Uuid,
-        revision: i64,
-        digest: String,
-    },
-    Submission {
-        assignment_id: Uuid,
-        submitted_revision: i64,
-    },
-    Review {
-        assignment_id: Uuid,
-        submitted_revision: i64,
-        review_revision: i64,
-    },
-    T1Closure {
-        cut_id: Uuid,
-        manifest_id: Uuid,
-        manifest_revision: i64,
-        manifest_digest: String,
-        deadline_ms: i64,
-    },
-    ReviewCut {
-        review_cut_id: Uuid,
-        t1_cut_id: Uuid,
-    },
-}
-
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentOperationsFreezeReadbackOperation {
@@ -299,14 +229,6 @@ pub enum LocationRemovalReadbackState {
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum RecoveryLeaseReadbackOperation {
-    Claim,
-    Renew,
-    Release,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
 pub enum ActivityLeaseReadbackOperation {
     Renew,
     Release,
@@ -320,75 +242,6 @@ pub struct ActivityLeaseReadbackKey {
 }
 
 impl ReadbackHint {
-    pub fn evaluation_evidence(
-        workspace_id: Uuid,
-        identity: &forge_persistence::EvaluationEvidenceMutationIdentity,
-    ) -> Self {
-        use forge_persistence::EvaluationEvidenceMutationIdentity as Identity;
-        let identity = match identity {
-            Identity::Manifest {
-                manifest_id,
-                revision,
-                digest,
-            } => EvaluationEvidenceReadbackIdentity::Manifest {
-                manifest_id: manifest_id.into_uuid(),
-                revision: revision.get(),
-                digest: hex_digest(digest.as_bytes()),
-            },
-            Identity::Submission {
-                assignment_id,
-                submitted_revision,
-            } => EvaluationEvidenceReadbackIdentity::Submission {
-                assignment_id: assignment_id.into_uuid(),
-                submitted_revision: submitted_revision.get(),
-            },
-            Identity::Review {
-                assignment_id,
-                submitted_revision,
-                review_revision,
-            } => EvaluationEvidenceReadbackIdentity::Review {
-                assignment_id: assignment_id.into_uuid(),
-                submitted_revision: submitted_revision.get(),
-                review_revision: review_revision.get(),
-            },
-            Identity::T1Closure { request } => EvaluationEvidenceReadbackIdentity::T1Closure {
-                cut_id: request.cut_id().into_uuid(),
-                manifest_id: request.manifest_id().into_uuid(),
-                manifest_revision: request.manifest_revision().get(),
-                manifest_digest: hex_digest(request.manifest_digest().as_bytes()),
-                deadline_ms: request.deadline().get(),
-            },
-            Identity::ReviewCut {
-                review_cut_id,
-                t1_cut_id,
-            } => EvaluationEvidenceReadbackIdentity::ReviewCut {
-                review_cut_id: review_cut_id.into_uuid(),
-                t1_cut_id: t1_cut_id.into_uuid(),
-            },
-        };
-        Self::EvaluationEvidence {
-            workspace_id,
-            identity,
-        }
-    }
-
-    pub fn goal_deletion(request: forge_domain::GoalDeletionRequest) -> Self {
-        Self::GoalDeletion {
-            workspace_id: request.workspace_id().into_uuid(),
-            activity_id: request.activity_id().into_uuid(),
-            goal_id: request.goal_id().into_uuid(),
-            target: match request.target() {
-                forge_domain::GoalDeletionTarget::Goal => GoalDeletionReadbackTarget::Goal,
-                forge_domain::GoalDeletionTarget::Dag => GoalDeletionReadbackTarget::Dag,
-            },
-            goal_created_at_ms: request.goal_created_at().get(),
-            expected_goal_revision: request.expected_goal_revision().get(),
-            expected_dag_head_revision: request
-                .expected_dag_head_revision()
-                .map(forge_domain::DagHeadRevision::get),
-        }
-    }
-
     pub const fn execution(execution_id: Uuid) -> Self {
         Self::Execution { execution_id }
     }
@@ -400,23 +253,6 @@ impl ReadbackHint {
             grant_id,
         }
     }
-}
-
-fn hex_digest(bytes: &[u8; 32]) -> String {
-    use std::fmt::Write as _;
-    let mut output = String::with_capacity(64);
-    for byte in bytes {
-        let _ignored = write!(output, "{byte:02x}");
-    }
-    output
-}
-
-/// Closed wire representation of the original deletion target.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum GoalDeletionReadbackTarget {
-    Goal,
-    Dag,
 }
 
 impl ForgeError {
@@ -571,7 +407,6 @@ impl ForgeError {
             | ControlErrorCode::GoalEvidenceConflict
             | ControlErrorCode::AgentDagPlanConflict
             | ControlErrorCode::AgentDagReplayConflict
-            | ControlErrorCode::HomeTransferFenced
             | ControlErrorCode::CoordinatorNotFound
             | ControlErrorCode::CoordinatorConflict => ErrorCode::PlanningConflict,
             ControlErrorCode::ProjectionResyncRequired => ErrorCode::ResyncRequired,
@@ -795,45 +630,6 @@ mod tests {
         assert_eq!(wire["readback"]["workspace_id"], workspace_id.to_string());
         assert_eq!(wire["readback"]["approval_id"], approval_id.to_string());
         assert_eq!(wire["readback"]["grant_id"], grant_id.to_string());
-        Ok(())
-    }
-
-    #[test]
-    fn evaluation_t1_readback_keeps_frozen_manifest_and_deadline()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let workspace_id = Uuid::from_u128(0x101);
-        let identity = forge_persistence::EvaluationEvidenceMutationIdentity::T1Closure {
-            request: forge_domain::EvaluationT1CloseRequest::new(
-                forge_domain::EvaluationCutId::new(Uuid::from_u128(0x102))?,
-                forge_domain::EvaluationManifestId::new(Uuid::from_u128(0x103))?,
-                forge_domain::EvaluationRevision::new(4)?,
-                forge_domain::EvaluationDigest::new([0x44; 32])?,
-                forge_domain::TimestampMillis::new(900)?,
-            ),
-        };
-        let error = ForgeError::unknown_outcome(Some(ReadbackHint::evaluation_evidence(
-            workspace_id,
-            &identity,
-        )));
-        let wire = serde_json::to_value(&error)?;
-        assert_eq!(wire["readback"]["kind"], "evaluation_evidence");
-        assert_eq!(wire["readback"]["workspace_id"], workspace_id.to_string());
-        assert_eq!(wire["readback"]["identity"]["kind"], "t1_closure");
-        assert_eq!(
-            wire["readback"]["identity"]["cut_id"],
-            Uuid::from_u128(0x102).to_string()
-        );
-        assert_eq!(
-            wire["readback"]["identity"]["manifest_id"],
-            Uuid::from_u128(0x103).to_string()
-        );
-        assert_eq!(wire["readback"]["identity"]["manifest_revision"], 4);
-        assert_eq!(
-            wire["readback"]["identity"]["manifest_digest"],
-            "44".repeat(32)
-        );
-        assert_eq!(wire["readback"]["identity"]["deadline_ms"], 900);
-        assert!(wire["readback"]["no_effect"].is_null());
         Ok(())
     }
 }

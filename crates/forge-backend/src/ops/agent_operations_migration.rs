@@ -1,15 +1,13 @@
 //! HTTP boundary of the pre-delegation Agent-operations migration lifecycle.
 //!
-//! Export pages are observations: the adapter never computes a digest, stores a
-//! cursor, or changes the source freeze. `wire` owns the bounded serde records.
+//! `wire` owns the bounded serde records.
 
 use forge_control::{
-    AgentOperationsExportRequest, AgentOperationsFreezeReadRequest,
-    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest, ForgeControlClient,
-    ResolvedWorkspaceScope,
+    AgentOperationsFreezeReadRequest, AgentOperationsFreezeReleaseRequest,
+    AgentOperationsFreezeRequest, ForgeControlClient, ResolvedWorkspaceScope,
 };
 use forge_domain::TimestampMillis;
-use forge_persistence::AgentOperationsExportCursor;
+
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -18,13 +16,8 @@ use super::{CommandOp, ScopeDto, decode_scope, decode_timestamp, parse_body};
 use crate::error::{ForgeError, ReadbackHint};
 
 pub mod wire;
-pub use wire::{
-    AgentOperationsExportPageWire, AgentOperationsExportRecordWire,
-    AgentOperationsFreezeGetResponseWire, AgentOperationsFreezeWire, AttachmentStateWire,
-    CoordinationWire, CoordinatorSnapshotWire, EventKindWire, ExportCursorWire, FocusWire,
-    ParticipantRefWire, PrincipalKindWire, PrincipalWire, TransportWire,
-};
-use wire::{AgentOperationsResultWire, export_page_wire, freeze_wire};
+pub use wire::{AgentOperationsFreezeGetResponseWire, AgentOperationsFreezeWire};
+use wire::{AgentOperationsResultWire, freeze_wire};
 
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,11 +38,6 @@ enum AgentOperationsMigrationRequest {
         migration_id: Uuid,
         destination_id: Uuid,
     },
-    Export {
-        migration_id: Uuid,
-        destination_id: Uuid,
-        cursor: AgentOperationsExportCursor,
-    },
     FreezeRelease {
         migration_id: Uuid,
         destination_id: Uuid,
@@ -65,7 +53,6 @@ impl AgentOperationsMigrationCommand {
             AgentOperationsMigrationRequest::FreezeGet { .. } => {
                 CommandOp::AgentOperationsFreezeGet
             }
-            AgentOperationsMigrationRequest::Export { .. } => CommandOp::AgentOperationsExport,
             AgentOperationsMigrationRequest::FreezeRelease { .. } => {
                 CommandOp::AgentOperationsFreezeRelease
             }
@@ -88,16 +75,6 @@ struct FreezeGetBody {
     scope: ScopeDto,
     migration_id: Uuid,
     destination_id: Uuid,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExportBody {
-    scope: ScopeDto,
-    migration_id: Uuid,
-    destination_id: Uuid,
-    #[serde(default)]
-    cursor: ExportCursorWire,
 }
 
 #[derive(Debug, Deserialize)]
@@ -131,19 +108,6 @@ pub(super) fn parse(
             let request = AgentOperationsMigrationRequest::FreezeGet {
                 migration_id: super::require_id(body.migration_id, "migration id")?,
                 destination_id: super::require_id(body.destination_id, "destination id")?,
-            };
-            (body.scope, request)
-        }
-        CommandOp::AgentOperationsExport => {
-            let body: ExportBody =
-                parse_body(payload, "agent.operations.export payload is invalid")?;
-            let request = AgentOperationsMigrationRequest::Export {
-                migration_id: super::require_id(body.migration_id, "migration id")?,
-                destination_id: super::require_id(body.destination_id, "destination id")?,
-                cursor: body
-                    .cursor
-                    .decode()
-                    .map_err(|error| ForgeError::invalid_input(error.message()))?,
             };
             (body.scope, request)
         }
@@ -203,8 +167,7 @@ pub(super) fn readback_hint(command: &AgentOperationsMigrationCommand) -> Option
             expected_revision: Some(*expected_revision),
             observed_at_ms: observed_at.get(),
         }),
-        AgentOperationsMigrationRequest::FreezeGet { .. }
-        | AgentOperationsMigrationRequest::Export { .. } => None,
+        AgentOperationsMigrationRequest::FreezeGet { .. } => None,
     }
 }
 
@@ -260,32 +223,6 @@ pub(super) fn execute(
                     .map(|value| freeze_wire(command.scope_dto.clone(), backend_id, value)),
             })
         }
-        AgentOperationsMigrationRequest::Export {
-            migration_id,
-            destination_id,
-            cursor,
-        } => {
-            let page = client
-                .agent_operations_export(AgentOperationsExportRequest {
-                    scope: command.scope.clone(),
-                    migration_id: *migration_id,
-                    destination_id: *destination_id,
-                    cursor: *cursor,
-                })
-                .map_err(|error| super::forge_error_of_client(&error))?;
-            AgentOperationsResultWire::Export(
-                export_page_wire(command.scope_dto.clone(), backend_id, &page).map_err(
-                    |error| match error {
-                        wire::ExportPageWireError::CapacityExceeded(subject) => {
-                            ForgeError::capacity_exceeded(subject)
-                        }
-                        wire::ExportPageWireError::ResyncRequired(reason) => {
-                            ForgeError::resync_required(reason)
-                        }
-                    },
-                )?,
-            )
-        }
         AgentOperationsMigrationRequest::FreezeRelease {
             migration_id,
             destination_id,
@@ -321,7 +258,6 @@ impl AgentOperationsMigrationCommand {
         match &self.request {
             AgentOperationsMigrationRequest::Freeze { destination_id, .. }
             | AgentOperationsMigrationRequest::FreezeGet { destination_id, .. }
-            | AgentOperationsMigrationRequest::Export { destination_id, .. }
             | AgentOperationsMigrationRequest::FreezeRelease { destination_id, .. } => {
                 *destination_id
             }
@@ -369,25 +305,6 @@ mod tests {
         .map_err(|_| "valid freeze payload was rejected")?;
         assert_eq!(command.op(), CommandOp::AgentOperationsFreeze);
         Ok(())
-    }
-
-    #[test]
-    fn inbox_cursor_requires_the_complete_composite_key() {
-        let result = parse(
-            CommandOp::AgentOperationsExport,
-            &json!({
-                "scope": scope(),
-                "migration_id": Uuid::from_u128(3),
-                "destination_id": Uuid::from_u128(4),
-                "cursor": {
-                    "kind": "inbox",
-                    "after_recipient_agent_id": Uuid::from_u128(5),
-                    "after_recipient_session_id": null,
-                    "after_event_id": Uuid::from_u128(6),
-                }
-            }),
-        );
-        assert!(matches!(result, Err(error) if error.code() == crate::ErrorCode::InvalidInput));
     }
 
     #[test]

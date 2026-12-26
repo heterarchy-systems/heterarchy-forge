@@ -4,16 +4,12 @@
 //! and are re-exported here for 100% backward compatibility.
 
 pub use forge_wire::client::{
-    ForgeHttpClient, ForgeHttpClientConfigError, ForgeHttpClientError,
-    ForgeHttpEvaluationEvidenceError, ForgeHttpHomeTransferSourceError, ForgeHttpMutationError,
+    ForgeHttpClient, ForgeHttpClientConfigError, ForgeHttpClientError, ForgeHttpMutationError,
     ForgeHttpMutationRequest, ForgeHttpServiceCode, MAX_CLIENT_RESPONSE_BYTES,
-    PreparedHomeTransferSourceCommand, ReservedHomeTransferSourceSend,
 };
 
 #[cfg(test)]
 mod dag_run;
-#[cfg(test)]
-mod home_transfer;
 
 #[cfg(test)]
 use crate::config::FORGE_API_VERSION;

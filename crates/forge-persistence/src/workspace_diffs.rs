@@ -10,8 +10,8 @@ use forge_domain::{
     DiffEntrySubject, DiffEntrySummary, DiffEvidenceState, DiffEvidenceTimestamps, DiffId,
     DiffLineCount, DiffListLimit, DiffOrigin, DiffPayloadHash, DiffPayloadProjection,
     DiffPurgeRecord, DiffPurgeStatus, DiffRedactionPolicyVersion, DiffRenderKind,
-    DiffRendererVersion, DiffRetentionKeepCount, DiffRetentionPlanLimit, DiffRevision,
-    FileMutationId, RegisteredDiffEvidence, TimestampMillis, WorkspaceId, WorkspaceRelativePath,
+    DiffRendererVersion, DiffRevision, FileMutationId, RegisteredDiffEvidence, TimestampMillis,
+    WorkspaceId, WorkspaceRelativePath,
 };
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, params, params_from_iter};
@@ -505,23 +505,6 @@ fn doctor_artifact_reference(
         uncompressed_hash,
         uncompressed_size,
     })
-}
-
-pub(crate) fn list_retention_candidates(
-    connection: &Connection,
-    keep_recent: DiffRetentionKeepCount,
-    limit: DiffRetentionPlanLimit,
-) -> Result<Vec<RegisteredDiffEvidence>, DiffStoreError> {
-    query_many(
-        connection,
-        "WHERE e.state = 1 AND e.render_kind = 0
-         AND NOT EXISTS (
-             SELECT 1 FROM goal_evidence_refs AS g
-             WHERE g.evidence_kind = 0 AND g.evidence_id = e.changeset_id
-         )
-         ORDER BY e.created_at_ms DESC, e.diff_id DESC LIMIT ?1 OFFSET ?2",
-        params![i64::from(limit.get()), i64::from(keep_recent.get())],
-    )
 }
 
 pub(crate) fn begin_purge(
@@ -1935,65 +1918,6 @@ mod tests {
             list_by_activity(&connection, primary_activity, DiffListLimit::new(10)?),
             Err(DiffStoreError::CorruptRecord("diff.entry.ordinal"))
         ));
-        Ok(())
-    }
-
-    #[test]
-    fn batched_retention_candidates_preserve_filters_order_and_entries()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (connection, _, other_activity) = setup_diff_batch_connection()?;
-        assert!(
-            list_retention_candidates(
-                &connection,
-                DiffRetentionKeepCount::new(0)?,
-                DiffRetentionPlanLimit::new(10)?,
-            )?
-            .is_empty()
-        );
-        for offset in 0_u128..132 {
-            let seed = 0x1000 + offset;
-            let (state, render_kind) = if offset == 5 {
-                (DiffEvidenceState::SummaryOnly, DiffRenderKind::Oversized)
-            } else {
-                (DiffEvidenceState::Ready, DiffRenderKind::Text)
-            };
-            let diff_id = insert_current_diff(&connection, seed, state, render_kind)?;
-            if offset % 30 == 0 {
-                insert_extra_diff_entries(&connection, diff_id, seed)?;
-            }
-        }
-        let protected_seed = 0x1000 + 10_u128;
-        connection.execute(
-            "INSERT INTO goal_evidence_refs(goal_id, evidence_kind, evidence_id) VALUES (?1, 0, ?2)",
-            params![
-                Uuid::from_u128(0x900).as_bytes(),
-                Uuid::from_u128(protected_seed).as_bytes()
-            ],
-        )?;
-        let other_diff = insert_other_activity_ready_diff(&connection, other_activity, 0x2000)?;
-
-        let candidates = list_retention_candidates(
-            &connection,
-            DiffRetentionKeepCount::new(2)?,
-            DiffRetentionPlanLimit::new(200)?,
-        )?;
-        let protected_id =
-            DiffId::for_change_set(ChangeSetId::from_uuid(Uuid::from_u128(protected_seed)));
-        assert_eq!(candidates.len(), 129);
-        assert!(
-            candidates
-                .iter()
-                .all(|c| c.id() != other_diff && c.id() != protected_id)
-        );
-        assert!(
-            candidates
-                .windows(2)
-                .all(|w| (w[0].created_at(), w[0].id()) > (w[1].created_at(), w[1].id()))
-        );
-        for candidate in candidates.iter().take(5) {
-            let single = get_by_id(&connection, candidate.id())?.ok_or("missing candidate")?;
-            assert_eq!(candidate, &single);
-        }
         Ok(())
     }
 }

@@ -765,37 +765,6 @@ impl RegisteredGoal {
         })
     }
 
-    /// Record the permanent removal of every DAG revision while retaining the
-    /// Goal contract itself.
-    ///
-    /// A DAG deletion is a semantic Goal transition, so persistence applies
-    /// this projection instead of advancing the revision in SQL.
-    pub fn advance_after_dag_deletion(
-        &self,
-        expected: GoalRevision,
-        observed_at: TimestampMillis,
-    ) -> Result<Self, GoalTransitionError> {
-        if self.revision != expected {
-            return Err(GoalTransitionError::RevisionConflict);
-        }
-        if observed_at.get() < self.timestamps.updated_at().get() {
-            return Err(GoalTransitionError::TimestampOrder);
-        }
-        let revision = self
-            .revision
-            .checked_next()
-            .map_err(|_| GoalTransitionError::RevisionOverflow)?;
-        Ok(Self {
-            id: self.id,
-            workspace_id: self.workspace_id,
-            activity_id: self.activity_id,
-            contract: self.contract.clone(),
-            status: self.status.clone(),
-            timestamps: GoalTimestamps::new(self.timestamps.created_at(), observed_at)?,
-            revision,
-        })
-    }
-
     pub fn complete(
         &self,
         expected: GoalRevision,
@@ -1031,29 +1000,6 @@ mod tests {
             GoalObjective::new("x".repeat(MAX_GOAL_OBJECTIVE_BYTES + 1)),
             Err(GoalTextError::TooLarge { .. })
         ));
-        Ok(())
-    }
-
-    #[test]
-    fn dag_deletion_is_a_fenced_goal_revision_transition() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let goal = goal()?;
-        let deleted = goal.advance_after_dag_deletion(goal.revision(), timestamp(11)?)?;
-        assert_eq!(deleted.id(), goal.id());
-        assert_eq!(deleted.workspace_id(), goal.workspace_id());
-        assert_eq!(deleted.activity_id(), goal.activity_id());
-        assert_eq!(deleted.contract(), goal.contract());
-        assert_eq!(deleted.status(), goal.status());
-        assert_eq!(
-            deleted.timestamps().created_at(),
-            goal.timestamps().created_at()
-        );
-        assert_eq!(deleted.timestamps().updated_at(), timestamp(11)?);
-        assert_eq!(deleted.revision().get(), goal.revision().get() + 1);
-        assert_eq!(
-            goal.advance_after_dag_deletion(GoalRevision::new(2)?, timestamp(11)?),
-            Err(GoalTransitionError::RevisionConflict)
-        );
         Ok(())
     }
 

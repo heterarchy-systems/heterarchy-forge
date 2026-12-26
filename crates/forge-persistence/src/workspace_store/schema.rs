@@ -610,22 +610,7 @@ pub(super) enum WorkspaceSchemaShape {
     Current,
 }
 
-impl WorkspaceSchemaShape {
-    pub(super) const fn version(self) -> i64 {
-        match self {
-            Self::Legacy { version } => version,
-            Self::Current => CURRENT_SCHEMA_VERSION,
-        }
-    }
-
-    pub(super) const fn includes_queue_settings(self) -> bool {
-        self.version() >= 33
-    }
-
-    pub(super) const fn includes_assignments_and_deletion(self) -> bool {
-        self.version() >= 34
-    }
-}
+impl WorkspaceSchemaShape {}
 
 pub(super) fn read_only_schema_shape(
     ownership: DatabaseOwnership,

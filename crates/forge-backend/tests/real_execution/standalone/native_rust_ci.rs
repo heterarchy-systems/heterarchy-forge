@@ -497,12 +497,12 @@ fn prepare_native_project_approval_for(
         authority_request,
         authority: authority_json(fixture, execution_id, &command_id, issued_at),
         command_id,
-        catalog_fingerprint: forge_backend::events::hex_encode(
+        catalog_fingerprint: forge_backend::ops::encode_hex(
             resolved.fingerprint().hash().as_bytes(),
         ),
         grant,
         issued_at,
-        expected_digest: forge_backend::events::hex_encode(
+        expected_digest: forge_backend::ops::encode_hex(
             pending.request().request_digest().as_bytes(),
         ),
         project_command: evidence,

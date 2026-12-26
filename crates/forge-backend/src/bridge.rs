@@ -178,7 +178,6 @@ impl ControlBridge {
             runtime_instance_id,
             backend_id,
             issuer,
-            product_cache_root: product_cache_root.to_path_buf(),
             destination_id,
         };
         for index in 0..workers.max(1) {

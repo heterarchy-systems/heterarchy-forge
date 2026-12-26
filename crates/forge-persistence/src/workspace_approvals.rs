@@ -268,15 +268,6 @@ pub(crate) fn insert_pending_with_provenance_in_transaction(
         agent_provenance::validate_provenance_for_approval(request, provenance)?;
     }
     let auth = request.request();
-    let existing = get_approval_by_execution_tx(
-        transaction,
-        auth.workspace_id(),
-        auth.activity_id(),
-        auth.execution_id(),
-    )?;
-    if existing.is_none() {
-        ensure_home_approval_open(transaction, request, provenance)?;
-    }
     let permissions = auth.requested().get();
     let inserted = transaction.execute(
         "INSERT INTO approval_requests (
@@ -457,7 +448,8 @@ pub(crate) fn approve_once(
     {
         return Err(ApprovalStoreError::InvalidExpiry);
     }
-    ensure_persisted_home_approval_open(&transaction, &current)?;
+    // A corrupt persisted Agent binding must never become an approval.
+    agent_provenance::get_in_transaction(&transaction, &current)?;
     let approved = current
         .decide(ApprovalDecision::Approve, expected_revision, observed_at)
         .map_err(|_| ApprovalStoreError::InvalidTransition)?;
@@ -506,11 +498,6 @@ pub(crate) fn create_auto_scope(
     created_at: TimestampMillis,
 ) -> Result<AutoApprovalScope, ApprovalStoreError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if get_auto_scope(&transaction, scope.id())?.is_none()
-        && let Some(activity_id) = scope.activity_id()
-    {
-        ensure_home_activity_open(&transaction, scope.workspace_id(), activity_id)?;
-    }
     let permissions = scope.permission_ceiling();
     let inserted = transaction.execute(
         "INSERT INTO auto_approval_scopes (
@@ -943,51 +930,6 @@ fn validate_agent_provenance_binding(
         (false, None, _) => Ok(()),
         _ => Err(ApprovalStoreError::IdentityConflict),
     }
-}
-
-fn ensure_persisted_home_approval_open(
-    connection: &Connection,
-    approval: &RegisteredApprovalRequest,
-) -> Result<(), ApprovalStoreError> {
-    let provenance = agent_provenance::get_in_transaction(connection, approval)?;
-    ensure_home_approval_open(connection, approval, provenance.as_ref())
-}
-
-fn ensure_home_approval_open(
-    connection: &Connection,
-    approval: &RegisteredApprovalRequest,
-    provenance: Option<&ExecutionAgentProvenance>,
-) -> Result<(), ApprovalStoreError> {
-    match provenance {
-        Some(provenance) => {
-            agent_provenance::validate_provenance_for_approval(approval, provenance)?;
-            crate::workspace_home_transfers::guards::ensure_actor_open(
-                connection,
-                approval.request().workspace_id(),
-                provenance.agent_id(),
-                provenance.session_id(),
-            )
-            .map_err(|error| ApprovalStoreError::HomeTransfer(Box::new(error)))
-        }
-        None => ensure_home_activity_open(
-            connection,
-            approval.request().workspace_id(),
-            approval.request().activity_id(),
-        ),
-    }
-}
-
-fn ensure_home_activity_open(
-    connection: &Connection,
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-) -> Result<(), ApprovalStoreError> {
-    crate::workspace_home_transfers::guards::ensure_activity_open(
-        connection,
-        workspace_id,
-        activity_id,
-    )
-    .map_err(|error| ApprovalStoreError::HomeTransfer(Box::new(error)))
 }
 
 fn update_approval_tx(
@@ -1519,8 +1461,6 @@ fn validate_foreign_keys(
 
 #[derive(Debug, Error)]
 pub enum ApprovalStoreError {
-    #[error(transparent)]
-    HomeTransfer(#[from] Box<crate::HomeTransferStoreError>),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]

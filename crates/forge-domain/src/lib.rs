@@ -14,15 +14,12 @@ mod dag;
 mod dag_run;
 mod diff;
 mod diff_retention;
-mod evaluation_evidence;
 mod execution;
 mod execution_admission;
 mod filesystem;
 mod generated_command;
 mod goal;
-mod goal_deletion;
 mod goal_mutation;
-mod home_transfer;
 mod location;
 mod principal;
 mod recovery;
@@ -30,20 +27,6 @@ mod verification;
 mod verification_input;
 mod workspace;
 mod writer_lease;
-
-pub use evaluation_evidence::{
-    EVALUATION_DIGEST_BYTES, EvaluationAdmissionTiming, EvaluationClockReading,
-    EvaluationClockUncertainty, EvaluationCoverageUnknownReason, EvaluationCutId, EvaluationDigest,
-    EvaluationEvidenceError, EvaluationManifestId, EvaluationManifestMember,
-    EvaluationManifestProposal, EvaluationObligationId, EvaluationOriginalAssignmentBinding,
-    EvaluationOriginalBindingStatus, EvaluationPlanBinding, EvaluationPlanId,
-    EvaluationRegisteredManifest, EvaluationRegisteredManifestMember, EvaluationReviewCut,
-    EvaluationReviewCutId, EvaluationReviewCutMember, EvaluationReviewOutcome,
-    EvaluationReviewReceipt, EvaluationReviewState, EvaluationRevision, EvaluationSourceIdentity,
-    EvaluationSourceSequence, EvaluationSubmissionReceipt, EvaluationT1CloseRequest,
-    EvaluationT1Coverage, EvaluationT1CoverageCut, EvaluationT1CoverageMember,
-    EvaluationWorkUnitId, MAX_EVALUATION_MANIFEST_MEMBERS, classify_t1_coverage,
-};
 
 pub use agent_assignment::{
     AcknowledgeAgentAssignmentCancellation, AgentAssignmentContinuationOrigin,
@@ -58,7 +41,6 @@ pub use agent_assignment::{
     MAX_AGENT_ASSIGNMENTS_PER_WORKSPACE, OfferAgentAssignment, RegisteredAgentAssignment,
     ReviewAgentAssignment, SubmitAgentAssignment, WorkCreditBudget, WorkCreditBudgetError,
 };
-pub use goal_deletion::{GoalDeletionRequest, GoalDeletionTarget};
 
 pub use activity_successor::{
     ActivitySuccessor, ActivitySuccessorCommandError, ActivitySuccessorError,
@@ -144,8 +126,7 @@ pub use diff_retention::{
     BeginDiffPurge, CompleteDiffPurge, DeleteOrphanDiffArtifact, DiffArtifactInvalidInventoryEntry,
     DiffArtifactInvalidReason, DiffArtifactInventoryEntry, DiffArtifactInventoryKind,
     DiffArtifactInventoryLimit, DiffArtifactInventoryName, DiffArtifactInventoryNameError,
-    DiffPurgeRecord, DiffPurgeStatus, DiffRetentionBoundError, DiffRetentionKeepCount,
-    DiffRetentionPlan, DiffRetentionPlanLimit,
+    DiffPurgeRecord, DiffPurgeStatus, DiffRetentionBoundError,
 };
 pub use execution::{
     AuthorizedExecutionRead, BeginExecution, BoundedExecutionOutput, CompleteExecution,
@@ -196,12 +177,6 @@ pub use goal::{
     MAX_GOAL_STATEMENT_BYTES, MAX_GOAL_STATEMENTS_PER_KIND, MAX_GOAL_VERIFICATION_REQUIREMENTS,
     RegisteredGoal,
 };
-pub use home_transfer::{
-    HomeTransferSourceAction, HomeTransferSourceBinding, HomeTransferSourceError,
-    HomeTransferSourceGrant, HomeTransferSourceRequest, HomeTransferSourceRequestDigest,
-    HomeTransferSourceScope, HomeTransferSourceSubject, HomeTransferSourceWitness,
-    MAX_HOME_TRANSFER_SOURCE_BINDINGS, MAX_HOME_TRANSFER_SOURCE_SESSIONS,
-};
 pub use location::{
     LocationId, LocationIdParseError, LocationListLimit, LocationListLimitError, LocationName,
     LocationNameError, LocationRevision, LocationRevisionError, LocationRoot, LocationRootError,
@@ -216,9 +191,8 @@ pub use recovery::{
     ClaimRecoveryLease, MAX_RECOVERY_LEASE_DURATION_MILLIS, MIN_RECOVERY_LEASE_DURATION_MILLIS,
     RecoveryLeaseClaimDecision, RecoveryLeaseDurationError, RecoveryLeaseDurationMillis,
     RecoveryLeaseEpoch, RecoveryLeaseEpochError, RecoveryLeaseReleaseDecision,
-    RecoveryLeaseRenewDecision, RecoveryLeaseRevision, RecoveryLeaseRevisionError,
-    RecoveryLeaseTransitionError, RecoveryMaintenanceLease, RecoveryMaintenanceLeaseError,
-    ReleaseRecoveryLease, RenewRecoveryLease,
+    RecoveryLeaseRevision, RecoveryLeaseRevisionError, RecoveryLeaseTransitionError,
+    RecoveryMaintenanceLease, RecoveryMaintenanceLeaseError, ReleaseRecoveryLease,
 };
 pub use verification::{
     MAX_VERIFICATION_PROJECTION_ENTRIES, VerificationInputEvidence, VerificationInputEvidenceError,
