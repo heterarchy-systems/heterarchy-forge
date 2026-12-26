@@ -1123,16 +1123,6 @@ mod tests {
     }
 
     #[test]
-    fn integrity_flags_are_explicit() {
-        assert!(VerificationOutputIntegrity::Complete.is_complete());
-        assert!(!VerificationOutputIntegrity::Complete.is_gapped());
-        assert!(VerificationOutputIntegrity::Gapped.is_gapped());
-        assert!(VerificationOutputIntegrity::Truncated.is_truncated());
-        assert!(VerificationOutputIntegrity::GappedAndTruncated.is_gapped());
-        assert!(VerificationOutputIntegrity::GappedAndTruncated.is_truncated());
-    }
-
-    #[test]
     fn output_accumulator_requires_exact_sequence_and_gap_coverage() -> Result<(), Box<dyn Error>> {
         let execution_id = ids().0;
         let out_of_order = ExecutionOutputEvent::Chunk(crate::ExecutionOutputChunk::new(

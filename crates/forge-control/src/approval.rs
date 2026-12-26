@@ -89,22 +89,120 @@ pub struct AutoApprovalScopeRevokeRequest {
     pub observed_at: TimestampMillis,
 }
 
+/// Discriminated origin for explicit-grant execution admission.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecutionAdmissionOrigin {
+    Direct {
+        goal: Option<GoalWorkAttribution>,
+    },
+    AgentProjectCommand {
+        goal: Option<GoalWorkAttribution>,
+        authority: Box<AgentExecutionAuthorityRequest>,
+        project_command: ProjectCommandEvidence,
+        verification: Option<forge_domain::VerificationInputEvidence>,
+        /// Optional Orchestration-issued admission envelope joined into the same
+        /// authoritative transaction as the grant consumption and execution begin.
+        admission_envelope: Option<Box<ExecutionAdmissionEnvelope>>,
+    },
+}
+
+impl ExecutionAdmissionOrigin {
+    const fn goal(&self) -> Option<GoalWorkAttribution> {
+        match self {
+            Self::Direct { goal } | Self::AgentProjectCommand { goal, .. } => *goal,
+        }
+    }
+
+    const fn verification(&self) -> Option<forge_domain::VerificationInputEvidence> {
+        match self {
+            Self::Direct { .. } => None,
+            Self::AgentProjectCommand { verification, .. } => *verification,
+        }
+    }
+
+    fn agent_authority(&self) -> Option<&AgentExecutionAuthorityRequest> {
+        match self {
+            Self::Direct { .. } => None,
+            Self::AgentProjectCommand { authority, .. } => Some(authority),
+        }
+    }
+
+    const fn project_command(&self) -> Option<ProjectCommandEvidence> {
+        match self {
+            Self::Direct { .. } => None,
+            Self::AgentProjectCommand {
+                project_command, ..
+            } => Some(*project_command),
+        }
+    }
+
+    fn admission_envelope(&self) -> Option<&ExecutionAdmissionEnvelope> {
+        match self {
+            Self::Direct { .. } => None,
+            Self::AgentProjectCommand {
+                admission_envelope, ..
+            } => admission_envelope.as_deref(),
+        }
+    }
+}
+
+/// Discriminated origin for auto-approved execution admission.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutoApprovalOrigin {
+    Direct {
+        goal: Option<GoalWorkAttribution>,
+    },
+    AgentProjectCommand {
+        goal: Option<GoalWorkAttribution>,
+        authority: Box<AgentExecutionAuthorityRequest>,
+        project_command: ProjectCommandEvidence,
+        verification: Option<forge_domain::VerificationInputEvidence>,
+    },
+}
+
+impl AutoApprovalOrigin {
+    const fn goal(&self) -> Option<GoalWorkAttribution> {
+        match self {
+            Self::Direct { goal } | Self::AgentProjectCommand { goal, .. } => *goal,
+        }
+    }
+
+    const fn verification(&self) -> Option<forge_domain::VerificationInputEvidence> {
+        match self {
+            Self::Direct { .. } => None,
+            Self::AgentProjectCommand { verification, .. } => *verification,
+        }
+    }
+
+    fn agent_authority(&self) -> Option<&AgentExecutionAuthorityRequest> {
+        match self {
+            Self::Direct { .. } => None,
+            Self::AgentProjectCommand { authority, .. } => Some(authority),
+        }
+    }
+
+    const fn project_command(&self) -> Option<ProjectCommandEvidence> {
+        match self {
+            Self::Direct { .. } => None,
+            Self::AgentProjectCommand {
+                project_command, ..
+            } => Some(*project_command),
+        }
+    }
+}
+
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalGrantConsumeRequest {
     pub scope: ResolvedWorkspaceScope,
     pub activity: ApprovalActivityScope,
-    pub goal: Option<GoalWorkAttribution>,
     pub grant_id: ExecutionGrantId,
     pub expected_grant_revision: ExecutionGrantRevision,
     pub request: ExecutionAuthorizationRequest,
     pub begin: BeginExecution,
-    pub agent_authority: Option<AgentExecutionAuthorityRequest>,
-    pub project_command: Option<ProjectCommandEvidence>,
-    pub verification: Option<forge_domain::VerificationInputEvidence>,
-    /// Optional Orchestration-issued admission envelope joined into the same
-    /// authoritative transaction as the grant consumption and execution begin.
-    pub admission_envelope: Option<Box<ExecutionAdmissionEnvelope>>,
+    pub origin: ExecutionAdmissionOrigin,
 }
 
 /// Caller-carried Orchestration admission envelope input. The exact request
@@ -134,16 +232,13 @@ pub struct ApprovalGrantConsumeResult {
 pub struct AutoApprovalConsumeRequest {
     pub scope: ResolvedWorkspaceScope,
     pub activity: ApprovalActivityScope,
-    pub goal: Option<GoalWorkAttribution>,
     pub auto_scope_id: forge_domain::AutoApprovalScopeId,
     pub expected_scope_revision: forge_domain::AutoApprovalScopeRevision,
     pub approval_id: ApprovalRequestId,
     pub grant_id: ExecutionGrantId,
     pub request: ExecutionAuthorizationRequest,
     pub begin: BeginExecution,
-    pub agent_authority: Option<AgentExecutionAuthorityRequest>,
-    pub project_command: Option<ProjectCommandEvidence>,
-    pub verification: Option<forge_domain::VerificationInputEvidence>,
+    pub origin: AutoApprovalOrigin,
 }
 
 #[must_use]
@@ -547,16 +642,17 @@ impl ForgeControl {
             return Err(ControlError::new(ControlErrorCode::ApprovalConflict));
         }
         if !agent_provenance_matches(
-            request.agent_authority.as_ref(),
-            request.project_command,
+            request.origin.agent_authority(),
+            request.origin.project_command(),
             request.begin.provenance(),
         ) {
             return Err(ControlError::new(ControlErrorCode::ExecutionConflict));
         }
-        let admission = ExecutionAdmissionContext::new(request.goal, request.verification);
+        let admission =
+            ExecutionAdmissionContext::new(request.origin.goal(), request.origin.verification());
         let admission_envelope = request
-            .admission_envelope
-            .as_deref()
+            .origin
+            .admission_envelope()
             .map(|envelope| {
                 // The compared admission request is server-derived: exact
                 // workspace scope revision, activity, provenance actor fence,
@@ -647,8 +743,8 @@ impl ForgeControl {
             return Err(ControlError::new(ControlErrorCode::ApprovalConflict));
         }
         if !agent_provenance_matches(
-            request.agent_authority.as_ref(),
-            request.project_command,
+            request.origin.agent_authority(),
+            request.origin.project_command(),
             request.begin.provenance(),
         ) {
             return Err(ControlError::new(ControlErrorCode::ExecutionConflict));
@@ -662,8 +758,8 @@ impl ForgeControl {
                 request.request,
                 &request.begin,
                 request.activity.observed_at,
-                request.goal,
-                request.verification,
+                request.origin.goal(),
+                request.origin.verification(),
             )
             .map_err(map_activity_store_error)?;
         if !self.committed_scope_matches_with_store(&scope, &store) {
@@ -787,8 +883,8 @@ mod tests {
     use super::{
         AgentExecutionAuthorityRequest, ApprovalActivityScope, ApprovalAgentBindingDigest,
         ApprovalCreateRequest, ApprovalGrantConsumeRequest, ApprovalOnceRequest,
-        ExecutionActionClass, ExecutionAuthorizationRequest, ForgeControl, ResolvedWorkspaceScope,
-        approval_execution_matches,
+        ExecutionActionClass, ExecutionAdmissionOrigin, ExecutionAuthorizationRequest,
+        ForgeControl, ResolvedWorkspaceScope, approval_execution_matches,
     };
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(1);
@@ -837,7 +933,7 @@ mod tests {
         );
         drop(WorkspaceStore::open(&layout, &establish)?);
         drop(locations);
-        let control = ForgeControl::new(GlobalRegistry::open(&registry_path)?);
+        let control = ForgeControl::for_test(GlobalRegistry::open(&registry_path)?);
         let locator = control
             .workspace_discover(location_id, LocationRevision::INITIAL)?
             .into_iter()
@@ -1169,15 +1265,17 @@ mod tests {
                     runtime_instance_id: fixture.runtime,
                     observed_at: forge_domain::TimestampMillis::new(6)?,
                 },
-                goal: None,
                 grant_id: grant.id(),
                 expected_grant_revision: grant.revision(),
                 request: authorization,
                 begin,
-                agent_authority: Some(authority),
-                project_command: Some(evidence),
-                verification: None,
-                admission_envelope: None,
+                origin: ExecutionAdmissionOrigin::AgentProjectCommand {
+                    goal: None,
+                    authority: Box::new(authority),
+                    project_command: evidence,
+                    verification: None,
+                    admission_envelope: None,
+                },
             })
             .err()
             .ok_or("closed session must fence approval consumption")?;

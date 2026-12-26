@@ -374,8 +374,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        LocationId, LocationListLimit, LocationName, LocationRevision, LocationRoot, LocationState,
-        RegisteredLocation, SetLocationState, TimestampMillis,
+        LocationId, LocationListLimit, LocationName, LocationRevision, LocationRoot,
+        TimestampMillis,
     };
 
     #[test]
@@ -416,38 +416,6 @@ mod tests {
         assert_eq!(LocationRevision::INITIAL.checked_next()?.get(), 2);
         let maximum = LocationRevision::new(i64::MAX)?;
         assert!(maximum.checked_next().is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn set_location_state_command_keeps_revision_and_observation_distinct()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let id = LocationId::from_uuid(Uuid::from_u128(9));
-        let command = SetLocationState::new(
-            id,
-            LocationRevision::INITIAL,
-            LocationState::Disabled,
-            TimestampMillis::new(42)?,
-        );
-        assert_eq!(command.id(), id);
-        assert_eq!(command.expected_revision(), LocationRevision::INITIAL);
-        assert_eq!(command.state(), LocationState::Disabled);
-        assert_eq!(command.observed_at().get(), 42);
-        Ok(())
-    }
-
-    #[test]
-    fn registered_location_exposes_its_revision() -> Result<(), Box<dyn std::error::Error>> {
-        let location = RegisteredLocation::from_parts_with_revision(
-            LocationId::from_uuid(Uuid::from_u128(10)),
-            LocationName::new("Revisioned")?,
-            LocationRoot::from_canonical(PathBuf::from("/tmp/revisioned"))?,
-            LocationState::Enabled,
-            TimestampMillis::new(1)?,
-            TimestampMillis::new(1)?,
-            LocationRevision::INITIAL,
-        );
-        assert_eq!(location.revision(), LocationRevision::INITIAL);
         Ok(())
     }
 }

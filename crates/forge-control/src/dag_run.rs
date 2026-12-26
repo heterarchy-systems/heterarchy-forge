@@ -75,8 +75,8 @@ impl ForgeControl {
         let (scope, layout, store) = self.open_exact_workspace_with_layout(&request.scope)?;
         let receipt = provision_dag_run_member_workspace_scoped_in(
             &layout,
-            self.dag_run_worktrees_root.as_deref(),
-            Some(scope.workspace_id()),
+            &self.dag_run_worktrees_root,
+            scope.workspace_id(),
             request.dag_run_id,
             request.member_id,
             request.mode,
@@ -423,9 +423,7 @@ impl ForgeControl {
         }
         for candidate in &request.candidates {
             require_non_nil(candidate.member_id.into_uuid())?;
-            if let Some(ref oid) = candidate.expected_output_commit_oid {
-                validate_commit_oid(oid)?;
-            }
+            validate_commit_oid(&candidate.expected_output_commit_oid)?;
         }
         self.resolve_dag_run_session(request.session_id, request.principal)?;
         let (scope, layout, store) = self.open_exact_workspace_with_layout(&request.scope)?;
@@ -438,13 +436,8 @@ impl ForgeControl {
             let completed = member
                 .completed()
                 .ok_or_else(|| ControlError::new(ControlErrorCode::DagConflict))?;
-            if let Some(ref expected_oid) = candidate.expected_output_commit_oid
-                && completed.output_commit_oid() != expected_oid
-            {
-                return Err(ControlError::new(ControlErrorCode::DagConflict));
-            }
-            if let Some(expected_digest) = candidate.expected_diff_digest
-                && completed.diff_digest() != expected_digest
+            if completed.output_commit_oid() != candidate.expected_output_commit_oid
+                || completed.diff_digest() != candidate.expected_diff_digest
             {
                 return Err(ControlError::new(ControlErrorCode::DagConflict));
             }
@@ -475,9 +468,7 @@ impl ForgeControl {
         require_non_nil(request.dag_run_id.into_uuid())?;
         require_non_nil(request.settlement_id)?;
         require_non_nil(request.coordinator_agent_id.into_uuid())?;
-        if let Some(activity_id) = request.activity_id {
-            require_non_nil(activity_id.into_uuid())?;
-        }
+        require_non_nil(request.activity_id.into_uuid())?;
         validate_commit_oid(&request.converged_commit_oid)?;
         self.resolve_dag_run_session(request.session_id, request.principal)?;
         let (scope, layout, mut store) = self.open_exact_workspace_with_layout(&request.scope)?;
@@ -494,9 +485,7 @@ impl ForgeControl {
                 let exact_replay = receipt.settlement_id() == settlement_id
                     && receipt.converged_commit_oid() == request.converged_commit_oid
                     && receipt.settled_at() == request.settled_at
-                    && request
-                        .expected_diff_digest
-                        .is_none_or(|expected| expected == receipt.converged_diff_digest());
+                    && request.expected_diff_digest == receipt.converged_diff_digest();
                 if exact_replay {
                     let outbox_sequence =
                         find_dag_run_settled_outbox_entry(&store, request.dag_run_id)?
@@ -580,8 +569,8 @@ impl ForgeControl {
         let (scope, layout, store) = self.open_exact_workspace_with_layout(&request.scope)?;
         purge_dag_run_workspaces(
             &layout,
-            self.dag_run_worktrees_root.as_deref(),
-            Some(scope.workspace_id()),
+            &self.dag_run_worktrees_root,
+            scope.workspace_id(),
             request.dag_run_id,
         )
         .map_err(map_dag_run_workspace_error)?;
@@ -620,15 +609,11 @@ fn verify_dag_run_settlement_authority(
     if agent.session_id() != Some(request.session_id)
         || agent.principal() != request.principal
         || !agent.attachment_state().is_attached()
+        || agent.activity_id() != request.activity_id
     {
         return Err(ControlError::new(ControlErrorCode::AgentSessionConflict));
     }
-    if let Some(requested_activity) = request.activity_id
-        && agent.activity_id() != requested_activity
-    {
-        return Err(ControlError::new(ControlErrorCode::AgentSessionConflict));
-    }
-    let activity_id = request.activity_id.unwrap_or_else(|| agent.activity_id());
+    let activity_id = request.activity_id;
     let activity = store
         .get_activity(activity_id)
         .map_err(map_dag_store_error)?
@@ -677,7 +662,7 @@ fn find_dag_run_settled_outbox_entry(
 fn build_dag_run_settled_effect_fact(
     receipt: &DagRunSettlementReceipt,
     workspace_id: forge_domain::WorkspaceId,
-    activity_id: Option<ActivityId>,
+    activity_id: ActivityId,
     coordinator_agent_id: AgentInstanceId,
     coordinator_session_id: AgentSessionId,
 ) -> Result<DagRunSettledEffectFact, ControlError> {
@@ -687,7 +672,7 @@ fn build_dag_run_settled_effect_fact(
     DagRunSettledEffectFact::from_parts(DagRunSettledEffectFactParts {
         settlement_id,
         workspace_id,
-        activity_id,
+        activity_id: Some(activity_id),
         dag_run_id: receipt.dag_run_id(),
         settled_file_count: receipt.settled_file_count(),
         settled_tree_digest,

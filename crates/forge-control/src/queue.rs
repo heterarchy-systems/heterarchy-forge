@@ -634,6 +634,7 @@ impl<T> QueueMailbox<T> {
         status_locked(&state, index, observed_at)
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_capacity(
         &self,
         capacity: QueueCapacity,
@@ -642,6 +643,7 @@ impl<T> QueueMailbox<T> {
         self.apply_capacity_for(QueueAttribution::Global, capacity, expected_config_revision)
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_workspace_capacity(
         &self,
         workspace_id: WorkspaceId,
@@ -725,6 +727,7 @@ impl<T> QueueMailbox<T> {
             .map_err(queue_config_error_from_runtime)
     }
 
+    #[cfg(test)]
     fn apply_capacity_for(
         &self,
         attribution: QueueAttribution,

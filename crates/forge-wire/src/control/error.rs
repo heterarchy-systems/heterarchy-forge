@@ -846,10 +846,6 @@ impl ControlError {
     pub const fn details(&self) -> ControlErrorDetails {
         self.details
     }
-
-    pub const fn redacted_message(&self) -> &'static str {
-        self.code.summary()
-    }
 }
 
 impl fmt::Debug for ControlError {

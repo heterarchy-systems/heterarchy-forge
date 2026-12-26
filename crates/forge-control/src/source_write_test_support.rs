@@ -274,6 +274,13 @@ pub(crate) fn seed_source_write_authority(
     ))
 }
 
+const SEED_DIFF_BYTES: &[u8] = b"--- /dev/null\n+++ b/file.txt\n@@ -0,0 +1 @@\n+seed\n";
+const SEED_DIFF_ZST: &[u8] = &[
+    40, 181, 47, 253, 4, 88, 137, 1, 0, 45, 45, 45, 32, 47, 100, 101, 118, 47, 110, 117, 108, 108,
+    10, 43, 43, 43, 32, 98, 47, 102, 105, 108, 101, 46, 116, 120, 116, 10, 64, 64, 32, 45, 48, 44,
+    48, 32, 43, 49, 32, 64, 64, 10, 43, 115, 101, 101, 100, 10, 35, 60, 242, 250,
+];
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn seed_applied_file_diff(
     control: &ForgeControl,
@@ -290,49 +297,43 @@ pub(crate) fn seed_applied_file_diff(
     let (fresh_scope, layout, store) = control.open_effect_workspace(scope)?;
     let activity_row = crate::filesystem::authorize_activity(&store, activity)?;
     let filesystem = forge_workspace::ConfinedWorkspace::open(&layout)?;
-    let diff_artifacts = filesystem.diff_artifact_store()?;
-    let (pre_state, pre_source, kind, precondition) = match filesystem.read(&relative_path) {
+    let (pre_state, kind, precondition) = match filesystem.read(&relative_path) {
         Ok(read) => (
             read.state(),
-            forge_workspace::CapturedDiffSource::Text(String::from_utf8(read.content().to_vec())?),
             forge_domain::FileMutationKind::Replace,
             forge_domain::FilePrecondition::Matches(read.hash()),
         ),
         Err(forge_workspace::ConfinedFilesystemError::NotFound) => (
             forge_domain::FilePathState::Absent,
-            forge_workspace::CapturedDiffSource::Absent,
             forge_domain::FileMutationKind::Create,
             forge_domain::FilePrecondition::Absent,
         ),
         Err(error) => return Err(error.into()),
     };
-    let post_source =
-        forge_workspace::CapturedDiffSource::Text(String::from_utf8(content.to_vec())?);
-    let (diff_kind, diff_kind_code) = match kind {
-        forge_domain::FileMutationKind::Create => (forge_domain::DiffChangeKind::Created, 0_i64),
-        forge_domain::FileMutationKind::Replace => (forge_domain::DiffChangeKind::Modified, 1_i64),
-        forge_domain::FileMutationKind::Delete => (forge_domain::DiffChangeKind::Deleted, 2_i64),
-    };
-    let rendered = forge_workspace::render_diff_evidence(
-        &relative_path,
-        diff_kind,
-        &pre_source,
-        &post_source,
-    )?;
-    let forge_workspace::RenderedDiffEvidence::Text(rendered_text) = rendered else {
-        return Err("expected text diff".into());
+    let diff_kind_code = match kind {
+        forge_domain::FileMutationKind::Create => 0_i64,
+        forge_domain::FileMutationKind::Replace => 1_i64,
+        forge_domain::FileMutationKind::Delete => 2_i64,
     };
     let diff_id = forge_domain::DiffId::for_change_set(change_set_id);
-    let staged = diff_artifacts.stage(diff_id, &rendered_text)?;
+    let artifact_name = format!("diff_{diff_id}.diff.zst");
     let target = layout.workspace_root().join(relative_path.as_path());
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&target, content)?;
     let post_read = filesystem.read(&relative_path)?;
-    let published = diff_artifacts.publish(staged)?;
-    let expected = published.expectation();
-    let artifact_path = published.relative_path()?;
+    std::fs::write(layout.diffs().join(&artifact_name), SEED_DIFF_ZST)?;
+    let expected = forge_workspace::DiffArtifactExpectation::new(
+        diff_id,
+        forge_domain::DiffPayloadHash::for_content(SEED_DIFF_ZST),
+        forge_domain::DiffPayloadHash::for_content(SEED_DIFF_BYTES),
+        forge_domain::DiffByteCount::new(u64::try_from(SEED_DIFF_ZST.len())?),
+        forge_domain::DiffByteCount::new(u64::try_from(SEED_DIFF_BYTES.len())?),
+    );
+    let artifact_path = forge_domain::DiffArtifactRelativePath::new(
+        std::path::PathBuf::from("diffs").join(artifact_name),
+    )?;
 
     drop(store);
     let connection = rusqlite::Connection::open(layout.database_path())?;
@@ -373,8 +374,8 @@ pub(crate) fn seed_applied_file_diff(
             diff_id.into_uuid().as_bytes().as_slice(),
             relative_path.as_path().as_os_str().as_bytes(),
             diff_kind_code,
-            i64::from(rendered_text.additions().get()),
-            i64::from(rendered_text.deletions().get()),
+            1_i64,
+            0_i64,
         ],
     )?;
     if let Some(attribution) = goal {

@@ -1,23 +1,10 @@
-//! Fixed-path canonical verification worktree slot and atomic preimage rollback
-//! (`2-7a`, `2-7b`).
+//! Fixed-path canonical verification worktree slot and atomic preimage rollback.
 //!
-//! Keeping verification at one stable per-workspace slot path preserves
-//! path-sensitive Cargo and proc-macro build cache reuse across batches while
-//! isolating candidate application and rollback from `<workspace_root>`.
-//!
-//! Security and integrity invariants:
-//! - Reserved workspace roots (`target`, `.git`, `.heterarchy-forge`,
-//!   `.heterarchy-forge.initialize.lock`, `.heterarchy-forge.init.*`) are
-//!   skipped during baseline synchronization so existing slot or external SSD
-//!   caches are never clobbered, and are rejected fail-closed in candidate
-//!   paths.
-//! - Symlinks, hardlinks (`nlink > 1`), cross-device mounts, special files, and
-//!   files larger than [`MAX_VERIFICATION_SLOT_FILE_BYTES`] (64 MiB) are
-//!   rejected fail-closed, consistent with `dag_git_store`.
-//! - Preimage rollback restores exact file bytes and executable bits, prunes
-//!   newly created empty parent directories while preserving pre-existing
-//!   directories, and fails closed if unauthorized scratch `target/` was
-//!   materialized inside candidate outputs.
+//! Preserves path-sensitive Cargo build cache reuse at one stable per-workspace slot
+//! while isolating candidate application and rollback from `<workspace_root>`.
+//! Reserved roots (`target`, `.git`, `.heterarchy-forge*`), symlinks, hardlinks,
+//! cross-device mounts, special files, files > [`MAX_VERIFICATION_SLOT_FILE_BYTES`],
+//! and candidate-created scratch `target/` directories fail closed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};

@@ -6,8 +6,6 @@
 //! `FORGE_UNAVAILABLE` with the internal category; they never panic and never
 //! expose adapter internals.
 
-use std::time::Duration;
-
 use forge_control::{ControlClientError, ControlErrorCode, ControlErrorView};
 use serde::Serialize;
 use uuid::Uuid;
@@ -675,11 +673,6 @@ impl ForgeError {
     pub fn with_readback(mut self, readback: Option<ReadbackHint>) -> Self {
         self.readback = readback.map(Box::new);
         self
-    }
-
-    /// Deadline helper shared by the bridge and HTTP timeouts.
-    pub const fn deadline_elapsed(deadline: Duration) -> bool {
-        !deadline.is_zero()
     }
 }
 

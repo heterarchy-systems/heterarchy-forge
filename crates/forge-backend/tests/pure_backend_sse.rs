@@ -11,6 +11,8 @@
 //! the durable-table path itself is covered by the existing
 //! `real_execution` suites and is not duplicated here.
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -224,14 +226,24 @@ impl CommandExecutor for CompleteExecutor {
 
 async fn spawn_server(
     events: Arc<DynamicEvents>,
-) -> Result<(std::net::SocketAddr, AppState, Arc<DynamicEvents>), Box<dyn std::error::Error>> {
+) -> Result<
+    (
+        std::net::SocketAddr,
+        AppState,
+        Arc<DynamicEvents>,
+        common::LiveTestHandles,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let live = common::LiveTestHandles::start("sse")?;
     let state = AppState::new(
         config(0)?,
         Arc::new(CompleteExecutor) as Arc<dyn CommandExecutor>,
         Arc::clone(&events) as Arc<dyn EventQuery>,
+        live.handles(),
     );
     let address = serve(state.clone()).await?;
-    Ok((address, state, events))
+    Ok((address, state, events, live))
 }
 
 async fn http_get(
@@ -320,7 +332,7 @@ async fn read_to_end(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn snapshot_watermark_then_replay_tail_and_durable_parity()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (address, _state, events) =
+    let (address, _state, events, _live) =
         spawn_server(Arc::new(DynamicEvents::with_sequences(3))).await?;
 
     let (status, snapshot) =
@@ -382,7 +394,7 @@ async fn snapshot_watermark_then_replay_tail_and_durable_parity()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reconnect_with_last_event_id_replays_exactly_once()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (address, _state, events) =
+    let (address, _state, events, _live) =
         spawn_server(Arc::new(DynamicEvents::with_sequences(5))).await?;
 
     // The public capability is the source of truth for the reconnect header;
@@ -479,7 +491,7 @@ async fn reconnect_with_last_event_id_replays_exactly_once()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stale_scope_emits_one_resync_frame_then_closes() -> Result<(), Box<dyn std::error::Error>>
 {
-    let (address, _state, events) =
+    let (address, _state, events, _live) =
         spawn_server(Arc::new(DynamicEvents::with_sequences(3))).await?;
     events.fail_scope_stale.store(true, Ordering::Release);
 
@@ -506,7 +518,7 @@ async fn slow_consumer_is_closed_after_bounded_grace_and_server_stays_healthy()
     // 8 KiB event kinds make each frame large enough that any realistic
     // socket buffer overflows during the starvation window, so the bounded
     // slow-consumer grace is exercised deterministically.
-    let (address, _state, _events) =
+    let (address, _state, _events, _live) =
         spawn_server(Arc::new(DynamicEvents::bloated(20_000, 8_192))).await?;
 
     // The starved subscriber opens, then deliberately stops reading while
@@ -568,7 +580,7 @@ async fn slow_consumer_is_closed_after_bounded_grace_and_server_stays_healthy()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn graceful_shutdown_closes_stream_once_and_restart_replays_from_cursor()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (address, state, _events) =
+    let (address, state, _events, _live) =
         spawn_server(Arc::new(DynamicEvents::with_sequences(3))).await?;
     let mut stream = open_stream(address, 1, None).await?;
     let replayed = read_until(
@@ -594,7 +606,7 @@ async fn graceful_shutdown_closes_stream_once_and_restart_replays_from_cursor()
     );
 
     // Restart: a fresh server instance replays the same durable history.
-    let (address, _state, _events) =
+    let (address, _state, _events, _live) =
         spawn_server(Arc::new(DynamicEvents::with_sequences(3))).await?;
     let mut stream = open_stream(address, 1, None).await?;
     let replayed = read_until(

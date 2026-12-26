@@ -404,11 +404,7 @@ pub(crate) fn execute_begin(
         ExecutionModeSpec::Project {
             command_id,
             fingerprint,
-        } => {
-            let (request, evidence) =
-                build_project_request(client, &command.authority, command_id, *fingerprint)?;
-            (request, Some(evidence))
-        }
+        } => build_project_request(client, &command.authority, command_id, *fingerprint)?,
     };
     let admission = build_admission(&command.authority, &command.admission, &request)?;
     let result = approval
@@ -835,25 +831,21 @@ pub fn parse_submission(
     #[serde(deny_unknown_fields)]
     struct Body {
         authority: ExecutionAuthorityDto,
-        #[serde(default)]
-        expected_catalog_fingerprint: Option<String>,
+        expected_catalog_fingerprint: String,
     }
     let body: Body = super::parse_body(payload, "execution submission payload is invalid")?;
     let authority = parse_authority(body.authority)?;
     match kind {
         SubmissionKind::SealedProjectCommand => {
-            let Some(fingerprint) = body.expected_catalog_fingerprint else {
-                return Err(ForgeError::invalid_input(
-                    "command.submit requires expected_catalog_fingerprint",
-                ));
-            };
             let command_id =
                 ProjectCommandId::new(authority.agent_authority.command_id.as_str().to_owned())
                     .map_err(|_| ForgeError::invalid_input("project command id is invalid"))?;
             Ok(ExecutionSubmissionCommand {
                 authority,
                 mode: ExecutionSubmissionMode::SealedProjectCommand {
-                    fingerprint: decode_catalog_fingerprint(fingerprint.as_str())?,
+                    fingerprint: decode_catalog_fingerprint(
+                        body.expected_catalog_fingerprint.as_str(),
+                    )?,
                     command_id,
                 },
             })
@@ -862,10 +854,7 @@ pub fn parse_submission(
 }
 
 fn server_now_millis() -> Result<TimestampMillis, ForgeError> {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis());
-    decode_timestamp(i64::try_from(millis).unwrap_or(0))
+    super::checked_now_millis()
 }
 
 pub(crate) fn execute_submission(
@@ -915,13 +904,13 @@ pub(crate) fn execute_submission(
                 runtime_instance_id,
                 resolved.into_request(),
                 evidence,
+                authority.agent_authority.clone(),
             )
             .map_err(|_| ForgeError::internal())?
         }
     };
     let submit = submit
         .with_goal_node(authority.agent_authority.attribution)
-        .with_agent_authority(authority.agent_authority.clone())
         .with_approval_id(forge_domain::ApprovalRequestId::from_uuid(
             authority.execution_id.into_uuid(),
         ));

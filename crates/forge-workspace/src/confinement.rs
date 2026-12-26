@@ -94,10 +94,6 @@ impl ConfinedFileRead {
         &self.content
     }
 
-    pub(crate) fn into_content(self) -> Vec<u8> {
-        self.content
-    }
-
     pub const fn state(&self) -> FilePathState {
         FilePathState::Regular {
             hash: self.hash,
@@ -1626,7 +1622,7 @@ mod tests {
                 *blake3::hash(b"hello").as_bytes()
             ))
         );
-        let content = read.into_content();
+        let content = read.content;
         assert_eq!(content.as_ptr(), content_pointer);
         assert_eq!(content, b"hello");
         fs::remove_dir_all(root)?;

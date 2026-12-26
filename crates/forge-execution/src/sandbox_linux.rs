@@ -17,11 +17,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::sandbox::{MacOsSandboxProfile, SandboxBackendError, SandboxBackendStatus};
-use crate::{
-    ExecutionLaunchKind, PackageVExecutableCapability, RustCiGeneratedPackageOutput,
-    RustCiToolchainCapability,
+use crate::sandbox::{
+    MacOsSandboxProfile, SandboxBackendError, SandboxBackendStatus, SandboxLaunchSpec,
 };
+use crate::{RustCiGeneratedPackageOutput, RustCiToolchainCapability};
+#[cfg(all(test, target_os = "linux"))]
 use forge_domain::ExecutionPermissions;
 use forge_workspace::ExistingWorkspaceStateLayout;
 
@@ -46,80 +46,13 @@ impl fmt::Debug for SandboxProfile {
 }
 
 impl SandboxProfile {
-    pub(crate) fn for_launch(
+    pub(crate) fn for_spec(
         layout: &ExistingWorkspaceStateLayout,
-        permissions: ExecutionPermissions,
-        launch_kind: ExecutionLaunchKind,
-        capability: Option<&RustCiToolchainCapability>,
-        runtime: Option<&crate::RustCiRuntimePaths>,
-        generated_package_output: Option<&RustCiGeneratedPackageOutput>,
-        package_cloudflared: Option<&Path>,
+        spec: SandboxLaunchSpec<'_>,
     ) -> Result<Self, SandboxBackendError> {
         match Self::platform() {
-            Platform::MacOs => Ok(Self::MacOs(MacOsSandboxProfile::for_launch(
-                layout,
-                permissions,
-                launch_kind,
-                capability,
-                runtime,
-                generated_package_output,
-                package_cloudflared,
-            )?)),
-            Platform::Linux => Ok(Self::Linux(LinuxSandboxProfile::for_launch(
-                layout,
-                permissions,
-                launch_kind,
-                capability,
-                runtime,
-                generated_package_output,
-                package_cloudflared,
-            )?)),
-        }
-    }
-
-    pub(crate) fn for_verification_launch(
-        layout: &ExistingWorkspaceStateLayout,
-        source: &Path,
-        launch_kind: ExecutionLaunchKind,
-        capability: &RustCiToolchainCapability,
-        runtime: &crate::RustCiRuntimePaths,
-        generated_package_output: Option<&RustCiGeneratedPackageOutput>,
-        package_cloudflared: Option<&Path>,
-    ) -> Result<Self, SandboxBackendError> {
-        match Self::platform() {
-            Platform::MacOs => Ok(Self::MacOs(MacOsSandboxProfile::for_verification_launch(
-                layout,
-                source,
-                launch_kind,
-                capability,
-                runtime,
-                generated_package_output,
-                package_cloudflared,
-            )?)),
-            Platform::Linux => Ok(Self::Linux(LinuxSandboxProfile::for_verification_launch(
-                layout,
-                source,
-                launch_kind,
-                capability,
-                runtime,
-                generated_package_output,
-                package_cloudflared,
-            )?)),
-        }
-    }
-
-    pub(crate) fn for_package_verification_launch(
-        layout: &ExistingWorkspaceStateLayout,
-        source: &Path,
-        capability: &PackageVExecutableCapability,
-    ) -> Result<Self, SandboxBackendError> {
-        match Self::platform() {
-            Platform::MacOs => Ok(Self::MacOs(
-                MacOsSandboxProfile::for_package_verification_launch(layout, source, capability)?,
-            )),
-            Platform::Linux => Ok(Self::Linux(
-                LinuxSandboxProfile::for_package_verification_launch(layout, source, capability)?,
-            )),
+            Platform::MacOs => Ok(Self::MacOs(MacOsSandboxProfile::for_spec(layout, spec)?)),
+            Platform::Linux => Ok(Self::Linux(LinuxSandboxProfile::for_spec(layout, spec)?)),
         }
     }
 
@@ -183,154 +116,104 @@ impl LinuxSandboxProfile {
         layout: &ExistingWorkspaceStateLayout,
         permissions: ExecutionPermissions,
     ) -> Result<Self, SandboxBackendError> {
-        Self::for_launch(
-            layout,
-            permissions,
-            ExecutionLaunchKind::Baseline,
-            None,
-            None,
-            None,
-            None,
-        )
+        Self::for_spec(layout, SandboxLaunchSpec::Baseline { permissions })
     }
 
-    pub(crate) fn for_launch(
+    pub(crate) fn for_spec(
         layout: &ExistingWorkspaceStateLayout,
-        permissions: ExecutionPermissions,
-        launch_kind: ExecutionLaunchKind,
-        capability: Option<&RustCiToolchainCapability>,
-        runtime: Option<&crate::RustCiRuntimePaths>,
-        generated_package_output: Option<&RustCiGeneratedPackageOutput>,
-        package_cloudflared: Option<&Path>,
+        spec: SandboxLaunchSpec<'_>,
     ) -> Result<Self, SandboxBackendError> {
         if Self::status() == SandboxBackendStatus::Unavailable {
             return Err(SandboxBackendError::Unavailable);
         }
-        let share_network = launch_kind == ExecutionLaunchKind::Baseline && permissions.network();
-        let mut args = namespace_args(share_network);
         if ["/usr", "/etc/ssl", "/etc/alternatives", "/proc", "/dev"]
             .into_iter()
             .any(|root| Path::new(root).starts_with(layout.workspace_root()))
         {
             return Err(SandboxBackendError::VerificationSourceScope);
         }
-        if launch_kind == ExecutionLaunchKind::Baseline {
-            if permissions.workspace_read() || permissions.workspace_write() {
-                push_bind(
-                    &mut args,
-                    layout.workspace_root(),
-                    permissions.workspace_write(),
-                );
-                hide_path(&mut args, layout.state_root());
-            } else {
-                hide_path_with_mode(&mut args, layout.workspace_root(), "100");
-            }
-            if permissions.network() {
-                for path in ["/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"] {
-                    if Path::new(path).is_file() {
-                        push_bind(&mut args, Path::new(path), false);
-                    }
+        let share_network = matches!(
+            spec,
+            SandboxLaunchSpec::Baseline { permissions } if permissions.network()
+        );
+        let mut args = namespace_args(share_network);
+        match spec {
+            SandboxLaunchSpec::Baseline { permissions } => {
+                if permissions.workspace_read() || permissions.workspace_write() {
+                    push_bind(
+                        &mut args,
+                        layout.workspace_root(),
+                        permissions.workspace_write(),
+                    );
+                    hide_path(&mut args, layout.state_root());
+                } else {
+                    hide_path_with_mode(&mut args, layout.workspace_root(), "100");
                 }
-            }
-        } else {
-            let capability = capability.ok_or(SandboxBackendError::RustCiCapabilityRequired)?;
-            let runtime = runtime.ok_or(SandboxBackendError::RustCiRuntimeRequired)?;
-            if launch_kind == ExecutionLaunchKind::RustCiGeneratedPackage
-                && package_cloudflared.is_none()
-            {
-                return Err(SandboxBackendError::RustCiPackageHelperRequired);
-            }
-            append_rust_ci_mounts(
-                &mut args,
-                capability,
-                runtime,
-                generated_package_output,
-                package_cloudflared,
-            );
-            // Debian's public compiler frontends are alternatives symlinks.
-            // Bind only these exact read-only aliases, never the whole /etc tree.
-            for path in [
-                "/etc/alternatives/cc",
-                "/etc/alternatives/c++",
-                "/etc/alternatives/cpp",
-            ] {
-                if Path::new(path).is_file() {
-                    match std::fs::read_link(path) {
-                        Ok(target) => args.extend([
-                            OsString::from("--symlink"),
-                            target.into_os_string(),
-                            OsString::from(path),
-                        ]),
-                        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                if permissions.network() {
+                    for path in ["/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"] {
+                        if Path::new(path).is_file() {
                             push_bind(&mut args, Path::new(path), false);
                         }
-                        Err(_) => return Err(SandboxBackendError::Unavailable),
                     }
                 }
             }
-            // Mask live source even when a fixed system mount is its ancestor.
-            hide_path_with_mode(&mut args, layout.workspace_root(), "100");
+            SandboxLaunchSpec::PackageVerification { source, capability } => {
+                crate::sandbox::validate_package_verification_scope(
+                    layout,
+                    source,
+                    capability.path(),
+                )?;
+                push_directory_scaffold(&mut args, source);
+                if let Some(parent) = capability.path().parent() {
+                    push_directory_scaffold(&mut args, parent);
+                }
+                push_bind(&mut args, source, false);
+                push_bind(&mut args, capability.path(), false);
+                hide_path_with_mode(&mut args, layout.workspace_root(), "100");
+            }
+            SandboxLaunchSpec::RustCi {
+                capability,
+                runtime,
+                verification_source,
+            } => {
+                if let Some(source) = verification_source {
+                    crate::sandbox::validate_verification_scope(
+                        layout, source, capability, runtime,
+                    )?;
+                }
+                append_rust_ci_spec_args(
+                    &mut args,
+                    layout,
+                    capability,
+                    runtime,
+                    None,
+                    None,
+                    verification_source,
+                )?;
+            }
+            SandboxLaunchSpec::RustCiGeneratedPackage {
+                capability,
+                runtime,
+                output,
+                cloudflared,
+                verification_source,
+            } => {
+                if let Some(source) = verification_source {
+                    crate::sandbox::validate_verification_scope(
+                        layout, source, capability, runtime,
+                    )?;
+                }
+                append_rust_ci_spec_args(
+                    &mut args,
+                    layout,
+                    capability,
+                    runtime,
+                    Some(output),
+                    Some(cloudflared),
+                    verification_source,
+                )?;
+            }
         }
-        let bytes: usize = args.iter().map(|argument| argument.len()).sum();
-        if bytes > MAX_SANDBOX_ARGS_BYTES {
-            return Err(SandboxBackendError::ProfileTooLarge {
-                actual: bytes,
-                maximum: MAX_SANDBOX_ARGS_BYTES,
-            });
-        }
-        Ok(Self { args })
-    }
-
-    pub(crate) fn for_verification_launch(
-        layout: &ExistingWorkspaceStateLayout,
-        source: &Path,
-        launch_kind: ExecutionLaunchKind,
-        capability: &RustCiToolchainCapability,
-        runtime: &crate::RustCiRuntimePaths,
-        generated_package_output: Option<&RustCiGeneratedPackageOutput>,
-        package_cloudflared: Option<&Path>,
-    ) -> Result<Self, SandboxBackendError> {
-        if launch_kind == ExecutionLaunchKind::Baseline {
-            return Err(SandboxBackendError::VerificationSourceScope);
-        }
-        crate::sandbox::validate_verification_scope(layout, source, capability, runtime)?;
-        let mut profile = Self::for_launch(
-            layout,
-            ExecutionPermissions::new(true, false, false),
-            launch_kind,
-            Some(capability),
-            Some(runtime),
-            generated_package_output,
-            package_cloudflared,
-        )?;
-        push_bind(&mut profile.args, source, false);
-        let bytes: usize = profile.args.iter().map(|argument| argument.len()).sum();
-        if bytes > MAX_SANDBOX_ARGS_BYTES {
-            return Err(SandboxBackendError::ProfileTooLarge {
-                actual: bytes,
-                maximum: MAX_SANDBOX_ARGS_BYTES,
-            });
-        }
-        Ok(profile)
-    }
-
-    pub(crate) fn for_package_verification_launch(
-        layout: &ExistingWorkspaceStateLayout,
-        source: &Path,
-        capability: &PackageVExecutableCapability,
-    ) -> Result<Self, SandboxBackendError> {
-        if Self::status() == SandboxBackendStatus::Unavailable {
-            return Err(SandboxBackendError::Unavailable);
-        }
-        crate::sandbox::validate_package_verification_scope(layout, source, capability.path())?;
-        let mut args = namespace_args(false);
-        push_directory_scaffold(&mut args, source);
-        if let Some(parent) = capability.path().parent() {
-            push_directory_scaffold(&mut args, parent);
-        }
-        push_bind(&mut args, source, false);
-        push_bind(&mut args, capability.path(), false);
-        hide_path_with_mode(&mut args, layout.workspace_root(), "100");
         let bytes: usize = args.iter().map(|argument| argument.len()).sum();
         if bytes > MAX_SANDBOX_ARGS_BYTES {
             return Err(SandboxBackendError::ProfileTooLarge {
@@ -344,6 +227,51 @@ impl LinuxSandboxProfile {
     pub(crate) fn args(&self) -> &[OsString] {
         &self.args
     }
+}
+
+fn append_rust_ci_spec_args(
+    args: &mut Vec<OsString>,
+    layout: &ExistingWorkspaceStateLayout,
+    capability: &RustCiToolchainCapability,
+    runtime: &crate::RustCiRuntimePaths,
+    generated_package_output: Option<&RustCiGeneratedPackageOutput>,
+    package_cloudflared: Option<&Path>,
+    verification_source: Option<&Path>,
+) -> Result<(), SandboxBackendError> {
+    append_rust_ci_mounts(
+        args,
+        capability,
+        runtime,
+        generated_package_output,
+        package_cloudflared,
+    );
+    // Debian's public compiler frontends are alternatives symlinks.
+    // Bind only these exact read-only aliases, never the whole /etc tree.
+    for path in [
+        "/etc/alternatives/cc",
+        "/etc/alternatives/c++",
+        "/etc/alternatives/cpp",
+    ] {
+        if Path::new(path).is_file() {
+            match std::fs::read_link(path) {
+                Ok(target) => args.extend([
+                    OsString::from("--symlink"),
+                    target.into_os_string(),
+                    OsString::from(path),
+                ]),
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                    push_bind(args, Path::new(path), false);
+                }
+                Err(_) => return Err(SandboxBackendError::Unavailable),
+            }
+        }
+    }
+    // Mask live source even when a fixed system mount is its ancestor.
+    hide_path_with_mode(args, layout.workspace_root(), "100");
+    if let Some(source) = verification_source {
+        push_bind(args, source, false);
+    }
+    Ok(())
 }
 
 fn namespace_args(share_network: bool) -> Vec<OsString> {

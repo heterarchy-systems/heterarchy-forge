@@ -38,7 +38,6 @@ mod execution;
 mod execution_coordinator;
 mod execution_journal;
 mod filesystem;
-mod generated_artifact;
 mod goal;
 mod goal_deletion;
 mod goal_mutation;
@@ -99,15 +98,16 @@ pub use approval::ExecutionAdmissionEnvelope;
 pub use approval::{
     ApprovalActivityScope, ApprovalCreateRequest, ApprovalDecisionRequest,
     ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
-    AutoApprovalConsumeRequest, AutoApprovalConsumeResult, AutoApprovalScopeCreateRequest,
-    AutoApprovalScopeRevokeRequest, WorkspacePolicyReplaceRequest,
+    AutoApprovalConsumeRequest, AutoApprovalConsumeResult, AutoApprovalOrigin,
+    AutoApprovalScopeCreateRequest, AutoApprovalScopeRevokeRequest, ExecutionAdmissionOrigin,
+    WorkspacePolicyReplaceRequest,
 };
 pub use approval_coordinator::{
-    ApprovalSubmission, ApprovalSubmissionStatus, AutoApprovalActionStatus,
-    AutoApprovalRuntimeState, AutoApprovalScopeLocality, AutoApprovalStatus,
-    ForgeApprovalCoordinator, ForgeApprovalCoordinatorClient, ForgeApprovalCoordinatorError,
-    ForgeApprovalCoordinatorShutdown, PendingApproval, PendingApprovalProjection,
-    SubmitExecutionForApproval,
+    ApprovalSubmission, ApprovalSubmissionStatus, AutoApprovalActionState,
+    AutoApprovalActionStatus, AutoApprovalRuntimeState, AutoApprovalScopeLocality,
+    AutoApprovalStatus, ForgeApprovalCoordinator, ForgeApprovalCoordinatorClient,
+    ForgeApprovalCoordinatorError, ForgeApprovalCoordinatorShutdown, PendingApprovalProjection,
+    ScopedAutoApprovalLocality, ScopedAutoApprovalState, SubmitExecutionForApproval,
 };
 pub use binding_activation::{
     AgentBindingActivateRequest, AgentBindingActivationReadRequest,
@@ -166,7 +166,7 @@ pub use execution_coordinator::{
     ExecutionWaitHandle, ExecutionWaitParameters, ExecutionWaitResult, ExecutionWaiterId,
     ForgeExecutionCoordinator, ForgeExecutionCoordinatorClient, ForgeExecutionCoordinatorError,
     ForgeExecutionCoordinatorShutdown, JournalFailure, JournalFailureStage,
-    JournalPersistenceFailure,
+    JournalPersistenceFailure, RustCiRuntimeMode,
 };
 pub use filesystem::FileActivityScope;
 pub use forge_domain::{ProjectCommandCatalogFingerprint, ProjectCommandClass};
@@ -198,12 +198,6 @@ pub use forge_workspace::{
     NodeWorkspaceCompletedState, NodeWorkspaceCompletionReceipt, NodeWorkspaceError,
     NodeWorkspaceReceipt, SettlementJournalState, VerificationFileChange, VerificationFileState,
     VerificationManifestEntry, VerificationPreimage,
-};
-pub use generated_artifact::{
-    GeneratedArtifactAccessError, GeneratedArtifactInventory, GeneratedArtifactInventoryLimit,
-    GeneratedArtifactNodeKind, GeneratedArtifactObservation, GeneratedArtifactStatus,
-    GeneratedPackageAccess, MAX_GENERATED_ARTIFACT_HASH_BYTES_PER_INVENTORY,
-    MAX_GENERATED_ARTIFACT_INVENTORY,
 };
 pub use goal::{
     GoalCompletionRequest, GoalContractRevisionRequest, GoalLifecycleAction, GoalLifecycleRequest,
@@ -238,7 +232,7 @@ pub use service::{
     MAX_ACTIVITY_LEASE_OBSERVATION_IDS, MAX_ACTIVITY_PROJECTION_RESULTS,
     MAX_WORKSPACE_CATALOG_ENTRIES, OwnedActivityLease, RegisterLocationRequest,
     ResolvedWorkspaceScope, WorkspaceActivityProjection, WorkspaceActivityProjectionRequest,
-    WorkspaceCatalogEntry, WorkspaceDiscoveryEntry,
+    WorkspaceCatalogEntry, WorkspaceDiscoveryEntry, WorktreesConfig,
 };
 pub use worker::{
     ACTIVITY_LEASE_QUEUE_CAPACITY, ActivityLeaseClient, CONTROL_QUEUE_CAPACITY, ControlClientError,
@@ -275,12 +269,6 @@ pub use forge_domain::{
     WorkspaceId, WorkspaceRelativePath, WorkspaceRevision,
 };
 pub use forge_workspace::{WorkspaceCandidateKind, WorkspaceLocator};
-
-/// Naming alias for callers that consume the Activity projection boundary.
-pub type ActivityProjectionService = ForgeControl;
-
-/// Naming alias for the single-owner Activity supervisor worker.
-pub type ActivitySupervisor = ForgeControlWorker;
 
 pub use dag_plan_readback::DagPlanReadbackRequest;
 pub use goal_mutation::{GoalMutationReadbackRequest, GoalMutationRequest};

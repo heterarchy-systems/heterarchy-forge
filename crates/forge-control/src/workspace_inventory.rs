@@ -87,24 +87,10 @@ impl WorkspaceInventoryEntry {
         }
     }
 
-    pub const fn registered_workspace(&self) -> Option<&RegisteredWorkspace> {
-        match self {
-            Self::Registered { workspace, .. } => Some(workspace),
-            Self::Unavailable { .. } => None,
-        }
-    }
-
     pub fn display_name(&self) -> Option<&str> {
         match self {
             Self::Registered { display_name, .. } => Some(display_name),
             Self::Unavailable { .. } => None,
-        }
-    }
-
-    pub const fn unavailable_code(&self) -> Option<ControlErrorCode> {
-        match self {
-            Self::Registered { .. } => None,
-            Self::Unavailable { code, .. } => Some(*code),
         }
     }
 

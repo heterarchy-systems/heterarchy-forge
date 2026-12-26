@@ -110,6 +110,7 @@ fn invalid_configuration_is_typed_and_does_not_expose_configured_paths()
     let config = HostRustCiConfig {
         host_home: fixture.host_home.clone(),
         local_cache_root: fixture.root.join("cache").join("rust-ci"),
+        storage_policy: HostRustCiStoragePolicy::LocalOnly,
     };
     let declared = fixture.root.join("declared-cache");
     let Err(error) = prepare(

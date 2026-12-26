@@ -26,7 +26,6 @@ mod home_transfer;
 mod location;
 mod principal;
 mod recovery;
-mod runtime;
 mod verification;
 mod verification_input;
 mod workspace;
@@ -117,16 +116,8 @@ pub use approval::{
     evaluate_execution_authorization,
 };
 pub use checkpoint::{
-    CheckpointAttribution, CheckpointFileMode, CheckpointFileModeError, CheckpointId,
-    CheckpointIdParseError, CheckpointObservedPathState, CheckpointPathState,
-    CheckpointRestoreAttribution, CheckpointRestoreFailureCode, CheckpointRestoreFence,
-    CheckpointRestoreId, CheckpointRestoreIdParseError, CheckpointRestoreRevision,
-    CheckpointRestoreRevisionError, CheckpointRestoreState, CheckpointRestoreTimestamps,
-    CheckpointRestoreTransitionError, CheckpointRevision, CheckpointRevisionError,
-    CheckpointSnapshots, CheckpointState, CheckpointTimestamps, CheckpointTransitionError,
-    GitBlobId, GitCommitId, GitObjectFormat, GitObjectId, GitObjectIdParseError,
-    RegisteredCheckpoint, RegisteredCheckpointRestore, RestoreEffect, RestorePlan,
-    RestorePlanError, plan_restore,
+    CheckpointFileMode, CheckpointFileModeError, CheckpointId, CheckpointIdParseError, GitBlobId,
+    GitCommitId, GitObjectFormat, GitObjectId, GitObjectIdParseError,
 };
 pub use coordinator::{
     ActivityCoordinatorActor, ActivityCoordinatorBinding, ActivityCoordinatorRevision,
@@ -190,15 +181,13 @@ pub use execution_admission::{
     OrchestrationIssuerId, OrchestrationIssuerIdParseError,
 };
 pub use filesystem::{
-    BeginFileMutation, BeginFileMutationError, BeginFileMutationResult, BeginFileMutationStatus,
     ChangeSetAttribution, ChangeSetId, ChangeSetIdParseError, ChangeSetRevision,
-    ChangeSetRevisionError, ChangeSetState, ChangeSetTimestamps, CompleteFileMutation,
-    FailFileMutation, FileByteCount, FileContentHash, FileContentHashParseError, FileEntryKind,
-    FileMutationFailureCode, FileMutationId, FileMutationIdParseError, FileMutationIdentity,
-    FileMutationKind, FileMutationPlan, FileMutationRecord, FileMutationRevision,
-    FileMutationRevisionError, FileMutationScope, FilePathState, FilePrecondition,
-    MAX_SOURCE_PATCH_BYTES, MAX_WORKSPACE_RELATIVE_PATH_BYTES, RegisteredChangeSet,
-    RegisteredFileMutation, WorkspaceRelativePath, WorkspaceRelativePathError,
+    ChangeSetRevisionError, ChangeSetState, ChangeSetTimestamps, FileByteCount, FileContentHash,
+    FileContentHashParseError, FileEntryKind, FileMutationFailureCode, FileMutationId,
+    FileMutationIdParseError, FileMutationIdentity, FileMutationKind, FileMutationPlan,
+    FileMutationRecord, FileMutationRevision, FileMutationRevisionError, FilePathState,
+    FilePrecondition, MAX_SOURCE_PATCH_BYTES, MAX_WORKSPACE_RELATIVE_PATH_BYTES,
+    RegisteredChangeSet, RegisteredFileMutation, WorkspaceRelativePath, WorkspaceRelativePathError,
 };
 pub use generated_command::{
     GeneratedArtifactKind, GeneratedPackageManifest, ProjectCommandCatalogFingerprint,
@@ -240,10 +229,6 @@ pub use recovery::{
     ReleaseRecoveryLease, RenewRecoveryLease, decide_recovery_lease_claim,
     decide_recovery_lease_release, decide_recovery_lease_renew,
 };
-pub use runtime::{
-    RuntimeCommand, RuntimeEvent, RuntimeFailureCode, RuntimeGeneration, RuntimeLifecycle,
-    RuntimePhase, RuntimeProjection, RuntimeTransitionError,
-};
 pub use verification::{
     MAX_VERIFICATION_PROJECTION_ENTRIES, VerificationInputEvidence, VerificationInputEvidenceError,
     VerificationOutputAccumulator, VerificationOutputAuditError, VerificationOutputFingerprint,
@@ -276,13 +261,12 @@ pub use workspace::{
     decide_close_activity, decide_renew_activity_lease, decide_workspace_root,
 };
 pub use writer_lease::{
-    AcquireWriterLease, ChangeSetProducer, MAX_WRITER_LEASE_DURATION_MILLIS,
-    MAX_WRITER_LEASE_SCOPE_ENTRIES, MIN_WRITER_LEASE_DURATION_MILLIS, ReleaseWriterLease,
-    RenewWriterLease, SourceWriteAuthority, WriterLease, WriterLeaseDurationError,
-    WriterLeaseDurationMillis, WriterLeaseError, WriterLeaseId, WriterLeaseIdParseError,
-    WriterLeaseRevision, WriterLeaseRevisionError, WriterLeaseScope, WriterLeaseScopeEntry,
-    WriterLeaseScopeError, WriterLeaseScopeKind, WriterLeaseState, WriterLeaseStatus,
-    WriterLeaseTransitionError,
+    AcquireWriterLease, MAX_WRITER_LEASE_DURATION_MILLIS, MAX_WRITER_LEASE_SCOPE_ENTRIES,
+    MIN_WRITER_LEASE_DURATION_MILLIS, ReleaseWriterLease, RenewWriterLease, SourceWriteAuthority,
+    WriterLease, WriterLeaseDurationError, WriterLeaseDurationMillis, WriterLeaseError,
+    WriterLeaseId, WriterLeaseIdParseError, WriterLeaseRevision, WriterLeaseRevisionError,
+    WriterLeaseScope, WriterLeaseScopeEntry, WriterLeaseScopeError, WriterLeaseScopeKind,
+    WriterLeaseState, WriterLeaseStatus, WriterLeaseTransitionError,
 };
 
 pub use dag_run::{

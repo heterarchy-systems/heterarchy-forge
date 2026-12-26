@@ -92,7 +92,7 @@ fn install_test_rust_ci_capability(
     fixture.execution = ForgeExecutionCoordinator::start_with_rust_ci_capability(
         fixture.client.clone(),
         2,
-        Some(capability),
+        forge_control::RustCiRuntimeMode::enabled(capability),
     )?;
     fixture.approval =
         ForgeApprovalCoordinator::start(fixture.client.clone(), fixture.execution.client())?;
@@ -144,9 +144,9 @@ fn approved_execution(fixture: &Fixture) -> Result<ExecutionId, Box<dyn std::err
             fixture.runtime_instance_id,
             resolved.request().clone(),
             project_evidence,
+            authority,
         )?
-        .with_goal_node(fixture.attribution)
-        .with_agent_authority(authority),
+        .with_goal_node(fixture.attribution),
     )?;
     assert_eq!(
         submitted.status(),
@@ -437,8 +437,15 @@ async fn real_http_legacy_completed_node_rows_migrate_without_receipt_backfill()
     let layout = WorkspaceStateLayout::inspect_existing(&fixture.workspace_root)?
         .ok_or("fixture Workspace layout is missing")?;
     let observed_at = timestamp_now()?;
-    let _old_handoff = forge_workspace::complete_and_handoff_node_workspace(
+    let node_worktrees_root = fixture
+        .workspace_root
+        .parent()
+        .ok_or("fixture workspace root missing parent")?
+        .join("node-worktrees");
+    let _old_handoff = forge_workspace::complete_and_handoff_node_workspace_in(
         &layout,
+        &node_worktrees_root,
+        fixture.scope.workspace_id(),
         fixture.attribution.goal_id(),
         fixture.attribution.dag_revision(),
         fixture.attribution.node_id(),

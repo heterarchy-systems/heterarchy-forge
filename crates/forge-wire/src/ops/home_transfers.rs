@@ -95,21 +95,5 @@ pub fn request_json(request: &HomeTransferSourceRequest) -> Value {
 }
 
 pub fn principal_json(principal: AuthenticatedPrincipal) -> Value {
-    match principal {
-        AuthenticatedPrincipal::TrustedStdio => json!({
-            "kind": "trusted_stdio",
-            "token_id": null,
-            "grant_id": null,
-        }),
-        AuthenticatedPrincipal::DirectToken(token) => json!({
-            "kind": "direct_token",
-            "token_id": token.into_uuid(),
-            "grant_id": null,
-        }),
-        AuthenticatedPrincipal::OAuthGrant(grant) => json!({
-            "kind": "oauth_grant",
-            "token_id": null,
-            "grant_id": grant.into_uuid(),
-        }),
-    }
+    super::encode_principal_json(principal)
 }

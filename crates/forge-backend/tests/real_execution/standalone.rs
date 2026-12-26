@@ -81,6 +81,7 @@ async fn run_cross_process(
         .wait_for_endpoint(STARTUP_TIMEOUT, parse_session_endpoint)
         .await?;
 
+    let worktree_ns = PathBuf::from(format!("/var/tmp/forge-standalone-wt-{}", Uuid::now_v7()));
     let config = json!({
         "listen": "127.0.0.1:0",
         "registry_path": fixture.root.join("registry.sqlite3"),
@@ -89,8 +90,11 @@ async fn run_cross_process(
         "destination_id": destination_id,
         "api_bearer_file": api_secret_path,
         "product_cache_root": fixture.root.join("product-cache"),
+        "node_worktrees_root": worktree_ns.join("node-worktrees"),
+        "dag_run_worktrees_root": worktree_ns.join("dag-run-worktrees"),
         "session_authority": session_address,
         "session_bearer_file": session_secret_path,
+        "rust_ci": { "mode": "disabled" },
     });
     write_private_file(&config_path, serde_json::to_string(&config)?.as_bytes())?;
 

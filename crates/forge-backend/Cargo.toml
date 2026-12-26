@@ -33,4 +33,6 @@ uuid.workspace = true
 workspace = true
 
 [dev-dependencies]
+forge-control = { path = "../forge-control", features = ["test-support"] }
+forge-domain = { path = "../forge-domain", features = ["test-support"] }
 rusqlite.workspace = true

@@ -11,7 +11,6 @@ blake3.workspace = true
 forge-domain = { path = "../forge-domain" }
 forge-wire = { path = "../forge-wire" }
 rustix.workspace = true
-similar.workspace = true
 thiserror.workspace = true
 zstd.workspace = true
 

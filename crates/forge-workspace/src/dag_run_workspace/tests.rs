@@ -78,8 +78,8 @@ impl DagRunWorkspaceTestHarness {
     ) -> Result<DagRunWorkspaceReceipt, DagRunWorkspaceError> {
         provision_dag_run_member_workspace_in(
             &self.layout,
-            Some(&self.non_ssd_worktree_root),
-            Some(self.workspace_id),
+            &self.non_ssd_worktree_root,
+            self.workspace_id,
             self.dag_run_id,
             member_id,
             mode,
@@ -133,8 +133,8 @@ fn external_worktree_root_forbids_rustbuild_ssd_symlinks_and_workspace_nesting()
     // 1. Explicit /Volumes/256.SSD/RustBuild root is rejected fail-closed.
     let ssd_err = provision_dag_run_member_workspace_in(
         &harness.layout,
-        Some(Path::new("/Volumes/256.SSD/RustBuild/forbidden-dag-run")),
-        Some(harness.workspace_id),
+        Path::new("/Volumes/256.SSD/RustBuild/forbidden-dag-run"),
+        harness.workspace_id,
         harness.dag_run_id,
         verifier,
         DagRunWorkspaceMode::Share,
@@ -151,8 +151,8 @@ fn external_worktree_root_forbids_rustbuild_ssd_symlinks_and_workspace_nesting()
     symlink(Path::new("/Volumes/256.SSD/RustBuild"), &link_root)?;
     let symlink_err = provision_dag_run_member_workspace_in(
         &harness.layout,
-        Some(&link_root),
-        Some(harness.workspace_id),
+        &link_root,
+        harness.workspace_id,
         harness.dag_run_id,
         verifier,
         DagRunWorkspaceMode::Share,
@@ -173,8 +173,8 @@ fn external_worktree_root_forbids_rustbuild_ssd_symlinks_and_workspace_nesting()
     let nested_root = non_ssd_ws.join("nested-worktrees");
     let nested_err = provision_dag_run_member_workspace_in(
         &non_ssd_layout,
-        Some(&nested_root),
-        Some(harness.workspace_id),
+        &nested_root,
+        harness.workspace_id,
         harness.dag_run_id,
         verifier,
         DagRunWorkspaceMode::Share,
@@ -321,8 +321,8 @@ fn parallel_share_and_branch_three_way_merge_convergence_and_preimage_cas_settle
 
     purge_dag_run_workspaces(
         &harness.layout,
-        Some(&harness.non_ssd_worktree_root),
-        Some(harness.workspace_id),
+        &harness.non_ssd_worktree_root,
+        harness.workspace_id,
         harness.dag_run_id,
     )?;
     assert!(!dag_run_metadata_dir(&harness.layout, harness.dag_run_id).exists());
@@ -379,7 +379,7 @@ fn verify_preimage_cas_and_settlement(
         "dag-run-settle-1",
         harness.dag_run_id,
         converged_commit_oid,
-        Some(converged_diff_digest),
+        converged_diff_digest,
         TimestampMillis::new(3_000)?,
     );
     assert!(matches!(
@@ -397,7 +397,7 @@ fn verify_preimage_cas_and_settlement(
         "dag-run-settle-1",
         harness.dag_run_id,
         converged_commit_oid,
-        Some(converged_diff_digest),
+        converged_diff_digest,
         TimestampMillis::new(3_500)?,
     )?;
     assert_eq!(receipt.state(), SettlementJournalState::Applied);

@@ -510,10 +510,6 @@ impl ActivityPresenceSnapshot {
         &self.participants
     }
 
-    pub const fn participant_count(&self) -> u32 {
-        self.counts.total()
-    }
-
     pub const fn counts(&self) -> PresenceCounts {
         self.counts
     }

@@ -40,18 +40,16 @@ pub use dag_run_workspace::{
     inspect_dag_run_candidate_admission, inspect_dag_run_candidate_settlement,
     inspect_dag_run_member_workspace, inspect_dag_run_scoped_source, inspect_dag_run_settlement,
     is_forbidden_ssd_worktree_path, prepare_dag_run_candidate_settlement,
-    prepare_dag_run_member_candidate, provision_dag_run_member_workspace,
-    provision_dag_run_member_workspace_in, provision_dag_run_member_workspace_scoped_in,
-    publish_dag_run_candidate_settlement, publish_dag_run_member_candidate,
-    purge_dag_run_workspaces, settle_dag_run_workspace, verify_dag_run_scoped_source_unchanged,
+    prepare_dag_run_member_candidate, provision_dag_run_member_workspace_in,
+    provision_dag_run_member_workspace_scoped_in, publish_dag_run_candidate_settlement,
+    publish_dag_run_member_candidate, purge_dag_run_workspaces, settle_dag_run_workspace,
+    verify_dag_run_scoped_source_unchanged,
 };
 pub use diff_artifact::{
     DIFF_REDACTION_POLICY_VERSION, DIFF_RENDERER_VERSION, DIFF_ZSTD_LEVEL,
     DiffArtifactDeleteStatus, DiffArtifactExpectation, DiffArtifactInventory,
-    DiffArtifactOperation, DiffArtifactStore, DiffArtifactStoreError, DiffRenderError,
-    MAX_DIFF_COMPRESSED_BYTES, MAX_DIFF_RENDERED_BYTES, MAX_DIFF_SOURCE_LINES,
-    PublishedDiffArtifact, RenderedDiffEvidence, RenderedTextDiff, StagedDiffArtifact,
-    diff_path_label, render_diff_evidence,
+    DiffArtifactOperation, DiffArtifactStore, DiffArtifactStoreError, MAX_DIFF_COMPRESSED_BYTES,
+    MAX_DIFF_RENDERED_BYTES, MAX_DIFF_SOURCE_LINES, diff_path_label,
 };
 pub use discovery::{
     WorkspaceCandidate, WorkspaceCandidateKey, WorkspaceCandidateKind, WorkspaceDiscovery,
@@ -59,26 +57,17 @@ pub use discovery::{
     WorkspaceDiscoveryReason, WorkspaceKeyResolveError, WorkspaceLocator, WorkspaceLocatorError,
     WorkspaceResolveError, WorkspaceSelector, WorkspaceSelectorError, WorkspaceSignals,
 };
-pub use git_safety::{
-    CheckpointSide, FORGE_GIT_PROGRAM, GIT_CHECKPOINT_MAX_FILE_BYTES,
-    GIT_CHECKPOINT_MAX_OUTPUT_BYTES, GIT_CHECKPOINT_OBJECT_VERIFY_MAX,
-    GIT_CHECKPOINT_REF_INVENTORY_MAX, GIT_CHECKPOINT_REF_PREFIX, GitCheckpointAdapter,
-    GitCheckpointObjectExpectation, GitCheckpointObjectVerification,
-    GitCheckpointObjectVerificationStatus, GitCheckpointRefInventory,
-    GitCheckpointRefInventoryEntry, GitCheckpointRefInventoryLimit, GitCheckpointStore,
-    GitCheckpointStoreIntegrity, GitRetainedSnapshot, GitSafetyError,
-};
+pub use git_safety::{CheckpointSide, FORGE_GIT_PROGRAM, GitCheckpointStore, GitSafetyError};
 pub use node_workspace::{
     DagSettlementJournalState, DagSettlementReceipt, MAX_NODE_WORKSPACE_MANIFEST_DELTA_PATHS,
     NodeWorkspaceCandidateReceipt, NodeWorkspaceCompletedState, NodeWorkspaceCompletionReceipt,
     NodeWorkspaceError, NodeWorkspaceManifestDelta, NodeWorkspaceManifestFileChange,
     NodeWorkspaceManifestFileState, NodeWorkspaceReceipt, NodeWorkspaceWriteScopeCheck,
-    checkout_node_workspace_candidate_to_dir, complete_and_handoff_node_workspace,
-    complete_and_handoff_node_workspace_in, handoff_verified_node_downstreams_in,
-    inspect_dag_settlement, inspect_node_workspace, inspect_node_workspace_candidate_delta,
-    inspect_node_workspace_manifest_delta, promote_verified_candidate_manifest_in,
-    provision_node_workspace, provision_node_workspace_in, purge_goal_node_workspaces,
-    seal_node_workspace_candidate_in, settle_dag_revision_workspace,
+    checkout_node_workspace_candidate_to_dir, complete_and_handoff_node_workspace_in,
+    handoff_verified_node_downstreams_in, inspect_dag_settlement, inspect_node_workspace,
+    inspect_node_workspace_candidate_delta, inspect_node_workspace_manifest_delta,
+    promote_verified_candidate_manifest_in, provision_node_workspace_in,
+    purge_goal_node_workspaces, seal_node_workspace_candidate_in, settle_dag_revision_workspace,
     validate_node_workspace_candidate_write_scope, verify_dag_revision_settled,
 };
 pub use root_fingerprint::{

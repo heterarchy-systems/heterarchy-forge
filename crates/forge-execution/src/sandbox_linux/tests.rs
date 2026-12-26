@@ -155,14 +155,15 @@ fn verification_mounts_exact_runtime_and_output_without_live_workspace() -> Test
     fs::create_dir(&source)?;
     fs::write(source.join("input.txt"), b"frozen")?;
     fs::write(root.join("live.txt"), b"live-must-stay-hidden")?;
-    let profile = LinuxSandboxProfile::for_verification_launch(
+    let profile = LinuxSandboxProfile::for_spec(
         &layout,
-        &source,
-        ExecutionLaunchKind::RustCiGeneratedPackage,
-        &capability,
-        &runtime,
-        Some(&output),
-        Some(Path::new("/usr/bin/true")),
+        crate::sandbox::SandboxLaunchSpec::RustCiGeneratedPackage {
+            capability: &capability,
+            runtime: &runtime,
+            output: &output,
+            cloudflared: Path::new("/usr/bin/true"),
+            verification_source: Some(&source),
+        },
     )?;
     let script = "set -eu; test \"$(cat \"$1/input.txt\")\" = frozen; if cat \"$2/live.txt\" 2>/dev/null; then exit 17; fi; shift 2; for directory in \"$@\"; do printf persisted > \"$directory/probe\"; done";
     let outcome = Command::new(BWRAP_PATH)
@@ -299,15 +300,22 @@ fn verification_runs_real_cargo_and_persists_only_exact_execution_output() -> Te
         let source = runtime.execution_root().join("verification-source");
         prepare_cargo_probe_source(&source)?;
         let generated = kind == ExecutionLaunchKind::RustCiGeneratedPackage;
-        let profile = LinuxSandboxProfile::for_verification_launch(
-            &layout,
-            &source,
-            kind,
-            &capability,
-            &runtime,
-            generated.then_some(&output),
-            generated.then_some(Path::new("/usr/bin/true")),
-        )?;
+        let spec = if generated {
+            crate::sandbox::SandboxLaunchSpec::RustCiGeneratedPackage {
+                capability: &capability,
+                runtime: &runtime,
+                output: &output,
+                cloudflared: Path::new("/usr/bin/true"),
+                verification_source: Some(&source),
+            }
+        } else {
+            crate::sandbox::SandboxLaunchSpec::RustCi {
+                capability: &capability,
+                runtime: &runtime,
+                verification_source: Some(&source),
+            }
+        };
+        let profile = LinuxSandboxProfile::for_spec(&layout, spec)?;
         compile_cargo_probe(&profile, &source, &capability, &runtime)?;
         let compiled = runtime.target_dir().join("debug/confinement-proof");
         let retained = if generated {

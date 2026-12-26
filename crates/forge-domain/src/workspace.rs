@@ -424,10 +424,6 @@ impl ActivityProjection {
         &self.activity
     }
 
-    pub const fn into_activity(self) -> RegisteredActivity {
-        self.activity
-    }
-
     pub const fn liveness(&self) -> ActivityLiveness {
         self.liveness
     }

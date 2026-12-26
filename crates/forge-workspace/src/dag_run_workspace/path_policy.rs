@@ -12,39 +12,25 @@ use super::DagRunWorkspaceError;
 use crate::ExistingWorkspaceStateLayout;
 use crate::dag_git_store::{WORKTREE_DIR_NAME, resolve_workspace_scope_segment};
 
-const DEFAULT_DAG_RUN_WORKTREES_SUBDIR: &str = "heterarchy-forge-dag-run-worktrees";
 const FORBIDDEN_SSD_COMPONENTS: [&str; 3] = ["Volumes", "256.SSD", "RustBuild"];
 const MAX_SYMLINK_HOPS: usize = 40;
 
 pub(super) fn resolve_dag_run_scope_dir(
     layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: Option<&Path>,
-    workspace_id: Option<WorkspaceId>,
+    external_worktrees_root: &Path,
+    workspace_id: WorkspaceId,
 ) -> Result<PathBuf, DagRunWorkspaceError> {
-    let base_root = if let Some(root) = external_worktrees_root {
-        validate_external_worktree_root(root, layout.workspace_root())?;
-        root.to_path_buf()
-    } else {
-        let ambient_tmp = std::env::temp_dir();
-        let safe_base = if is_forbidden_ssd_path(&ambient_tmp) {
-            PathBuf::from("/var/tmp")
-        } else {
-            ambient_tmp
-        };
-        let candidate = safe_base.join(DEFAULT_DAG_RUN_WORKTREES_SUBDIR);
-        validate_external_worktree_root(&candidate, layout.workspace_root())?;
-        candidate
-    };
-    let scope_segment = resolve_workspace_scope_segment(layout, workspace_id)?;
-    let scope_dir = base_root.join(scope_segment);
+    validate_external_worktree_root(external_worktrees_root, layout.workspace_root())?;
+    let scope_segment = resolve_workspace_scope_segment(workspace_id);
+    let scope_dir = external_worktrees_root.join(scope_segment);
     validate_external_worktree_path(&scope_dir, layout.workspace_root())?;
     Ok(scope_dir)
 }
 
 pub(super) fn resolve_dag_run_external_worktree_path(
     layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: Option<&Path>,
-    workspace_id: Option<WorkspaceId>,
+    external_worktrees_root: &Path,
+    workspace_id: WorkspaceId,
     dag_run_id: DagRunId,
     member_id: DagRunMemberId,
 ) -> Result<PathBuf, DagRunWorkspaceError> {

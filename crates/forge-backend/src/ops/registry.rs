@@ -370,9 +370,7 @@ pub(super) fn execute_verification_projection(
 ) -> Result<Value, ForgeError> {
     use forge_domain::{VerificationProjectionState, VerificationRunDisposition};
     let projection = client
-        .submit_verification_projection(scope.clone())
-        .map_err(|error| super::forge_error_of_client(&error))?
-        .recv()
+        .verification_projection(scope.clone())
         .map_err(|error| super::forge_error_of_client(&error))?;
     let entries = projection
         .entries()

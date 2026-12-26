@@ -1,18 +1,6 @@
-//! Representative-load measurement suite for the pure backend (GLM
-//! pure-backend lane, G3 산출물 4).
-//!
-//! Every scenario drives a REAL composition (registry + control worker +
-//! coordinators + a real loopback listener + real SQLite reads/writes) and
-//! RECORDS measured distributions. Nothing asserts an absolute performance
-//! number: the only assertions are structural (typed replies, durable
-//! budget constants, fencing outcomes) plus one hang-detector ceiling.
-//! Machine context and peak-RSS sampling are printed alongside the raw
-//! numbers so every figure carries its provenance. Run explicitly:
-//!
-//! ```text
-//! cargo test --locked -p forge-backend --test pure_backend_load \
-//!   -- --ignored --nocapture
-//! ```
+//! Representative-load measurement suite over a real pure-backend composition
+//! (`cargo test --locked -p forge-backend --test pure_backend_load -- --ignored --nocapture`).
+//! Asserts structural invariants and hang ceilings while printing measured distributions.
 
 use std::fs;
 use std::net::SocketAddr;
@@ -168,7 +156,7 @@ fn prepare_workspace(
     );
     drop(WorkspaceStore::open(&layout, &establish)?);
     drop(locations);
-    let control = ForgeControl::new(GlobalRegistry::open(registry_path)?);
+    let control = ForgeControl::for_test(GlobalRegistry::open(registry_path)?);
     let located = control
         .workspace_discover(location_id, forge_domain::LocationRevision::INITIAL)?
         .into_iter()
@@ -407,8 +395,9 @@ async fn build_fixture(sse_poll: Duration) -> Result<LoadFixture, Box<dyn std::e
             AgentSessionId::from_uuid(Uuid::nil()),
         ),
     };
-    let (client, worker) =
-        ForgeControlWorker::start(ForgeControl::new(GlobalRegistry::open(&registry_path)?))?;
+    let (client, worker) = ForgeControlWorker::start(ForgeControl::for_test(
+        GlobalRegistry::open(&registry_path)?,
+    ))?;
     let runtime_instance_id = RuntimeInstanceId::from_uuid(Uuid::now_v7());
     open_and_bind_workspace(
         &client,
@@ -420,7 +409,7 @@ async fn build_fixture(sse_poll: Duration) -> Result<LoadFixture, Box<dyn std::e
     let execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;
     let approval = ForgeApprovalCoordinator::start(client.clone(), execution.client())?;
     let (activity_leases, _lease_worker) = ForgeControlWorker::start_activity_lease(
-        ForgeControl::new(GlobalRegistry::open_existing(&registry_path)?),
+        ForgeControl::for_test(GlobalRegistry::open_existing(&registry_path)?),
     )?;
     let execution_client = execution.client();
     let approval_client = approval.client();

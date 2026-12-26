@@ -9,12 +9,12 @@ use forge_domain::{
     ExecutionCompletionStatus, ExecutionId, ExecutionKind, ExecutionLimits, ExecutionOutputLimit,
     ExecutionPermissions, ExecutionProgram, ExecutionRequest, ExecutionRequestDigest,
     ExecutionTimeoutMillis, FileContentHash, ProjectCommandCatalogFingerprint, ProjectCommandClass,
-    RegisteredExecution, VerificationInputId, WorkspaceId, WorkspaceRelativePath,
+    RegisteredExecution, VerificationInputId, WorkspaceRelativePath,
 };
 use forge_execution::{
     PACKAGE_V_COMMAND_ID, PACKAGE_V_MANIFEST_NAME, PACKAGE_V_SUBCOMMAND,
-    PackageVExecutableCapability, PackageVExecutableError, VerificationTimeoutDecision,
-    VerificationTimeoutError, VerificationTimeoutPolicy,
+    PackageVExecutableCapability, PackageVExecutableError, VerificationTimeoutError,
+    VerificationTimeoutPolicy,
 };
 use forge_workspace::{
     MAX_FILE_READ_BYTES, PublishedVerificationInput, VerificationInputError,
@@ -483,20 +483,6 @@ impl ForgeControl {
         )
     }
 
-    /// Re-read and resolve one exact command identity before creating its
-    /// structured execution request.  This keeps command discovery and
-    /// process authority on the server side instead of trusting a stale or
-    /// caller-constructed descriptor.
-    pub fn project_command_execution_request(
-        &self,
-        request: &ProjectCommandListRequest,
-        command_id: &ProjectCommandId,
-        execution_id: ExecutionId,
-    ) -> Result<ExecutionRequest, ControlError> {
-        self.project_command_list(request)?
-            .to_execution_request(command_id, execution_id)
-    }
-
     /// Re-discover a command and require the exact catalog snapshot observed
     /// by the caller. This is the stale fence for server-owned descriptors;
     /// it does not accept caller-supplied argv or an output root.
@@ -512,112 +498,6 @@ impl ForgeControl {
             return Err(ControlError::new(ControlErrorCode::CommandCatalogChanged));
         }
         snapshot.resolve_execution(command_id, execution_id)
-    }
-
-    /// Query the current adaptive timeout decision for a cataloged verification
-    /// command in the requested workspace without mutating the rolling window.
-    pub fn verification_timeout_decision(
-        &self,
-        request: &ProjectCommandListRequest,
-        command_id: &ProjectCommandId,
-    ) -> Result<VerificationTimeoutDecision, ControlError> {
-        let snapshot = self.project_command_list(request)?;
-        let catalog = snapshot.verification_catalog_ids()?;
-        let policy = self
-            .verification_timeouts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        policy
-            .resolve_timeout_with_catalog(
-                request.scope.workspace_id(),
-                command_id.as_str(),
-                &catalog,
-            )
-            .map_err(map_verification_timeout_error)
-    }
-
-    /// Record a successful verification duration for a freshly verified cataloged
-    /// verification command and return the updated adaptive timeout decision.
-    pub fn record_verification_success(
-        &self,
-        request: &ProjectCommandListRequest,
-        command_id: &ProjectCommandId,
-        duration_ms: u64,
-    ) -> Result<VerificationTimeoutDecision, ControlError> {
-        let snapshot = self.project_command_list(request)?;
-        self.record_cataloged_verification_duration(
-            request.scope.workspace_id(),
-            command_id,
-            snapshot.commands(),
-            duration_ms,
-        )
-    }
-
-    /// Record a successful verification duration against an already discovered
-    /// workspace command catalog (`ProjectCommandClass::Verify` only).
-    pub fn record_cataloged_verification_duration(
-        &self,
-        workspace_id: WorkspaceId,
-        command_id: &ProjectCommandId,
-        catalog: &[DiscoveredProjectCommand],
-        duration_ms: u64,
-    ) -> Result<VerificationTimeoutDecision, ControlError> {
-        let catalog_ids = catalog
-            .iter()
-            .filter(|command| command.class() == ProjectCommandClass::Verify)
-            .map(|command| {
-                ExecutionCommandId::new(command.id().as_str().to_owned())
-                    .map_err(|source| ControlError::with_source(ControlErrorCode::Internal, source))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut policy = self
-            .verification_timeouts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        policy
-            .record_success_with_catalog(
-                workspace_id,
-                command_id.as_str(),
-                &catalog_ids,
-                duration_ms,
-            )
-            .map_err(map_verification_timeout_error)
-    }
-
-    /// Resolve a cataloged verification command with the control service's live
-    /// adaptive timeout policy (`120s` cold-start `<3` samples; `clamp(3*p95, 60s, 600s)`).
-    pub fn resolve_adaptive_verification_execution(
-        &self,
-        request: &ProjectCommandListRequest,
-        command_id: &ProjectCommandId,
-        execution_id: ExecutionId,
-    ) -> Result<ResolvedProjectCommandExecution, ControlError> {
-        let snapshot = self.project_command_list(request)?;
-        let policy = self
-            .verification_timeouts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        snapshot.resolve_verification_execution(command_id, execution_id, &policy)
-    }
-
-    /// Resolve a cataloged verification command with both catalog fingerprint
-    /// staleness fencing and adaptive timeout calculation.
-    pub fn resolve_adaptive_verification_execution_fenced(
-        &self,
-        request: &ProjectCommandListRequest,
-        command_id: &ProjectCommandId,
-        expected_fingerprint: ProjectCommandCatalogFingerprint,
-        execution_id: ExecutionId,
-    ) -> Result<ResolvedProjectCommandExecution, ControlError> {
-        let snapshot = self.project_command_list(request)?;
-        if !snapshot.matches_fingerprint(expected_fingerprint) {
-            return Err(ControlError::new(ControlErrorCode::CommandCatalogChanged));
-        }
-        let policy = self
-            .verification_timeouts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        snapshot.resolve_verification_execution(command_id, execution_id, &policy)
     }
 
     /// Observe a durably completed execution and record its duration into the
@@ -883,37 +763,19 @@ fn discover_make_commands_with_capability(
     Ok(commands)
 }
 
-#[cfg(test)]
-fn catalog_fingerprint(
-    makefile: &[u8],
-    commands: &[DiscoveredProjectCommand],
-) -> ProjectCommandCatalogFingerprint {
-    catalog_fingerprint_inner(makefile, commands, None)
-}
-
 fn catalog_fingerprint_with_capability(
     makefile: &[u8],
     commands: &[DiscoveredProjectCommand],
     capability: &PackageVExecutableCapability,
 ) -> ProjectCommandCatalogFingerprint {
-    catalog_fingerprint_inner(makefile, commands, Some(capability))
-}
-
-fn catalog_fingerprint_inner(
-    makefile: &[u8],
-    commands: &[DiscoveredProjectCommand],
-    capability: Option<&PackageVExecutableCapability>,
-) -> ProjectCommandCatalogFingerprint {
     let mut hasher = blake3::Hasher::new();
     hash_field(&mut hasher, b"domain", CATALOG_FINGERPRINT_DOMAIN);
     hash_field(&mut hasher, b"makefile", makefile);
-    if let Some(capability) = capability {
-        hash_field(
-            &mut hasher,
-            b"package-v-capability",
-            &capability.catalog_bytes(),
-        );
-    }
+    hash_field(
+        &mut hasher,
+        b"package-v-capability",
+        &capability.catalog_bytes(),
+    );
     hash_field(
         &mut hasher,
         b"command-count",
@@ -1066,7 +928,7 @@ mod tests {
     use super::{
         DiscoveredProjectCommand, MAX_PROJECT_COMMAND_ID_BYTES, PACKAGE_V_COMMAND_ID,
         ProjectCommandId, ProjectCommandIdError, ProjectCommandListResult, RUST_CI_PROGRAM,
-        catalog_fingerprint, discover_make_commands, has_make_target,
+        catalog_fingerprint_with_capability, discover_make_commands, has_make_target,
         is_exact_research_package_request, is_exact_rust_generated_package_request,
         is_exact_rust_verify_request, map_verification_input_error,
     };
@@ -1089,11 +951,12 @@ mod tests {
             WorkspaceRevision::INITIAL,
             locator,
         );
+        let capability = PackageVExecutableCapability::prepare_current()?;
         let commands = vec![DiscoveredProjectCommand::make_verify("ci")?];
         Ok(ProjectCommandListResult {
             scope,
             activity_id: ActivityId::from_uuid(id(3)),
-            fingerprint: catalog_fingerprint(b"ci:\n", &commands),
+            fingerprint: catalog_fingerprint_with_capability(b"ci:\n", &commands, &capability),
             commands,
         })
     }
@@ -1230,9 +1093,15 @@ mod tests {
     #[test]
     fn package_request_is_exact_and_catalog_fingerprint_fences_staleness()
     -> Result<(), Box<dyn std::error::Error>> {
+        let capability = PackageVExecutableCapability::prepare_current()?;
         let commands = discover_make_commands("package:\n\tcargo xtask package\n")?;
-        let fingerprint = catalog_fingerprint(b"package:\n\tcargo xtask package\n", &commands);
-        let changed = catalog_fingerprint(b"package:\n\t@false\n", &commands);
+        let fingerprint = catalog_fingerprint_with_capability(
+            b"package:\n\tcargo xtask package\n",
+            &commands,
+            &capability,
+        );
+        let changed =
+            catalog_fingerprint_with_capability(b"package:\n\t@false\n", &commands, &capability);
         assert_ne!(fingerprint, changed);
 
         let mut snapshot = command_snapshot()?;
@@ -1332,10 +1201,12 @@ mod tests {
         let commands = discover_make_commands(
             "ci:\n\t@echo ci\ntest:\n\t@echo test\npackage:\n\t@echo pkg\n",
         )?;
+        let capability = PackageVExecutableCapability::prepare_current()?;
         let mut snapshot = command_snapshot()?;
-        snapshot.fingerprint = catalog_fingerprint(
+        snapshot.fingerprint = catalog_fingerprint_with_capability(
             b"ci:\n\t@echo ci\ntest:\n\t@echo test\npackage:\n\t@echo pkg\n",
             &commands,
+            &capability,
         );
         snapshot.commands = commands;
         let ws = snapshot.scope().workspace_id();
@@ -1528,11 +1399,16 @@ mod tests {
         let _guard = TempDirGuard(temp_dir.clone());
 
         let registry = forge_persistence::GlobalRegistry::open(temp_dir.join("registry.sqlite3"))?;
-        let control = crate::ForgeControl::new(registry);
+        let control = crate::ForgeControl::for_test(registry);
         let ws = WorkspaceId::from_uuid(id(0xAA01));
         let act = ActivityId::from_uuid(id(0xAA02));
         let cmd_id = ExecutionCommandId::new("make:ci".to_owned())?;
-        let fp = catalog_fingerprint(b"ci:\n", &[DiscoveredProjectCommand::make_verify("ci")?]);
+        let capability = PackageVExecutableCapability::prepare_current()?;
+        let fp = catalog_fingerprint_with_capability(
+            b"ci:\n",
+            &[DiscoveredProjectCommand::make_verify("ci")?],
+            &capability,
+        );
 
         // Failed exit, timed-out, and GeneratedPackage runs must be ignored.
         for (exec_n, class, status, exit_code, duration_ms) in [

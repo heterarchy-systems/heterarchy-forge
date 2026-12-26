@@ -9,7 +9,9 @@
 
 mod storage;
 mod verification_source;
-pub use storage::{RustCiPreparedStorage, RustCiStorageError, RustCiStorageSelection};
+pub use storage::{
+    RustCiPreparedStorage, RustCiStorageError, RustCiStoragePolicy, RustCiStorageSelection,
+};
 pub(crate) use verification_source::VerificationExecutionSource;
 pub use verification_source::VerificationExecutionSourceError;
 

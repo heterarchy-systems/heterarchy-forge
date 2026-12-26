@@ -191,67 +191,63 @@ impl RecoveryMaintenanceOutcome {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RecoveryMaintenanceEvidence {
+    Recorded {
+        receipt: forge_persistence::RecoveryRunReceipt,
+        reconciled_activities: Vec<RegisteredActivity>,
+        reconciled_executions: Vec<RegisteredExecution>,
+    },
+    Replayed {
+        receipt: forge_persistence::RecoveryRunReceipt,
+    },
+    Busy,
+    ClaimConflict,
+}
+
 /// Report of one explicit leased recovery-maintenance run.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryMaintenanceReport {
     scope: ResolvedWorkspaceScope,
-    outcome: RecoveryMaintenanceOutcome,
     lease: RecoveryMaintenanceLease,
-    reconciled_activities: Vec<RegisteredActivity>,
-    reconciled_executions: Vec<RegisteredExecution>,
-    binding_confirmed: bool,
-    release_uncertain: bool,
-    receipt: Option<forge_persistence::RecoveryRunReceipt>,
-    replayed: bool,
+    evidence: RecoveryMaintenanceEvidence,
 }
 
 impl RecoveryMaintenanceReport {
-    pub(crate) const fn new(
-        scope: ResolvedWorkspaceScope,
-        outcome: RecoveryMaintenanceOutcome,
-        lease: RecoveryMaintenanceLease,
-    ) -> Self {
-        Self {
-            scope,
-            outcome,
-            lease,
-            reconciled_activities: Vec::new(),
-            reconciled_executions: Vec::new(),
-            binding_confirmed: true,
-            release_uncertain: false,
-            receipt: None,
-            replayed: false,
-        }
-    }
-
     pub const fn scope(&self) -> &ResolvedWorkspaceScope {
         &self.scope
     }
 
-    pub fn receipt(&self) -> Option<&forge_persistence::RecoveryRunReceipt> {
-        self.receipt.as_ref()
+    pub const fn receipt(&self) -> Option<&forge_persistence::RecoveryRunReceipt> {
+        match &self.evidence {
+            RecoveryMaintenanceEvidence::Recorded { receipt, .. }
+            | RecoveryMaintenanceEvidence::Replayed { receipt } => Some(receipt),
+            RecoveryMaintenanceEvidence::Busy | RecoveryMaintenanceEvidence::ClaimConflict => None,
+        }
     }
+
     pub const fn replayed(&self) -> bool {
-        self.replayed
+        matches!(self.evidence, RecoveryMaintenanceEvidence::Replayed { .. })
     }
+
     pub fn activity_count(&self) -> usize {
-        self.receipt
-            .as_ref()
-            .map_or(self.reconciled_activities.len(), |receipt| {
-                receipt.activities().len()
-            })
+        self.receipt()
+            .map_or(0, |receipt| receipt.activities().len())
     }
+
     pub fn execution_count(&self) -> usize {
-        self.receipt
-            .as_ref()
-            .map_or(self.reconciled_executions.len(), |receipt| {
-                receipt.executions().len()
-            })
+        self.receipt()
+            .map_or(0, |receipt| receipt.executions().len())
     }
 
     pub const fn outcome(&self) -> RecoveryMaintenanceOutcome {
-        self.outcome
+        match self.evidence {
+            RecoveryMaintenanceEvidence::Recorded { .. }
+            | RecoveryMaintenanceEvidence::Replayed { .. } => RecoveryMaintenanceOutcome::Completed,
+            RecoveryMaintenanceEvidence::Busy => RecoveryMaintenanceOutcome::Busy,
+            RecoveryMaintenanceEvidence::ClaimConflict => RecoveryMaintenanceOutcome::ClaimConflict,
+        }
     }
 
     /// Lease snapshot observed at claim time, or after release when the run
@@ -261,24 +257,42 @@ impl RecoveryMaintenanceReport {
     }
 
     pub fn reconciled_activities(&self) -> Option<&[RegisteredActivity]> {
-        (!self.replayed).then_some(self.reconciled_activities.as_slice())
+        match &self.evidence {
+            RecoveryMaintenanceEvidence::Recorded {
+                reconciled_activities,
+                ..
+            } => Some(reconciled_activities.as_slice()),
+            RecoveryMaintenanceEvidence::Replayed { .. } => None,
+            RecoveryMaintenanceEvidence::Busy | RecoveryMaintenanceEvidence::ClaimConflict => {
+                Some(&[])
+            }
+        }
     }
 
     pub fn reconciled_executions(&self) -> Option<&[RegisteredExecution]> {
-        (!self.replayed).then_some(self.reconciled_executions.as_slice())
+        match &self.evidence {
+            RecoveryMaintenanceEvidence::Recorded {
+                reconciled_executions,
+                ..
+            } => Some(reconciled_executions.as_slice()),
+            RecoveryMaintenanceEvidence::Replayed { .. } => None,
+            RecoveryMaintenanceEvidence::Busy | RecoveryMaintenanceEvidence::ClaimConflict => {
+                Some(&[])
+            }
+        }
     }
 
     /// Whether the Workspace/root binding still matched after classification.
     /// When false, committed classification could not be revalidated and must
     /// be treated as uncertain evidence.
     pub const fn binding_confirmed(&self) -> bool {
-        self.binding_confirmed
+        true
     }
 
     /// Whether lease release could not be confirmed; the bounded TTL then
     /// expires the fence naturally instead of blocking other owners.
     pub const fn release_uncertain(&self) -> bool {
-        self.release_uncertain
+        false
     }
 }
 
@@ -578,33 +592,30 @@ fn report_from_operation(
             receipt,
             activities,
             executions,
-        } => {
-            let mut report = RecoveryMaintenanceReport::new(
-                scope,
-                RecoveryMaintenanceOutcome::Completed,
-                receipt.released_lease().clone(),
-            );
-            report.reconciled_activities = activities;
-            report.reconciled_executions = executions;
-            report.receipt = Some(receipt);
-            report
-        }
-        RecoveryRunOperation::Replay(receipt) => {
-            let mut report = RecoveryMaintenanceReport::new(
-                scope,
-                RecoveryMaintenanceOutcome::Completed,
-                receipt.released_lease().clone(),
-            );
-            report.receipt = Some(receipt);
-            report.replayed = true;
-            report
-        }
-        RecoveryRunOperation::Busy(lease) => {
-            RecoveryMaintenanceReport::new(scope, RecoveryMaintenanceOutcome::Busy, lease)
-        }
-        RecoveryRunOperation::ClaimConflict(lease) => {
-            RecoveryMaintenanceReport::new(scope, RecoveryMaintenanceOutcome::ClaimConflict, lease)
-        }
+        } => RecoveryMaintenanceReport {
+            scope,
+            lease: receipt.released_lease().clone(),
+            evidence: RecoveryMaintenanceEvidence::Recorded {
+                receipt,
+                reconciled_activities: activities,
+                reconciled_executions: executions,
+            },
+        },
+        RecoveryRunOperation::Replay(receipt) => RecoveryMaintenanceReport {
+            scope,
+            lease: receipt.released_lease().clone(),
+            evidence: RecoveryMaintenanceEvidence::Replayed { receipt },
+        },
+        RecoveryRunOperation::Busy(lease) => RecoveryMaintenanceReport {
+            scope,
+            lease,
+            evidence: RecoveryMaintenanceEvidence::Busy,
+        },
+        RecoveryRunOperation::ClaimConflict(lease) => RecoveryMaintenanceReport {
+            scope,
+            lease,
+            evidence: RecoveryMaintenanceEvidence::ClaimConflict,
+        },
     }
 }
 
@@ -671,7 +682,6 @@ fn requested_recovery_lease_duration(
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
     mod atomic_classification;
     #[test]
@@ -797,7 +807,7 @@ mod tests {
         drop(WorkspaceStore::open(&layout, &command)?);
 
         Ok(Fixture {
-            control: ForgeControl::new(GlobalRegistry::open(&registry_path)?),
+            control: ForgeControl::for_test(GlobalRegistry::open(&registry_path)?),
             registry_path,
             root,
             location_id,
@@ -965,7 +975,8 @@ mod tests {
         )?;
         let stale_error = control
             .renew_recovery_maintenance_lease(&scope, &stale_renewal)
-            .expect_err("stale renewal must fail");
+            .err()
+            .ok_or("stale renewal must fail")?;
         assert_eq!(stale_error.code(), ControlErrorCode::RecoveryLeaseConflict);
 
         // An expired lease can be taken over; the epoch advances again.
@@ -990,7 +1001,8 @@ mod tests {
         );
         let stale_release_error = control
             .release_recovery_maintenance_lease(&scope, &stale_release)
-            .expect_err("stale release must fail");
+            .err()
+            .ok_or("stale release must fail")?;
         assert_eq!(
             stale_release_error.code(),
             ControlErrorCode::RecoveryLeaseConflict
@@ -1037,7 +1049,8 @@ mod tests {
         )?;
         let identity_error = client
             .claim_recovery_maintenance_lease(scope.clone(), foreign_claim)
-            .expect_err("foreign Workspace claim must fail");
+            .err()
+            .ok_or("foreign Workspace claim must fail")?;
         assert_eq!(
             identity_error.code(),
             ControlErrorCode::WorkspaceIdentityConflict
@@ -1061,7 +1074,8 @@ mod tests {
         )?;
         let revision_error = client
             .claim_recovery_maintenance_lease(stale_scope, stale_claim)
-            .expect_err("stale scope claim must fail");
+            .err()
+            .ok_or("stale scope claim must fail")?;
         assert_eq!(
             revision_error.code(),
             ControlErrorCode::WorkspaceRevisionConflict
@@ -1091,9 +1105,9 @@ mod tests {
         // Two fully independent control services over the same Registry and
         // Workspace, each with its own bounded worker thread.
         let (client_a, mut worker_a) =
-            ForgeControl::new(GlobalRegistry::open(&fixture.registry_path)?).start_worker()?;
+            ForgeControl::for_test(GlobalRegistry::open(&fixture.registry_path)?).start_worker()?;
         let (client_b, mut worker_b) =
-            ForgeControl::new(GlobalRegistry::open(&fixture.registry_path)?).start_worker()?;
+            ForgeControl::for_test(GlobalRegistry::open(&fixture.registry_path)?).start_worker()?;
 
         let command_a = ClaimRecoveryLease::new(
             fixture.workspace_id,
@@ -1381,9 +1395,9 @@ mod tests {
         };
 
         let (client_a, mut worker_a) =
-            ForgeControl::new(GlobalRegistry::open(&fixture.registry_path)?).start_worker()?;
+            ForgeControl::for_test(GlobalRegistry::open(&fixture.registry_path)?).start_worker()?;
         let (client_b, mut worker_b) =
-            ForgeControl::new(GlobalRegistry::open(&fixture.registry_path)?).start_worker()?;
+            ForgeControl::for_test(GlobalRegistry::open(&fixture.registry_path)?).start_worker()?;
 
         // A third live owner holds the fence for the whole contention window.
         let holder_claim = ClaimRecoveryLease::new(
@@ -1393,7 +1407,7 @@ mod tests {
             timestamp(90)?,
         )?;
         let (client_holder, mut worker_holder) =
-            ForgeControl::new(GlobalRegistry::open(&fixture.registry_path)?).start_worker()?;
+            ForgeControl::for_test(GlobalRegistry::open(&fixture.registry_path)?).start_worker()?;
         let held = client_holder.claim_recovery_maintenance_lease(scope.clone(), holder_claim)?;
         assert_eq!(held.acquisition(), RecoveryLeaseAcquisition::Acquired);
 

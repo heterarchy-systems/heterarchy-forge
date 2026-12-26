@@ -12,7 +12,15 @@ use thiserror::Error;
 
 const SSD_ATTEMPTS: u8 = 4;
 const SSD_RETRY_DELAY: Duration = Duration::from_millis(250);
-const DEFAULT_SSD_ROOT: &str = "/Volumes/256.SSD/RustBuild";
+
+/// Explicit startup storage policy supplied by the strict host JSON configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RustCiStoragePolicy {
+    /// Attempt the configured external SSD pair up to four times before falling back locally.
+    SsdPreferred { ssd_root: PathBuf },
+    /// Prepare the host-local toolchain pair directly without probing an external disk.
+    LocalOnly,
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct ToolHomes {
@@ -81,6 +89,7 @@ impl ToolHomes {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RustCiStorageSelection {
     Ssd { successful_attempt: u8 },
+    LocalOnly,
     LocalAfterFourSsdFailures,
 }
 
@@ -123,35 +132,45 @@ impl RustCiStorageError {
 }
 
 impl RustCiToolchainCapability {
-    /// Prepare the designated SSD pair first, with four total attempts and
-    /// immediate success return; only then try the local pair once.
+    /// Prepare the configured host storage policy for the isolated Rust CI capability.
     ///
-    /// `HETERARCHY_RUST_SSD_ROOT` is an optional host-startup root override.
-    /// Its existing `cargo-home` and `rustup-home` directories are one pair.
-    /// No directories are created to simulate an absent external disk, and
-    /// no toolchains, credentials, caches or operational data are moved.
-    /// Versioned product views keep the selected child `CARGO_HOME`/`RUSTUP_HOME`
-    /// on that same storage, while preserving existing views and artifacts.
+    /// No environment-variable overrides or implicit macOS paths are read.
+    /// Under [`RustCiStoragePolicy::SsdPreferred`], the configured `ssd_root`
+    /// `cargo-home`/`rustup-home` pair is attempted up to four times before
+    /// trying the local pair once; under [`RustCiStoragePolicy::LocalOnly`],
+    /// only the local pair is prepared.
     ///
     /// Call on the owned blocking startup boundary, not an async/UI callback.
-    /// Four attempts bound the retry count, not the OS filesystem latency.
     ///
     /// # Errors
-    /// Returns all four SSD errors and the local error when neither candidate
-    /// can produce the existing confined Rust CI capability.
+    /// Returns SSD failures (if any) and the local error when preparation fails.
     pub fn prepare_host_storage(
         local: &RustCiDiscoveryInput,
+        policy: &RustCiStoragePolicy,
     ) -> Result<RustCiPreparedStorage, Box<RustCiStorageError>> {
-        let root = std::env::var_os("HETERARCHY_RUST_SSD_ROOT")
-            .map_or_else(|| PathBuf::from(DEFAULT_SSD_ROOT), PathBuf::from);
-        prepare_with_attempts(
-            || {
-                let input = ssd_candidate(local, &root)?;
-                Self::prepare(&input)
-            },
-            || Self::prepare(&local_candidate(local)?),
-            || std::thread::sleep(SSD_RETRY_DELAY),
-        )
+        match policy {
+            RustCiStoragePolicy::SsdPreferred { ssd_root } => prepare_with_attempts(
+                || {
+                    let input = ssd_candidate(local, ssd_root)?;
+                    Self::prepare(&input)
+                },
+                || Self::prepare(&local_candidate(local)?),
+                || std::thread::sleep(SSD_RETRY_DELAY),
+            ),
+            RustCiStoragePolicy::LocalOnly => local_candidate(local)
+                .and_then(|input| Self::prepare(&input))
+                .map(|capability| RustCiPreparedStorage {
+                    capability,
+                    selection: RustCiStorageSelection::LocalOnly,
+                    ssd_failures: Vec::new(),
+                })
+                .map_err(|local_err| {
+                    Box::new(RustCiStorageError {
+                        ssd_failures: Vec::new(),
+                        local: local_err,
+                    })
+                }),
+        }
     }
 }
 

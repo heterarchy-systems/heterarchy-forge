@@ -9,11 +9,29 @@ use std::path::{Path, PathBuf};
 
 use forge_domain::RuntimeInstanceId;
 use forge_execution::{
-    RustCiDiscoveryInput, RustCiHostArchitecture, RustCiStorageError, RustCiStorageSelection,
-    RustCiToolchainCapability,
+    RustCiDiscoveryInput, RustCiHostArchitecture, RustCiStorageError, RustCiStoragePolicy,
+    RustCiStorageSelection, RustCiToolchainCapability,
 };
 use serde::Deserialize;
 use thiserror::Error;
+
+/// Explicit host Rust CI configuration mode required by strict JSON config.
+#[must_use]
+#[derive(Debug, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum HostRustCiMode {
+    Enabled(HostRustCiConfig),
+    Disabled,
+}
+
+/// Explicit startup storage policy for Rust CI capability preparation.
+#[must_use]
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum HostRustCiStoragePolicy {
+    SsdPreferred { ssd_root: PathBuf },
+    LocalOnly,
+}
 
 /// Explicit host paths used for startup Rust CI capability preparation.
 #[must_use]
@@ -22,6 +40,7 @@ use thiserror::Error;
 pub(super) struct HostRustCiConfig {
     pub(super) host_home: PathBuf,
     pub(super) local_cache_root: PathBuf,
+    pub(super) storage_policy: HostRustCiStoragePolicy,
 }
 
 /// Rust CI capability and the startup storage decision that produced it.
@@ -67,13 +86,25 @@ pub(super) fn prepare(
     let input =
         RustCiDiscoveryInput::from_roots(local_cache_root, host_home, architecture, boot_instance)
             .map_err(|_| HostToolchainError::InvalidLocalCacheRoot)?;
-    let prepared = RustCiToolchainCapability::prepare_host_storage(&input).map_err(|source| {
-        let ssd_failures = source.ssd_failures().len();
-        HostToolchainError::PreparationFailed {
-            ssd_failures,
-            source,
+    let storage_policy = match &config.storage_policy {
+        HostRustCiStoragePolicy::SsdPreferred { ssd_root } => {
+            if !ssd_root.is_absolute() {
+                return Err(HostToolchainError::InvalidLocalCacheRoot);
+            }
+            RustCiStoragePolicy::SsdPreferred {
+                ssd_root: ssd_root.clone(),
+            }
         }
-    })?;
+        HostRustCiStoragePolicy::LocalOnly => RustCiStoragePolicy::LocalOnly,
+    };
+    let prepared = RustCiToolchainCapability::prepare_host_storage(&input, &storage_policy)
+        .map_err(|source| {
+            let ssd_failures = source.ssd_failures().len();
+            HostToolchainError::PreparationFailed {
+                ssd_failures,
+                source,
+            }
+        })?;
     let selection = prepared.selection();
     let ssd_failures = prepared.ssd_failures().len();
     let capability = prepared.into_capability();

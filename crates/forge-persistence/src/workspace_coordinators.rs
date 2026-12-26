@@ -124,7 +124,7 @@ pub(crate) fn claim(
                 command.activity_id(),
                 command.agent_id(),
                 command.principal(),
-                Some(command.session_id()),
+                command.session_id(),
             )?;
             transaction.commit()?;
             return Ok(existing);
@@ -138,7 +138,7 @@ pub(crate) fn claim(
         command.activity_id(),
         command.agent_id(),
         command.principal(),
-        Some(command.session_id()),
+        command.session_id(),
     )?;
     transaction.execute(
         "INSERT INTO activity_coordinators (activity_id, workspace_id, agent_id, revision, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -198,12 +198,15 @@ pub(crate) fn transfer(
     if current.agent_id() == command.next_agent_id() {
         return Err(CoordinatorStoreError::TargetAlreadyCoordinator);
     }
-    let _ = ensure_attached_agent(
+    let next_agent = ensure_attached_agent(
         &transaction,
         current.workspace_id(),
         current.activity_id(),
         command.next_agent_id(),
     )?;
+    if next_agent.session_id().is_none() {
+        return Err(CoordinatorStoreError::AgentMismatch);
+    }
     if command.observed_at().get() < current.updated_at().get() {
         return Err(CoordinatorStoreError::TimestampOrder);
     }
@@ -360,7 +363,7 @@ fn authorize_current_in_transaction(
         actor.activity_id(),
         actor.agent_id(),
         actor.principal(),
-        Some(actor.session_id()),
+        actor.session_id(),
     )?;
     Ok(current)
 }
@@ -460,26 +463,22 @@ fn ensure_agent(
     activity_id: ActivityId,
     agent_id: AgentInstanceId,
     principal: AuthenticatedPrincipal,
-    session_id: Option<forge_domain::AgentSessionId>,
+    session_id: forge_domain::AgentSessionId,
 ) -> Result<(), CoordinatorStoreError> {
-    let agent = if let Some(session_id) = session_id {
-        match workspace_agents::ensure_bound_attached_agent(
-            connection,
-            workspace_id,
-            activity_id,
-            agent_id,
-            session_id,
-            principal,
-            None,
-        ) {
-            Ok(agent) => agent,
-            Err(AgentStoreError::PrincipalConflict) => {
-                return Err(CoordinatorStoreError::PrincipalMismatch);
-            }
-            Err(error) => return Err(error.into()),
+    let agent = match workspace_agents::ensure_bound_attached_agent(
+        connection,
+        workspace_id,
+        activity_id,
+        agent_id,
+        session_id,
+        principal,
+        None,
+    ) {
+        Ok(agent) => agent,
+        Err(AgentStoreError::PrincipalConflict) => {
+            return Err(CoordinatorStoreError::PrincipalMismatch);
         }
-    } else {
-        ensure_attached_agent(connection, workspace_id, activity_id, agent_id)?
+        Err(error) => return Err(error.into()),
     };
     if agent.principal() != principal {
         return Err(CoordinatorStoreError::PrincipalMismatch);

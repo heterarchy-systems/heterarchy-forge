@@ -71,7 +71,7 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     drop(WorkspaceStore::open(&layout, &establish)?);
     drop(locations);
 
-    let control = ForgeControl::new(GlobalRegistry::open(&registry_path)?);
+    let control = ForgeControl::for_test(GlobalRegistry::open(&registry_path)?);
     let locator = control
         .workspace_discover(location_id, LocationRevision::INITIAL)?
         .into_iter()

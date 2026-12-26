@@ -230,10 +230,7 @@ fn create_diff_core_schema(connection: &Connection) -> Result<(), DiffStoreError
 }
 
 fn create_retention_index(connection: &Connection) -> Result<(), DiffStoreError> {
-    connection.execute_batch(
-        "CREATE INDEX diff_evidence_retention_idx
-            ON diff_evidence(state, render_kind, created_at_ms DESC, diff_id DESC);",
-    )?;
+    connection.execute_batch(EXPECTED_DIFF_RETENTION_INDEX_SQL)?;
     Ok(())
 }
 

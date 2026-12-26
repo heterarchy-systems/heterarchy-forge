@@ -1,25 +1,6 @@
-//! Final headless integration proof for the pure backend (GLM pure-backend
-//! lane, G3 산출물 5).
-//!
-//! One GUI-free flow over the real composition — registry, control/lease
-//! workers, coordinators, real loopback listener, real SQLite:
-//!
-//! 1. serve → `healthz` / `readyz` / capability document;
-//! 2. durable workspace evidence: planning events visible through the
-//!    paged read and the snapshot watermark;
-//! 3. live SSE tail connected at the watermark;
-//! 4. `WriterLease` acquire → readback (found/active) → release → readback
-//!    (found/released);
-//! 5. a real planning write observed on the SSE tail (publish→frame);
-//! 6. graceful shutdown: successful drain report, the live tail receives
-//!    exactly one terminal frame, and the pre-shutdown watermark is stable;
-//! 7. restart: a fresh server composition over the SAME durable state
-//!    serves again, the full event history replays from a pre-shutdown
-//!    cursor, and the released lease readback is intact.
-//!
-//! Binary-level SIGTERM/fence restart evidence lives in the existing
-//! `host_lifecycle` suite; this flow proves durable continuity across a
-//! server restart at the HTTP level.
+//! End-to-end headless pure-backend integration suite over real `SQLite`,
+//! control/lease workers, coordinators, loopback HTTP, SSE tail, `WriterLease`
+//! lifecycle, graceful drain, and durable restart replay.
 
 use std::fs;
 use std::net::SocketAddr;
@@ -120,7 +101,7 @@ fn publish_goal_through_control_worker(
     goal: RegisteredGoal,
     label: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let control = ForgeControl::new(GlobalRegistry::open_existing(&shared.registry_path)?);
+    let control = ForgeControl::for_test(GlobalRegistry::open_existing(&shared.registry_path)?);
     let (client, mut worker) = ForgeControlWorker::start(control)?;
     let result = client.goal_create(shared.scope.clone(), shared.actor, goal);
     worker.shutdown()?;
@@ -188,7 +169,7 @@ fn register_workspace_seed(
     );
     drop(WorkspaceStore::open(&layout, &establish)?);
     drop(locations);
-    let control = ForgeControl::new(GlobalRegistry::open(registry_path)?);
+    let control = ForgeControl::for_test(GlobalRegistry::open(registry_path)?);
     let located = control
         .workspace_discover(location_id, forge_domain::LocationRevision::INITIAL)?
         .into_iter()
@@ -277,7 +258,7 @@ fn prepare_shared(root: &Path) -> Result<Shared, Box<dyn std::error::Error>> {
     let now = timestamp_now()?;
     let registry_path = root.join("registry.sqlite3");
     let (scope, workspace_root) = register_workspace_seed(&registry_path, now)?;
-    let control = ForgeControl::new(GlobalRegistry::open(&registry_path)?);
+    let control = ForgeControl::for_test(GlobalRegistry::open(&registry_path)?);
     let activity_id = ActivityId::from_uuid(Uuid::now_v7());
     let session_id = AgentSessionId::from_uuid(Uuid::now_v7());
     let agent_id = AgentInstanceId::from_uuid(Uuid::now_v7());
@@ -312,8 +293,9 @@ fn prepare_shared(root: &Path) -> Result<Shared, Box<dyn std::error::Error>> {
         "freeze integration agent operations",
     )?;
     drop(store);
-    let (client, mut worker) =
-        ForgeControlWorker::start(ForgeControl::new(GlobalRegistry::open(&registry_path)?))?;
+    let (client, mut worker) = ForgeControlWorker::start(ForgeControl::for_test(
+        GlobalRegistry::open(&registry_path)?,
+    ))?;
     bind_native_agent(
         &client,
         &scope,
@@ -456,10 +438,10 @@ fn plan_workspace_work(
 
 /// Compose one full server over the shared durable state.
 async fn start_composition(shared: &Shared) -> Result<Composition, Box<dyn std::error::Error>> {
-    let control = ForgeControl::new(GlobalRegistry::open_existing(&shared.registry_path)?);
+    let control = ForgeControl::for_test(GlobalRegistry::open_existing(&shared.registry_path)?);
     let (client, worker) = ForgeControlWorker::start(control)?;
     let (activity_leases, lease_worker) = ForgeControlWorker::start_activity_lease(
-        ForgeControl::new(GlobalRegistry::open_existing(&shared.registry_path)?),
+        ForgeControl::for_test(GlobalRegistry::open_existing(&shared.registry_path)?),
     )?;
     let execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;
     let approval = ForgeApprovalCoordinator::start(client.clone(), execution.client())?;

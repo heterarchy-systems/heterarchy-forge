@@ -1276,11 +1276,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_node_constructor_has_no_verification_declaration() {
-        assert!(node(9, 0, "Legacy").verification().is_none());
-    }
-
-    #[test]
     fn cycles_self_edges_duplicates_and_unknown_nodes_fail_closed() {
         let a = node(1, 0, "A");
         let b = node(2, 1, "B");

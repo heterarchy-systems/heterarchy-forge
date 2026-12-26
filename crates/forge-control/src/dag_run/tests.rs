@@ -99,7 +99,7 @@ impl DagRunTestEnv {
     fn start_worker(
         &self,
     ) -> Result<(ForgeControlClient, ForgeControlWorker), Box<dyn std::error::Error>> {
-        let control = ForgeControl::new(GlobalRegistry::open(&self.registry_path)?)
+        let control = ForgeControl::for_test(GlobalRegistry::open(&self.registry_path)?)
             .with_node_worktrees_root(self.dag_run_worktrees_root.join("node-workspaces"))
             .with_dag_run_worktrees_root(self.dag_run_worktrees_root.clone());
         Ok(ForgeControlWorker::start(control)?)
@@ -308,8 +308,8 @@ fn verify_inherit_read_only_guards(
             dag_run_id,
             candidates: vec![DagRunConvergenceCandidate {
                 member_id: inherit_id,
-                expected_output_commit_oid: None,
-                expected_diff_digest: None,
+                expected_output_commit_oid: "0".repeat(40),
+                expected_diff_digest: [0_u8; 32],
             }],
             observed_at: ts(24)?,
         })
@@ -341,14 +341,14 @@ fn verify_settle_replay_and_purge(
     let settlement_id = id(0x5E01);
     let settle_req = |sid, settled_at| DagRunSettleRequest {
         scope: h.scope.clone(),
-        activity_id: Some(h.activity_id),
+        activity_id: h.activity_id,
         session_id: h.session_id,
         principal: h.principal,
         coordinator_agent_id: h.coordinator_id,
         dag_run_id,
         settlement_id: sid,
         converged_commit_oid: converged_commit_oid.to_owned(),
-        expected_diff_digest: Some(converged_diff_digest),
+        expected_diff_digest: converged_diff_digest,
         settled_at,
     };
     let settled = h
@@ -481,13 +481,13 @@ fn dag_run_lifecycle_settles_outbox_and_survives_purge() -> Result<(), Box<dyn s
         candidates: vec![
             DagRunConvergenceCandidate {
                 member_id: share_id,
-                expected_output_commit_oid: Some(share_out.output_commit_oid().to_owned()),
-                expected_diff_digest: Some(share_out.diff_digest()),
+                expected_output_commit_oid: share_out.output_commit_oid().to_owned(),
+                expected_diff_digest: share_out.diff_digest(),
             },
             DagRunConvergenceCandidate {
                 member_id: branch_id,
-                expected_output_commit_oid: Some(branch_out.output_commit_oid().to_owned()),
-                expected_diff_digest: Some(branch_out.diff_digest()),
+                expected_output_commit_oid: branch_out.output_commit_oid().to_owned(),
+                expected_diff_digest: branch_out.diff_digest(),
             },
         ],
         observed_at: ts(32)?,
@@ -525,8 +525,8 @@ fn conflicting_convergence_returns_conflict() -> Result<(), Box<dyn std::error::
         cr2.worktree_path().join("shared.txt"),
         "line1-conflict-b\nline2\nline3\nline4\nline5\n",
     )?;
-    let _ = h.capture(conflict_run, cm1, ts(32)?)?;
-    let _ = h.capture(conflict_run, cm2, ts(33)?)?;
+    let o1 = h.capture(conflict_run, cm1, ts(32)?)?;
+    let o2 = h.capture(conflict_run, cm2, ts(33)?)?;
     let conflict_outcome = h.client.dag_run_converge(DagRunConvergeRequest {
         scope: h.scope.clone(),
         session_id: h.session_id,
@@ -535,13 +535,13 @@ fn conflicting_convergence_returns_conflict() -> Result<(), Box<dyn std::error::
         candidates: vec![
             DagRunConvergenceCandidate {
                 member_id: cm1,
-                expected_output_commit_oid: None,
-                expected_diff_digest: None,
+                expected_output_commit_oid: o1.output_commit_oid().to_owned(),
+                expected_diff_digest: o1.diff_digest(),
             },
             DagRunConvergenceCandidate {
                 member_id: cm2,
-                expected_output_commit_oid: None,
-                expected_diff_digest: None,
+                expected_output_commit_oid: o2.output_commit_oid().to_owned(),
+                expected_diff_digest: o2.diff_digest(),
             },
         ],
         observed_at: ts(34)?,
@@ -600,8 +600,8 @@ fn invalid_dag_run_control_inputs_fail_closed() -> Result<(), Box<dyn std::error
     let too_many = (0..=MAX_DAG_RUN_CONVERGENCE_CANDIDATES)
         .map(|i| DagRunConvergenceCandidate {
             member_id: DagRunMemberId::from_uuid(id(0x6000 + i as u128)),
-            expected_output_commit_oid: None,
-            expected_diff_digest: None,
+            expected_output_commit_oid: "0".repeat(40),
+            expected_diff_digest: [0_u8; 32],
         })
         .collect();
     let oversized_err = h
@@ -655,12 +655,14 @@ fn forbidden_ssd_worktree_root_and_closed_session_fail_closed()
     }
     let env = DagRunTestEnv::new("guards")?;
 
-    let control = ForgeControl::with_session_authority(
+    let control = ForgeControl::new(
         LocationService::new(GlobalRegistry::open(&env.registry_path)?),
         Box::new(ClosedSessionAuthority),
-    )
-    .with_dag_run_worktrees_root(
-        Path::new("/Volumes/256.SSD/RustBuild/forge/bad-dag-run").to_path_buf(),
+        crate::WorktreesConfig {
+            node_worktrees_root: env.dag_run_worktrees_root.join("node-workspaces"),
+            dag_run_worktrees_root: Path::new("/Volumes/256.SSD/RustBuild/forge/bad-dag-run")
+                .to_path_buf(),
+        },
     );
     let locator = control
         .workspace_discover(env.location_id, LocationRevision::INITIAL)?
@@ -687,7 +689,7 @@ fn forbidden_ssd_worktree_root_and_closed_session_fail_closed()
         .ok_or("closed session must reject dag_run_workspace_provision")?;
     assert_eq!(err.code(), ControlErrorCode::AgentSessionClosed);
 
-    let ssd_control = ForgeControl::new(GlobalRegistry::open(&env.registry_path)?)
+    let ssd_control = ForgeControl::for_test(GlobalRegistry::open(&env.registry_path)?)
         .with_dag_run_worktrees_root(
             Path::new("/Volumes/256.SSD/RustBuild/forge/bad-dag-run").to_path_buf(),
         );
@@ -758,7 +760,7 @@ fn dag_run_settle_requires_registered_attached_coordinator_even_without_activity
         receipt.worktree_path().join("shared.txt"),
         "line1-auth\nline2\nline3\nline4\nline5\n",
     )?;
-    let _out = h.capture(dag_run_id, member_id, ts(21)?)?;
+    let out = h.capture(dag_run_id, member_id, ts(21)?)?;
     let DagRunConvergenceOutcome::Converged {
         converged_commit_oid,
         converged_diff_digest,
@@ -770,8 +772,8 @@ fn dag_run_settle_requires_registered_attached_coordinator_even_without_activity
         dag_run_id,
         candidates: vec![DagRunConvergenceCandidate {
             member_id,
-            expected_output_commit_oid: None,
-            expected_diff_digest: None,
+            expected_output_commit_oid: out.output_commit_oid().to_owned(),
+            expected_diff_digest: out.diff_digest(),
         }],
         observed_at: ts(22)?,
     })?
@@ -779,19 +781,19 @@ fn dag_run_settle_requires_registered_attached_coordinator_even_without_activity
         return Err("expected converged outcome".into());
     };
 
-    // Unregistered coordinator UUID must fail closed even when activity_id is None.
+    // Unregistered coordinator UUID must fail closed with required activity_id.
     let missing_err = h
         .client
         .dag_run_settle(DagRunSettleRequest {
             scope: h.scope.clone(),
-            activity_id: None,
+            activity_id: h.activity_id,
             session_id: h.session_id,
             principal: h.principal,
             coordinator_agent_id: AgentInstanceId::from_uuid(id(0x9991)),
             dag_run_id,
             settlement_id: id(0x5E61),
             converged_commit_oid: converged_commit_oid.clone(),
-            expected_diff_digest: Some(converged_diff_digest),
+            expected_diff_digest: converged_diff_digest,
             settled_at: ts(23)?,
         })
         .err()
@@ -806,31 +808,31 @@ fn dag_run_settle_requires_registered_attached_coordinator_even_without_activity
         .client
         .dag_run_settle(DagRunSettleRequest {
             scope: h.scope.clone(),
-            activity_id: Some(h.activity_id),
+            activity_id: h.activity_id,
             session_id: worker_session,
             principal: h.principal,
             coordinator_agent_id: worker_id,
             dag_run_id,
             settlement_id: id(0x5E62),
             converged_commit_oid: converged_commit_oid.clone(),
-            expected_diff_digest: Some(converged_diff_digest),
+            expected_diff_digest: converged_diff_digest,
             settled_at: ts(25)?,
         })
         .err()
         .ok_or("non-coordinator agent must fail dag_run_settle")?;
     assert_eq!(non_coord_err.code(), ControlErrorCode::CoordinatorConflict);
 
-    // Valid registered attached Coordinator succeeds with activity_id: None.
+    // Valid registered attached Coordinator succeeds with required activity_id.
     let settled = h.client.dag_run_settle(DagRunSettleRequest {
         scope: h.scope.clone(),
-        activity_id: None,
+        activity_id: h.activity_id,
         session_id: h.session_id,
         principal: h.principal,
         coordinator_agent_id: h.coordinator_id,
         dag_run_id,
         settlement_id: id(0x5E63),
         converged_commit_oid,
-        expected_diff_digest: Some(converged_diff_digest),
+        expected_diff_digest: converged_diff_digest,
         settled_at: ts(26)?,
     })?;
     assert_eq!(settled.receipt.state(), SettlementJournalState::Applied);
@@ -877,7 +879,7 @@ fn scoped_candidate_admission_isolated_replay_and_authority_fenced()
         lease_until,
     )?;
     let exact_paths = ["repo/src/lib.rs", "repo/new.rs"];
-    let source_control = ForgeControl::new(GlobalRegistry::open(&env.registry_path)?)
+    let source_control = ForgeControl::for_test(GlobalRegistry::open(&env.registry_path)?)
         .with_node_worktrees_root(env.dag_run_worktrees_root.join("node-workspaces"))
         .with_dag_run_worktrees_root(env.dag_run_worktrees_root.clone());
     let authority = crate::filesystem::source_write_test_support::seed_source_write_authority(
@@ -1219,8 +1221,8 @@ fn scoped_candidate_admission_isolated_replay_and_authority_fenced()
         dag_run_id,
         candidates: vec![DagRunConvergenceCandidate {
             member_id,
-            expected_output_commit_oid: Some(completed.output_commit_oid().to_owned()),
-            expected_diff_digest: Some(completed.diff_digest()),
+            expected_output_commit_oid: completed.output_commit_oid().to_owned(),
+            expected_diff_digest: completed.diff_digest(),
         }],
         observed_at: now_ts()?,
     })?;

@@ -1,9 +1,8 @@
 //! Pure Agent binding reservation, activation, rejection, and delegation DTOs.
 
 use forge_domain::{
-    ActivityId, AgentBindingRejectionReceipt, AgentBindingRejectionRequest, AgentDeclaredRole,
-    AgentDisplayName, AgentInstanceId, AgentSessionId, AgentTransportKind, AuthenticatedPrincipal,
-    TimestampMillis, WorkspaceId,
+    ActivityId, AgentBindingRejectionReceipt, AgentDeclaredRole, AgentDisplayName, AgentInstanceId,
+    AgentSessionId, AgentTransportKind, AuthenticatedPrincipal, TimestampMillis, WorkspaceId,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -407,7 +406,3 @@ impl AgentOperationsDelegation {
         self.delegated_at
     }
 }
-
-/// Re-export domain rejection types directly alongside the operation enum.
-pub type RejectionReceipt = AgentBindingRejectionReceipt;
-pub type RejectionRequest = AgentBindingRejectionRequest;

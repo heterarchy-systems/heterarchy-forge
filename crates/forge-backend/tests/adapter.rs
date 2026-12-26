@@ -1,6 +1,8 @@
 //! Adapter integration tests over a real loopback listener with a real
 //! event-stream client. The control seam is a bounded transport fake.
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +30,7 @@ async fn http_connection_limit_sheds_excess_sockets_and_recovers_capacity()
             retained_low: 0,
             unknown_workspace: std::sync::atomic::AtomicBool::new(false),
         }),
+        adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
     let mut occupied = Vec::new();
@@ -84,6 +87,7 @@ async fn http_trickled_headers_have_an_absolute_deadline() -> Result<(), Box<dyn
             retained_low: 0,
             unknown_workspace: std::sync::atomic::AtomicBool::new(false),
         }),
+        adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
     let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -141,6 +145,7 @@ async fn http_header_and_body_size_limits_reject_before_application_admission()
             retained_low: 0,
             unknown_workspace: std::sync::atomic::AtomicBool::new(false),
         }),
+        adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
     let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -194,6 +199,7 @@ async fn http_input_deadline_does_not_terminate_a_live_sse_projection()
             retained_low: 0,
             unknown_workspace: std::sync::atomic::AtomicBool::new(false),
         }),
+        adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
     let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -245,6 +251,7 @@ async fn http_incomplete_body_times_out_before_application_admission()
             retained_low: 0,
             unknown_workspace: std::sync::atomic::AtomicBool::new(false),
         }),
+        adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
     let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -284,6 +291,7 @@ async fn http_shutdown_stops_partial_body_without_admitting_a_command()
             retained_low: 0,
             unknown_workspace: std::sync::atomic::AtomicBool::new(false),
         }),
+        adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
     let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -652,7 +660,7 @@ async fn spawn_server(
     executor: Arc<FakeExecutor>,
     events: Arc<StaticEvents>,
 ) -> Result<(std::net::SocketAddr, AppState), Box<dyn std::error::Error>> {
-    let state = AppState::new(config(0)?, executor, events);
+    let state = AppState::new(config(0)?, executor, events, adapter_live_handles()?);
     let address = serve(state.clone()).await?;
     Ok((address, state))
 }
@@ -695,7 +703,7 @@ fn binding_rejection_payload() -> serde_json::Value {
             "activity_id": Uuid::from_u128(3),
             "agent_id": Uuid::from_u128(4),
             "session_id": Uuid::from_u128(5),
-            "principal": {"kind": "trusted_stdio", "token_id": null, "grant_id": null},
+            "principal": {"kind": "trusted_stdio"},
             "requested_at_ms": 20
         },
         "activation": {
@@ -1048,6 +1056,7 @@ async fn disconnected_blocking_snapshot_reports_pending_event_task_until_release
         config(0)?,
         fake_executor(8, QueueBehavior::Complete),
         events,
+        adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
     let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -1187,6 +1196,7 @@ async fn inflight_saturation_and_shutdown_phase_order() -> Result<(), Box<dyn st
         config(0)?,
         Arc::clone(&executor) as Arc<dyn CommandExecutor>,
         events,
+        adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
     assert_eq!(state.phase(), ShutdownPhase::Admitting);
@@ -1341,6 +1351,7 @@ async fn binding_rejection_lost_reply_preserves_exact_get_selector()
             retained_low: 0,
             unknown_workspace: std::sync::atomic::AtomicBool::new(false),
         }),
+        adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
     let (status, response) = http_request(
@@ -1442,6 +1453,7 @@ async fn admitted_workspace_registration_unknown_outcome_carries_request_readbac
                 retained_low: 0,
                 unknown_workspace: std::sync::atomic::AtomicBool::new(false),
             }),
+            adapter_live_handles()?,
         );
         let address = serve(state.clone()).await?;
         let payload = serde_json::json!({
@@ -1503,6 +1515,7 @@ async fn assert_mutation_readback(
             retained_low: 0,
             unknown_workspace: std::sync::atomic::AtomicBool::new(false),
         }),
+        adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
     let body = envelope_body("execution.begin", &execution_begin_payload());
@@ -1715,7 +1728,7 @@ async fn execution_cancel_takes_the_fast_lane_when_the_bridge_is_saturated()
     std::fs::create_dir_all(&root)?;
     let registry = forge_persistence::GlobalRegistry::open(root.join("registry.sqlite3"))?;
     let (control_client, mut control_worker) =
-        forge_control::ForgeControlWorker::start(forge_control::ForgeControl::new(registry))?;
+        forge_control::ForgeControlWorker::start(forge_control::ForgeControl::for_test(registry))?;
     let mut execution = forge_control::ForgeExecutionCoordinator::start(control_client.clone(), 2)?;
 
     let executor = fake_executor(1, QueueBehavior::Stall);
@@ -1728,8 +1741,12 @@ async fn execution_cancel_takes_the_fast_lane_when_the_bridge_is_saturated()
         config(0)?,
         Arc::clone(&executor) as Arc<dyn CommandExecutor>,
         events,
+        forge_backend::http::LiveRuntimeHandles {
+            probe: Arc::new(control_client),
+            execution_fast_lane: Arc::new(execution.client()),
+            runtime_instance: Uuid::now_v7(),
+        },
     );
-    state.set_execution_fast_lane(Arc::new(execution.client()));
     let address = serve(state.clone()).await?;
 
     // Saturate the single bridge slot with a stalled command.
@@ -1823,4 +1840,16 @@ async fn execution_cancel_takes_the_fast_lane_when_the_bridge_is_saturated()
     control_worker.shutdown()?;
     std::fs::remove_dir_all(root)?;
     Ok(())
+}
+
+fn adapter_live_handles()
+-> Result<forge_backend::http::LiveRuntimeHandles, Box<dyn std::error::Error>> {
+    static LIVE: std::sync::OnceLock<common::LiveTestHandles> = std::sync::OnceLock::new();
+    if let Some(live) = LIVE.get() {
+        return Ok(live.handles());
+    }
+    let live = common::LiveTestHandles::start("adapter")?;
+    let handles = live.handles();
+    let _ = LIVE.set(live);
+    Ok(handles)
 }

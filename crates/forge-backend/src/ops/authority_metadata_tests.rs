@@ -245,6 +245,8 @@ fn dag_run_candidate_test_payloads(
                 "admission_id": identity.admission,
                 "settlement_id": identity.settlement,
                 "expected_admission_request_digest": digest,
+                "expected_admission_agent_revision": 1,
+                "expected_admission_writer_lease_revision": 1,
                 "expected_source_scope_digest": digest,
                 "expected_baseline_tree_blake3": digest,
                 "expected_proposal_digest": digest,
@@ -264,6 +266,30 @@ fn dag_run_candidate_test_payloads(
             }),
         ),
     ]
+}
+
+fn assert_candidate_settle_revisions_required(
+    op: CommandOp,
+    payload: &serde_json::Value,
+) -> Result<(), crate::ForgeError> {
+    let super::dag_run::DagRunCommand::CandidateSettle(request) =
+        super::dag_run::parse(op, payload)?
+    else {
+        return Err(crate::ForgeError::internal());
+    };
+    assert_eq!(request.expected_admission_agent_revision.get(), 1);
+    assert_eq!(request.expected_admission_writer_lease_revision.get(), 1);
+    for key in [
+        "expected_admission_agent_revision",
+        "expected_admission_writer_lease_revision",
+    ] {
+        let mut missing = payload.clone();
+        if let Some(obj) = missing.as_object_mut() {
+            obj.remove(key);
+        }
+        assert!(super::dag_run::parse(op, &missing).is_err());
+    }
+    Ok(())
 }
 
 #[test]
@@ -294,13 +320,7 @@ fn dag_run_routes_enforce_session_authority_and_strict_payloads() -> Result<(), 
     for (idx, (op, payload)) in dag_run_test_payloads().into_iter().enumerate() {
         let req_id = uuid::Uuid::from_u128(0x9100 + idx as u128);
         if op == CommandOp::DagRunCandidateSettle {
-            let super::dag_run::DagRunCommand::CandidateSettle(request) =
-                super::dag_run::parse(op, &payload)?
-            else {
-                return Err(crate::ForgeError::internal());
-            };
-            assert_eq!(request.expected_admission_agent_revision.get(), 1);
-            assert_eq!(request.expected_admission_writer_lease_revision.get(), 1);
+            assert_candidate_settle_revisions_required(op, &payload)?;
 
             let mut renewed_payload = payload.clone();
             renewed_payload["member_authority"]["authority"]["expected_agent_revision"] =

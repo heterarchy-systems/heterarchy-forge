@@ -149,7 +149,7 @@ fn create_v78_fixture(
 
     let location_id = LocationId::from_uuid(Uuid::from_u128(seed));
     let workspace_id = WorkspaceId::from_uuid(Uuid::from_u128(seed + 1));
-    let mut control = ForgeControl::new(GlobalRegistry::open(&registry_path)?);
+    let mut control = ForgeControl::for_test(GlobalRegistry::open(&registry_path)?);
     let location = control.register_location(RegisterLocationRequest {
         id: location_id,
         name: "v79 control root binding fixture".to_owned(),

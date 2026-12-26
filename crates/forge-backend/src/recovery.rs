@@ -200,10 +200,11 @@ mod tests {
             &location_root,
             forge_domain::TimestampMillis::new(1)?,
         )?;
-        let (client, mut worker) = ForgeControlWorker::start(ForgeControl::from_location_service(
-            registry,
-            root.join("agent-sessions.sqlite3"),
-        ))?;
+        let (client, mut worker) =
+            ForgeControlWorker::start(ForgeControl::from_location_service_for_test(
+                registry,
+                root.join("agent-sessions.sqlite3"),
+            ))?;
         let locator =
             forge_control::WorkspaceLocator::new(location.id(), location.revision(), "child")?;
         let probe = client.probe_workspace_registration(locator.clone())?;
@@ -246,7 +247,7 @@ mod tests {
         std::fs::create_dir_all(&root)?;
         let registry_path = root.join("registry.sqlite3");
         drop(GlobalRegistry::open(&registry_path)?);
-        let (client, mut worker) = ForgeControlWorker::start(ForgeControl::new(
+        let (client, mut worker) = ForgeControlWorker::start(ForgeControl::for_test(
             GlobalRegistry::open_existing(&registry_path)?,
         ))?;
         let report = run_startup_recovery(&client, RuntimeInstanceId::from_uuid(Uuid::now_v7()));

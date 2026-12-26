@@ -206,17 +206,6 @@ impl VerificationLatencyWindow {
         )
     }
 
-    /// Compute the canonical adaptive [`VerificationTimeoutDecision`].
-    pub fn recommended_decision(
-        &self,
-    ) -> Result<VerificationTimeoutDecision, VerificationTimeoutError> {
-        self.decision_with_bounds(
-            MIN_VERIFICATION_TIMEOUT_MS,
-            COLD_START_VERIFICATION_TIMEOUT_MS,
-            MAX_VERIFICATION_TIMEOUT_MS,
-        )
-    }
-
     fn decision_with_bounds(
         &self,
         min_ms: u64,
@@ -301,47 +290,6 @@ impl VerificationTimeoutPolicy {
             let _ = policy.register_command(command_id.as_ref())?;
         }
         Ok(policy)
-    }
-
-    /// Create a policy with explicit validated timeout bounds and rolling window capacity.
-    pub fn with_bounds(
-        min_timeout_ms: u64,
-        cold_start_timeout_ms: u64,
-        max_timeout_ms: u64,
-        window_capacity: usize,
-    ) -> Result<Self, VerificationTimeoutError> {
-        if window_capacity == 0 {
-            return Err(VerificationTimeoutError::InvalidWindowCapacity {
-                capacity: window_capacity,
-            });
-        }
-        if min_timeout_ms > max_timeout_ms {
-            return Err(VerificationTimeoutError::InvalidBounds {
-                min_ms: min_timeout_ms,
-                cold_start_ms: cold_start_timeout_ms,
-                max_ms: max_timeout_ms,
-            });
-        }
-        ExecutionTimeoutMillis::new(min_timeout_ms).map_err(|source| {
-            VerificationTimeoutError::TimeoutOutOfRange {
-                timeout_ms: min_timeout_ms,
-                source,
-            }
-        })?;
-        ExecutionTimeoutMillis::new(max_timeout_ms).map_err(|source| {
-            VerificationTimeoutError::TimeoutOutOfRange {
-                timeout_ms: max_timeout_ms,
-                source,
-            }
-        })?;
-        let clamped_cold_start = cold_start_timeout_ms.clamp(min_timeout_ms, max_timeout_ms);
-        Ok(Self {
-            min_timeout_ms,
-            cold_start_timeout_ms: clamped_cold_start,
-            max_timeout_ms,
-            window_capacity,
-            ..Self::new()
-        })
     }
 
     pub const fn min_timeout_ms(&self) -> u64 {

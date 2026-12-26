@@ -1064,9 +1064,12 @@ impl LeaseCapacityFixture {
             std::sync::Arc::new(forge_backend::events::ControlEventQuery::new(
                 fixture.client.clone(),
             )),
+            forge_backend::http::LiveRuntimeHandles {
+                probe: std::sync::Arc::new(fixture.client.clone()),
+                execution_fast_lane: std::sync::Arc::new(fixture.execution.client()),
+                runtime_instance: fixture.runtime_instance_id.into_uuid(),
+            },
         );
-        state.set_probe(std::sync::Arc::new(fixture.client.clone()));
-        state.set_execution_fast_lane(std::sync::Arc::new(fixture.execution.client()));
         let address = serve(state.clone()).await?;
         let layout = WorkspaceStateLayout::inspect_existing(&fixture.workspace_root)?
             .ok_or("Workspace A layout missing for lease capacity lock")?;

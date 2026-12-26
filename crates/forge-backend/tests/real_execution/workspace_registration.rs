@@ -34,11 +34,11 @@ async fn registration_probe_register_replay_and_fences_use_the_application_owner
     fs::create_dir_all(&workspace_root)?;
     let cache = root.join("product-cache");
     fs::create_dir_all(&cache)?;
-    let (client, mut worker) = ForgeControlWorker::start(ForgeControl::new(GlobalRegistry::open(
-        root.join("registry.sqlite3"),
-    )?))?;
+    let (client, mut worker) = ForgeControlWorker::start(ForgeControl::for_test(
+        GlobalRegistry::open(root.join("registry.sqlite3"))?,
+    ))?;
     let (activity_leases, mut lease_worker) =
-        ForgeControlWorker::start_activity_lease(ForgeControl::new(
+        ForgeControlWorker::start_activity_lease(ForgeControl::for_test(
             GlobalRegistry::open_existing(root.join("registry.sqlite3"))?,
         ))?;
     let mut execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;

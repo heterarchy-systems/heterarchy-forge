@@ -190,12 +190,9 @@ pub(crate) fn map_diff_artifact_error(error: DiffArtifactStoreError) -> ControlE
         DiffArtifactStoreError::DirectoryPathChanged => ControlErrorCode::WorkspaceRootConflict,
         DiffArtifactStoreError::CompressedTooLarge { .. }
         | DiffArtifactStoreError::RenderedTooLarge { .. } => ControlErrorCode::FileCapacityExceeded,
-        DiffArtifactStoreError::IdentityCollision => ControlErrorCode::FileConflict,
-        DiffArtifactStoreError::AtomicPublishUnsupported
-        | DiffArtifactStoreError::Missing
+        DiffArtifactStoreError::Missing
         | DiffArtifactStoreError::CorruptPayload
         | DiffArtifactStoreError::SizeOverflow
-        | DiffArtifactStoreError::InvalidRelativePath(_)
         | DiffArtifactStoreError::InvalidInventoryName
         | DiffArtifactStoreError::Syscall { .. }
         | DiffArtifactStoreError::Io { .. } => ControlErrorCode::PersistenceFailure,
@@ -382,8 +379,10 @@ mod tests {
             timestamp(3)?,
         ))?;
         drop(store);
-        let control =
-            ForgeControl::from_location_service(locations, root.join("agent-sessions.sqlite3"));
+        let control = ForgeControl::from_location_service_for_test(
+            locations,
+            root.join("agent-sessions.sqlite3"),
+        );
         let locator = WorkspaceLocator::new(
             location_id,
             LocationRevision::INITIAL,

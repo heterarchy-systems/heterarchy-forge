@@ -1,26 +1,8 @@
-//! Standalone Forge HTTP backend with Orchestration-owned session authority.
+//! Standalone Forge HTTP backend (`forge-backend serve <config.json>`).
 //!
-//! Contract:
-//!   forge-backend serve <config.json>
-//!
-//! The config is strict JSON:
-//! ```json
-//! {
-//!   "listen": "127.0.0.1:0",
-//!   "registry_path": "/absolute/path/registry.sqlite3",
-//!   "product_cache_root": "/absolute/product/cache/rust-ci",
-//!   "backend_id": "uuid",
-//!   "issuer_id": "uuid",
-//!   "destination_id": "uuid",
-//!   "api_bearer_file": "/absolute/path/api.secret",
-//!   "session_authority": "127.0.0.1:9101",
-//!   "session_bearer_file": "/absolute/path/session.secret"
-//! }
-//! ```
-//!
-//! Root `ForgeControl` with the injected remote authority is the session
-//! authority passed into backend composition.  No callback URL or local
-//! session-authority fallback is configured by this host.
+//! Strict JSON config supplies listen address, SQLite registry/cache/worktree
+//! roots, authority IDs, bearer files, and the remote Orchestration session
+//! authority endpoint (no local session-authority fallback).
 
 #![deny(unsafe_code)]
 
@@ -62,13 +44,15 @@ struct HostConfig {
     listen: SocketAddr,
     registry_path: PathBuf,
     product_cache_root: PathBuf,
+    node_worktrees_root: PathBuf,
+    dag_run_worktrees_root: PathBuf,
     backend_id: Uuid,
     issuer_id: Uuid,
     destination_id: Uuid,
     api_bearer_file: PathBuf,
     session_authority: SocketAddr,
     session_bearer_file: PathBuf,
-    rust_ci: Option<host_toolchain::HostRustCiConfig>,
+    rust_ci: host_toolchain::HostRustCiMode,
 }
 
 #[derive(Debug)]
@@ -469,6 +453,18 @@ fn validate_config_paths(config: &HostConfig) -> Result<(), HostError> {
     if !config.product_cache_root.is_absolute() {
         return Err(HostError::ConfigPathNotAbsolute("product_cache_root"));
     }
+    if !config.node_worktrees_root.is_absolute() {
+        return Err(HostError::ConfigPathNotAbsolute("node_worktrees_root"));
+    }
+    if forge_workspace::is_forbidden_ssd_worktree_path(&config.node_worktrees_root) {
+        return Err(HostError::BackendConfig);
+    }
+    if !config.dag_run_worktrees_root.is_absolute() {
+        return Err(HostError::ConfigPathNotAbsolute("dag_run_worktrees_root"));
+    }
+    if forge_workspace::is_forbidden_ssd_worktree_path(&config.dag_run_worktrees_root) {
+        return Err(HostError::BackendConfig);
+    }
     if !config.registry_path.is_absolute() {
         return Err(HostError::ConfigPathNotAbsolute("registry_path"));
     }
@@ -561,7 +557,6 @@ fn bootstrap_host(
         )?;
         return Err(HostError::BackendAssemble);
     };
-    state.set_runtime_instance(boot_instance.into_uuid());
     let host = RunningHost {
         state,
         execution,
@@ -591,10 +586,14 @@ fn start_host_workers(
         cleanup_startup(None, None, Some(control_worker), None)?;
         return Err(HostError::LeaseWorkerStart);
     };
+    let rust_ci_mode = rust_ci_capability.map_or(
+        forge_control::RustCiRuntimeMode::Disabled,
+        forge_control::RustCiRuntimeMode::enabled,
+    );
     let Ok(execution) = ForgeExecutionCoordinator::start_with_rust_ci_capability(
         control_client.clone(),
         EXECUTION_CAPACITY,
-        rust_ci_capability,
+        rust_ci_mode,
     ) else {
         cleanup_startup(None, None, Some(control_worker), Some(lease_worker))?;
         return Err(HostError::ExecutionStart);
@@ -667,14 +666,20 @@ fn prepare_control_pair(
         REMOTE_AUTHORITY_TIMEOUT,
     )
     .map_err(|_| HostError::RemoteAuthority)?;
+    let worktrees = forge_control::WorktreesConfig {
+        node_worktrees_root: config.node_worktrees_root.clone(),
+        dag_run_worktrees_root: config.dag_run_worktrees_root.clone(),
+    };
     Ok((
-        ForgeControl::with_session_authority(
+        ForgeControl::new(
             LocationService::new(registry),
             Box::new(remote_authority),
+            worktrees.clone(),
         ),
-        ForgeControl::with_session_authority(
+        ForgeControl::new(
             LocationService::new(lease_registry),
             Box::new(lease_authority),
+            worktrees,
         ),
     ))
 }
@@ -683,8 +688,15 @@ fn prepare_host_toolchain(
     config: &HostConfig,
     boot_instance: RuntimeInstanceId,
 ) -> Result<Option<forge_execution::RustCiToolchainCapability>, HostError> {
-    let Some(configuration) = config.rust_ci.as_ref() else {
-        return Ok(None);
+    let configuration = match &config.rust_ci {
+        host_toolchain::HostRustCiMode::Enabled(configuration) => configuration,
+        host_toolchain::HostRustCiMode::Disabled => {
+            let _ignored = writeln!(
+                std::io::stderr(),
+                "forge-backend Rust CI: explicitly disabled by config; non-PackageV project commands will fail closed"
+            );
+            return Ok(None);
+        }
     };
     let prepared =
         host_toolchain::prepare(configuration, &config.product_cache_root, boot_instance)
@@ -831,14 +843,15 @@ mod tests {
             std::env::temp_dir().join(format!("forge-host-fence-drop-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&root)?;
         let registry = root.join("registry.sqlite3");
-        let (control, worker) = forge_control::ForgeControlWorker::start(
-            forge_control::ForgeControl::new(forge_persistence::GlobalRegistry::open(&registry)?),
-        )?;
+        let (control, worker) =
+            forge_control::ForgeControlWorker::start(forge_control::ForgeControl::for_test(
+                forge_persistence::GlobalRegistry::open(&registry)?,
+            ))?;
         let (_lease_client, lease_worker) =
             forge_control::ForgeControlWorker::start_activity_lease(
-                forge_control::ForgeControl::new(forge_persistence::GlobalRegistry::open_existing(
-                    &registry,
-                )?),
+                forge_control::ForgeControl::for_test(
+                    forge_persistence::GlobalRegistry::open_existing(&registry)?,
+                ),
             )?;
         let execution = forge_control::ForgeExecutionCoordinator::start(control.clone(), 2)?;
         let approval =
@@ -862,7 +875,14 @@ mod tests {
         let state = forge_backend::AppState::new(
             config,
             Arc::new(executor),
-            Arc::new(forge_backend::events::ControlEventQuery::new(control)),
+            Arc::new(forge_backend::events::ControlEventQuery::new(
+                control.clone(),
+            )),
+            forge_backend::http::LiveRuntimeHandles {
+                probe: Arc::new(control),
+                execution_fast_lane: Arc::new(execution.client()),
+                runtime_instance: uuid::Uuid::now_v7(),
+            },
         );
         let host = super::RunningHost {
             state,

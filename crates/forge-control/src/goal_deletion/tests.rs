@@ -102,7 +102,7 @@ fn fixture_with_relative_workspace(
     )?;
     drop(store);
 
-    let control = ForgeControl::new(GlobalRegistry::open(&registry_path)?);
+    let control = ForgeControl::for_test(GlobalRegistry::open(&registry_path)?);
     let locator =
         WorkspaceLocator::new(location_id, LocationRevision::INITIAL, relative_workspace)?;
     let scope = control.resolve_workspace(location_id, LocationRevision::INITIAL, &locator)?;
@@ -1034,7 +1034,7 @@ fn assert_owned_delete_projection(
     assert!(
         preserved
             .content()
-            .is_some_and(|content| content.contains("other-after"))
+            .is_some_and(|content| content.contains("+seed"))
     );
     let listed = fixture.control.diff_list(&DiffListRequest {
         scope: fixture.scope.clone(),
@@ -1241,7 +1241,8 @@ fn interrupted_goal_cleanup_reads_back_hash_and_root_fences_then_resumes_after_r
     )?;
 
     fs::write(&artifact_path, &original_artifact)?;
-    let reopened = ForgeControl::new(GlobalRegistry::open(fixture.root.join("registry.sqlite3"))?);
+    let reopened =
+        ForgeControl::for_test(GlobalRegistry::open(fixture.root.join("registry.sqlite3"))?);
     let resumed = reopened.goal_delete(&request, Some(&fixture.root.join("product-cache")))?;
     assert_eq!(resumed.phase(), GoalDeletePhase::Complete);
     assert_eq!(resumed.remaining_count(), 0);
@@ -1271,56 +1272,5 @@ fn interrupted_goal_cleanup_reads_back_hash_and_root_fences_then_resumes_after_r
     let reopened_layout = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("missing layout")?;
     assert_eq!(reopened_layout.root_fingerprint()?, expected_root);
     fs::remove_dir_all(fixture.root)?;
-    Ok(())
-}
-
-/// Prepare isolated, deliberately blocked state for manual native GUI acceptance.
-/// This is a fixture initializer, not a passing recovery test; the ordinary
-/// recovery test above remains mandatory and always verifies complete cleanup.
-#[test]
-#[ignore = "explicit native GUI fixture initializer; leaves only its printed temporary root"]
-fn native_goal_deletion_recovery_fixture() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = fixture_with_relative_workspace("native-gui-recovery", Path::new("."))?;
-    let root = workspace_root(&fixture);
-    fs::write(root.join("native.rs"), b"before\n")?;
-    let authority = seed_source_writer(&fixture, 0xD3_6000, &["native.rs"])?;
-    let source_goal = fixture
-        .control
-        .goal_get(
-            &fixture.scope,
-            fixture.activity_id,
-            authority.attribution().goal_id(),
-        )?
-        .ok_or("native fixture Goal missing")?;
-    let diff_id = apply_source_update(
-        &fixture,
-        authority,
-        SourceUpdate::new(
-            GoalWorkAttribution::from(authority.attribution()),
-            "native.rs",
-            b"before\n",
-            b"after\n",
-            0xD3_6200,
-            0xD3_6201,
-        ),
-    )?;
-    let (artifact, _, _) = diff_artifact(&fixture, diff_id)?;
-    fs::write(fixture.root.join("original.diff.zst"), fs::read(&artifact)?)?;
-    fs::write(&artifact, b"blocked native acceptance fixture")?;
-    release_source_writer(&fixture, authority)?;
-    let request = delete_request(
-        &fixture,
-        &source_goal,
-        GoalDeletionTarget::Goal,
-        Some(DagHeadRevision::INITIAL),
-    )?;
-    let blocked = fixture
-        .control
-        .goal_delete(&request, Some(&fixture.root.join("product-cache")))?;
-    assert_eq!(blocked.phase(), GoalDeletePhase::Blocked);
-    assert_eq!(blocked.remaining_count(), 1);
-    println!("NATIVE_FIXTURE_ROOT={}", fixture.root.display());
-    println!("NATIVE_FIXTURE_ARTIFACT={}", artifact.display());
-    println!("NATIVE_FIXTURE_ACTIVITY={}", fixture.activity_id);
     Ok(())
 }

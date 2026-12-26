@@ -1,24 +1,6 @@
-//! Multi-workspace isolation proof for the pure backend (GLM pure-backend
-//! lane, G3 산출물 2).
-//!
-//! One real backend server composes real control/persistence state for three
-//! concurrently-registered Workspaces (distinct Locations, distinct
-//! `.heterarchy-forge` state roots, one shared Global Registry). Proven here:
-//!
-//! 1. Durable semantic-event sequences and digests are per-Workspace: every
-//!    Workspace has its own contiguous 1..N sequence, digests never appear in
-//!    another Workspace's page, and a live tail observes only its own
-//!    Workspace's newly published event.
-//! 2. `WriterLease` authority is Workspace-scoped: an active lease in one
-//!    Workspace does not fence another Workspace's acquire, an overlapping
-//!    acquire inside the same Workspace is still a typed conflict, and lease
-//!    reads/listings from one Workspace cannot observe another's lease.
-//! 3. Execution-journal reads are Workspace-scoped: a well-formed execution
-//!    read under one Workspace's authority cannot observe an execution
-//!    identity that does not exist in that Workspace's journal (typed
-//!    absence, stable across retries). A full real admitted execution per
-//!    Workspace is covered by the existing `real_execution` suites and is
-//!    not duplicated here.
+//! Multi-workspace isolation integration suite: verifies per-workspace
+//! semantic-event sequences, `WriterLease` scoping, and execution-journal
+//! isolation across three concurrently registered workspaces.
 
 use std::fs;
 use std::net::SocketAddr;
@@ -169,7 +151,7 @@ fn prepare_workspace_slot(
     );
     drop(WorkspaceStore::open(&layout, &establish)?);
     drop(locations);
-    let control = ForgeControl::new(GlobalRegistry::open(registry_path)?);
+    let control = ForgeControl::for_test(GlobalRegistry::open(registry_path)?);
     let located = control
         .workspace_discover(location_id, forge_domain::LocationRevision::INITIAL)?
         .into_iter()
@@ -426,8 +408,9 @@ async fn build_fixture() -> Result<MultiFixture, Box<dyn std::error::Error>> {
             add_millis(now, offset)?,
         )?);
     }
-    let (client, worker) =
-        ForgeControlWorker::start(ForgeControl::new(GlobalRegistry::open(&registry_path)?))?;
+    let (client, worker) = ForgeControlWorker::start(ForgeControl::for_test(
+        GlobalRegistry::open(&registry_path)?,
+    ))?;
     let runtime_instance_id = RuntimeInstanceId::from_uuid(Uuid::now_v7());
     let mut slots = Vec::new();
     for (index, mut slot) in workspaces.into_iter().enumerate() {
@@ -443,7 +426,7 @@ async fn build_fixture() -> Result<MultiFixture, Box<dyn std::error::Error>> {
     let execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;
     let approval = ForgeApprovalCoordinator::start(client.clone(), execution.client())?;
     let (activity_leases, lease_worker) = ForgeControlWorker::start_activity_lease(
-        ForgeControl::new(GlobalRegistry::open_existing(&registry_path)?),
+        ForgeControl::for_test(GlobalRegistry::open_existing(&registry_path)?),
     )?;
     let state = assemble(
         BackendConfig::new(

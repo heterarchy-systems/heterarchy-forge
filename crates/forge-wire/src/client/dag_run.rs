@@ -362,16 +362,11 @@ impl ForgeHttpClient {
         let mut candidates = Vec::with_capacity(request.candidates.len());
         for candidate in &request.candidates {
             validate_non_nil(candidate.member_id.into_uuid())?;
-            if let Some(ref oid) = candidate.expected_output_commit_oid {
-                validate_commit_oid(oid)?;
-            }
+            validate_commit_oid(&candidate.expected_output_commit_oid)?;
             candidates.push(DagRunConvergenceCandidateDto {
                 member_id: candidate.member_id.into_uuid(),
                 expected_output_commit_oid: candidate.expected_output_commit_oid.clone(),
-                expected_diff_digest: candidate
-                    .expected_diff_digest
-                    .as_ref()
-                    .map(|bytes| encode_hex(bytes)),
+                expected_diff_digest: encode_hex(&candidate.expected_diff_digest),
             });
         }
         let fields = json!({
@@ -418,18 +413,16 @@ impl ForgeHttpClient {
         validate_non_nil(request.settlement_id)?;
         validate_non_nil(request.coordinator_agent_id.into_uuid())?;
         validate_non_nil(request.session_id.into_uuid())?;
-        if let Some(activity_id) = request.activity_id {
-            validate_non_nil(activity_id.into_uuid())?;
-        }
+        validate_non_nil(request.activity_id.into_uuid())?;
         validate_commit_oid(&request.converged_commit_oid)?;
         let fields = json!({
-            "activity_id": request.activity_id.map(forge_domain::ActivityId::into_uuid),
+            "activity_id": request.activity_id.into_uuid(),
             "actor": actor_dto(&request.scope, request.session_id, request.principal),
             "coordinator_agent_id": request.coordinator_agent_id.into_uuid(),
             "dag_run_id": request.dag_run_id.into_uuid(),
             "settlement_id": request.settlement_id,
             "converged_commit_oid": request.converged_commit_oid,
-            "expected_diff_digest": request.expected_diff_digest.as_ref().map(|bytes| encode_hex(bytes)),
+            "expected_diff_digest": encode_hex(&request.expected_diff_digest),
             "settled_at_ms": request.settled_at.get(),
         });
         let wire: DagRunSettleWire = self

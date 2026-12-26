@@ -6,8 +6,7 @@ use forge_workspace::ExistingWorkspaceStateLayout;
 use thiserror::Error;
 
 use crate::{
-    ExecutionLaunchKind, PackageVExecutableCapability, RustCiGeneratedPackageOutput,
-    RustCiToolchainCapability,
+    PackageVExecutableCapability, RustCiGeneratedPackageOutput, RustCiToolchainCapability,
 };
 
 pub(crate) const SANDBOX_EXEC_PATH: &str = "/usr/bin/sandbox-exec";
@@ -30,17 +29,28 @@ pub struct MacOsSandboxProfile {
     text: String,
 }
 
+/// Discriminated confinement spec eliminating invalid cross-field combinations.
 #[derive(Clone, Copy)]
-struct SandboxProfileInput<'a> {
-    layout: &'a ExistingWorkspaceStateLayout,
-    permissions: ExecutionPermissions,
-    launch_kind: ExecutionLaunchKind,
-    capability: Option<&'a RustCiToolchainCapability>,
-    runtime: Option<&'a crate::RustCiRuntimePaths>,
-    generated_package_output: Option<&'a RustCiGeneratedPackageOutput>,
-    package_cloudflared: Option<&'a Path>,
-    verification_source: Option<&'a Path>,
-    package_executable: Option<&'a Path>,
+pub(crate) enum SandboxLaunchSpec<'a> {
+    Baseline {
+        permissions: ExecutionPermissions,
+    },
+    PackageVerification {
+        source: &'a Path,
+        capability: &'a PackageVExecutableCapability,
+    },
+    RustCi {
+        capability: &'a RustCiToolchainCapability,
+        runtime: &'a crate::RustCiRuntimePaths,
+        verification_source: Option<&'a Path>,
+    },
+    RustCiGeneratedPackage {
+        capability: &'a RustCiToolchainCapability,
+        runtime: &'a crate::RustCiRuntimePaths,
+        output: &'a RustCiGeneratedPackageOutput,
+        cloudflared: &'a Path,
+        verification_source: Option<&'a Path>,
+    },
 }
 
 impl fmt::Debug for MacOsSandboxProfile {
@@ -65,40 +75,44 @@ impl MacOsSandboxProfile {
         layout: &ExistingWorkspaceStateLayout,
         permissions: ExecutionPermissions,
     ) -> Result<Self, SandboxBackendError> {
-        Self::for_launch(
-            layout,
-            permissions,
-            ExecutionLaunchKind::Baseline,
-            None,
-            None,
-            None,
-            None,
-        )
+        Self::for_spec(layout, SandboxLaunchSpec::Baseline { permissions })
     }
 
-    /// Build the sandbox for a trusted launch policy.  Baseline retains the
-    /// historical permission projection; Rust CI uses only its validated
-    /// product-cache capability and never widens Workspace writes/network.
-    pub fn for_launch(
+    /// Build the sandbox for a discriminated launch spec. Invalid cross-field
+    /// combinations (missing Rust CI capability/runtime/helper or mixing
+    /// package verification with baseline workspace writes) are unrepresentable.
+    pub(crate) fn for_spec(
         layout: &ExistingWorkspaceStateLayout,
-        permissions: ExecutionPermissions,
-        launch_kind: ExecutionLaunchKind,
-        capability: Option<&RustCiToolchainCapability>,
-        runtime: Option<&crate::RustCiRuntimePaths>,
-        generated_package_output: Option<&RustCiGeneratedPackageOutput>,
-        package_cloudflared: Option<&Path>,
+        spec: SandboxLaunchSpec<'_>,
     ) -> Result<Self, SandboxBackendError> {
-        Self::build(SandboxProfileInput {
-            layout,
-            permissions,
-            launch_kind,
-            capability,
-            runtime,
-            generated_package_output,
-            package_cloudflared,
-            verification_source: None,
-            package_executable: None,
-        })
+        match spec {
+            SandboxLaunchSpec::PackageVerification { source, capability } => {
+                validate_package_verification_scope(layout, source, capability.path())?;
+            }
+            SandboxLaunchSpec::RustCi {
+                capability,
+                runtime,
+                verification_source: Some(source),
+            }
+            | SandboxLaunchSpec::RustCiGeneratedPackage {
+                capability,
+                runtime,
+                verification_source: Some(source),
+                ..
+            } => {
+                validate_verification_scope(layout, source, capability, runtime)?;
+            }
+            SandboxLaunchSpec::Baseline { .. }
+            | SandboxLaunchSpec::RustCi {
+                verification_source: None,
+                ..
+            }
+            | SandboxLaunchSpec::RustCiGeneratedPackage {
+                verification_source: None,
+                ..
+            } => {}
+        }
+        Self::build(layout, spec)
     }
 
     /// The runner supplies only the root of its validated, retained snapshot.
@@ -110,74 +124,20 @@ impl MacOsSandboxProfile {
         capability: &RustCiToolchainCapability,
         runtime: &crate::RustCiRuntimePaths,
     ) -> Result<Self, SandboxBackendError> {
-        Self::for_verification_launch(
+        Self::for_spec(
             layout,
-            source,
-            ExecutionLaunchKind::RustCi,
-            capability,
-            runtime,
-            None,
-            None,
+            SandboxLaunchSpec::RustCi {
+                capability,
+                runtime,
+                verification_source: Some(source),
+            },
         )
     }
 
-    pub(crate) fn for_verification_launch(
+    fn build(
         layout: &ExistingWorkspaceStateLayout,
-        source: &Path,
-        launch_kind: ExecutionLaunchKind,
-        capability: &RustCiToolchainCapability,
-        runtime: &crate::RustCiRuntimePaths,
-        generated_package_output: Option<&RustCiGeneratedPackageOutput>,
-        package_cloudflared: Option<&Path>,
+        spec: SandboxLaunchSpec<'_>,
     ) -> Result<Self, SandboxBackendError> {
-        if launch_kind == ExecutionLaunchKind::Baseline {
-            return Err(SandboxBackendError::VerificationSourceScope);
-        }
-        validate_verification_scope(layout, source, capability, runtime)?;
-        Self::build(SandboxProfileInput {
-            layout,
-            permissions: ExecutionPermissions::new(true, false, false),
-            launch_kind,
-            capability: Some(capability),
-            runtime: Some(runtime),
-            generated_package_output,
-            package_cloudflared,
-            verification_source: Some(source),
-            package_executable: None,
-        })
-    }
-
-    pub(crate) fn for_package_verification_launch(
-        layout: &ExistingWorkspaceStateLayout,
-        source: &Path,
-        capability: &PackageVExecutableCapability,
-    ) -> Result<Self, SandboxBackendError> {
-        validate_package_verification_scope(layout, source, capability.path())?;
-        Self::build(SandboxProfileInput {
-            layout,
-            permissions: ExecutionPermissions::new(true, false, false),
-            launch_kind: ExecutionLaunchKind::Baseline,
-            capability: None,
-            runtime: None,
-            generated_package_output: None,
-            package_cloudflared: None,
-            verification_source: Some(source),
-            package_executable: Some(capability.path()),
-        })
-    }
-
-    fn build(input: SandboxProfileInput<'_>) -> Result<Self, SandboxBackendError> {
-        let SandboxProfileInput {
-            layout,
-            permissions,
-            launch_kind,
-            capability,
-            runtime,
-            generated_package_output,
-            package_cloudflared,
-            verification_source,
-            package_executable,
-        } = input;
         if Self::status() == SandboxBackendStatus::Unavailable {
             return Err(SandboxBackendError::Unavailable);
         }
@@ -189,69 +149,57 @@ impl MacOsSandboxProfile {
              (allow file-read-metadata (subpath \"/\"))\n\
              (allow file-read* (subpath \"/private/etc/ssl\"))\n",
         );
-        if let Some(source) = verification_source {
-            let source = scheme_path(source)?;
-            writeln!(&mut text, "(allow file-read* (subpath {source}))")
-                .map_err(|_| SandboxBackendError::ProfileFormatting)?;
-            writeln!(&mut text, "(deny file-write* (subpath {source}))")
-                .map_err(|_| SandboxBackendError::ProfileFormatting)?;
-            // Explicit exclusions also fence any broader system/toolchain
-            // read rule. The sole exception is this execution's source tree.
-            writeln!(
-                &mut text,
-                "(deny file-read-data (require-all (subpath {workspace}) (require-not (subpath {source}))))"
-            )
-            .map_err(|_| SandboxBackendError::ProfileFormatting)?;
-            writeln!(&mut text, "(deny file-write* (subpath {workspace}))")
-                .map_err(|_| SandboxBackendError::ProfileFormatting)?;
-            if let Some(executable) = package_executable {
-                let executable = scheme_path(executable)?;
-                writeln!(&mut text, "(allow file-read* (literal {executable}))")
+        match spec {
+            SandboxLaunchSpec::Baseline { permissions } => {
+                if permissions.workspace_read() || permissions.workspace_write() {
+                    writeln!(&mut text, "(allow file-read* (subpath {workspace}))")
+                        .map_err(|_| SandboxBackendError::ProfileFormatting)?;
+                }
+                if permissions.workspace_write() {
+                    writeln!(&mut text, "(allow file-write* (subpath {workspace}))")
+                        .map_err(|_| SandboxBackendError::ProfileFormatting)?;
+                }
+                writeln!(&mut text, "(deny file-read-data (subpath {state}))")
                     .map_err(|_| SandboxBackendError::ProfileFormatting)?;
-            }
-        } else if permissions.workspace_read() || permissions.workspace_write() {
-            writeln!(&mut text, "(allow file-read* (subpath {workspace}))")
-                .map_err(|_| SandboxBackendError::ProfileFormatting)?;
-        }
-        if launch_kind == ExecutionLaunchKind::Baseline && permissions.workspace_write() {
-            writeln!(&mut text, "(allow file-write* (subpath {workspace}))")
-                .map_err(|_| SandboxBackendError::ProfileFormatting)?;
-        }
-        if verification_source.is_none() {
-            writeln!(&mut text, "(deny file-read-data (subpath {state}))")
-                .map_err(|_| SandboxBackendError::ProfileFormatting)?;
-        }
-        writeln!(&mut text, "(deny file-write* (subpath {state}))")
-            .map_err(|_| SandboxBackendError::ProfileFormatting)?;
-        match launch_kind {
-            ExecutionLaunchKind::Baseline => {
-                if package_executable.is_none()
-                    && (permissions.workspace_read() || permissions.workspace_write())
-                {
+                writeln!(&mut text, "(deny file-write* (subpath {state}))")
+                    .map_err(|_| SandboxBackendError::ProfileFormatting)?;
+                if permissions.workspace_read() || permissions.workspace_write() {
                     append_apple_git_runtime_rules(&mut text)?;
                 }
-                if package_executable.is_none() && permissions.network() {
+                if permissions.network() {
                     text.push_str("(allow network*)\n");
                 }
             }
-            ExecutionLaunchKind::RustCi | ExecutionLaunchKind::RustCiGeneratedPackage => {
-                let capability = capability.ok_or(SandboxBackendError::RustCiCapabilityRequired)?;
-                let runtime = runtime.ok_or(SandboxBackendError::RustCiRuntimeRequired)?;
-                let package_cloudflared =
-                    if launch_kind == ExecutionLaunchKind::RustCiGeneratedPackage {
-                        Some(
-                            package_cloudflared
-                                .ok_or(SandboxBackendError::RustCiPackageHelperRequired)?,
-                        )
-                    } else {
-                        None
-                    };
+            SandboxLaunchSpec::PackageVerification { source, capability } => {
+                append_verification_source_rules(&mut text, &workspace, source)?;
+                let executable = scheme_path(capability.path())?;
+                writeln!(&mut text, "(allow file-read* (literal {executable}))")
+                    .map_err(|_| SandboxBackendError::ProfileFormatting)?;
+                writeln!(&mut text, "(deny file-write* (subpath {state}))")
+                    .map_err(|_| SandboxBackendError::ProfileFormatting)?;
+            }
+            SandboxLaunchSpec::RustCi {
+                capability,
+                runtime,
+                verification_source,
+            } => {
+                append_rust_ci_source_rules(&mut text, &workspace, &state, verification_source)?;
+                append_rust_ci_rules(&mut text, capability, runtime, None, None)?;
+            }
+            SandboxLaunchSpec::RustCiGeneratedPackage {
+                capability,
+                runtime,
+                output,
+                cloudflared,
+                verification_source,
+            } => {
+                append_rust_ci_source_rules(&mut text, &workspace, &state, verification_source)?;
                 append_rust_ci_rules(
                     &mut text,
                     capability,
                     runtime,
-                    generated_package_output,
-                    package_cloudflared,
+                    Some(output),
+                    Some(cloudflared),
                 )?;
             }
         }
@@ -267,6 +215,47 @@ impl MacOsSandboxProfile {
     pub fn as_str(&self) -> &str {
         &self.text
     }
+}
+
+fn append_verification_source_rules(
+    text: &mut String,
+    workspace: &str,
+    source: &Path,
+) -> Result<(), SandboxBackendError> {
+    let source = scheme_path(source)?;
+    writeln!(text, "(allow file-read* (subpath {source}))")
+        .map_err(|_| SandboxBackendError::ProfileFormatting)?;
+    writeln!(text, "(deny file-write* (subpath {source}))")
+        .map_err(|_| SandboxBackendError::ProfileFormatting)?;
+    // Explicit exclusions also fence any broader system/toolchain
+    // read rule. The sole exception is this execution's source tree.
+    writeln!(
+        text,
+        "(deny file-read-data (require-all (subpath {workspace}) (require-not (subpath {source}))))"
+    )
+    .map_err(|_| SandboxBackendError::ProfileFormatting)?;
+    writeln!(text, "(deny file-write* (subpath {workspace}))")
+        .map_err(|_| SandboxBackendError::ProfileFormatting)?;
+    Ok(())
+}
+
+fn append_rust_ci_source_rules(
+    text: &mut String,
+    workspace: &str,
+    state: &str,
+    verification_source: Option<&Path>,
+) -> Result<(), SandboxBackendError> {
+    if let Some(source) = verification_source {
+        append_verification_source_rules(text, workspace, source)?;
+    } else {
+        writeln!(text, "(allow file-read* (subpath {workspace}))")
+            .map_err(|_| SandboxBackendError::ProfileFormatting)?;
+        writeln!(text, "(deny file-read-data (subpath {state}))")
+            .map_err(|_| SandboxBackendError::ProfileFormatting)?;
+    }
+    writeln!(text, "(deny file-write* (subpath {state}))")
+        .map_err(|_| SandboxBackendError::ProfileFormatting)?;
+    Ok(())
 }
 
 pub(super) fn validate_verification_scope(
@@ -468,10 +457,7 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    use crate::{
-        ExecutionLaunchKind, RustCiDiscoveryInput, RustCiHostArchitecture,
-        RustCiToolchainCapability,
-    };
+    use crate::{RustCiDiscoveryInput, RustCiHostArchitecture, RustCiToolchainCapability};
     use forge_workspace::WorkspaceStateLayout;
 
     use super::*;
@@ -612,10 +598,12 @@ mod tests {
         permissions.set_mode(0o755);
         fs::set_permissions(&executable, permissions)?;
         let capability = PackageVExecutableCapability::prepare_at(&executable)?;
-        let profile = MacOsSandboxProfile::for_package_verification_launch(
+        let profile = MacOsSandboxProfile::for_spec(
             &layout,
-            &source_root,
-            &capability,
+            SandboxLaunchSpec::PackageVerification {
+                source: &source_root,
+                capability: &capability,
+            },
         )?;
         let test_name = "sandbox::tests::package_verification_sandbox_denies_out_of_scope_access";
         let mut child = Command::new(SANDBOX_EXEC_PATH)
@@ -815,14 +803,13 @@ mod tests {
             forge_domain::WorkspaceRootFingerprint::from_bytes([1; 16]),
             forge_domain::ExecutionId::from_uuid(uuid::Uuid::from_u128(2)),
         )?;
-        let profile = MacOsSandboxProfile::for_launch(
+        let profile = MacOsSandboxProfile::for_spec(
             &layout,
-            ExecutionPermissions::new(true, true, true),
-            ExecutionLaunchKind::RustCi,
-            Some(&capability),
-            Some(&runtime),
-            None,
-            None,
+            SandboxLaunchSpec::RustCi {
+                capability: &capability,
+                runtime: &runtime,
+                verification_source: None,
+            },
         )?;
         let text = profile.as_str();
         assert!(text.contains(&format!(
@@ -999,14 +986,15 @@ mod tests {
         let runtime = capability.ensure_runtime_paths(workspace, fingerprint, execution)?;
         let output =
             capability.ensure_generated_package_output(workspace, fingerprint, execution)?;
-        let profile = MacOsSandboxProfile::for_launch(
+        let profile = MacOsSandboxProfile::for_spec(
             &layout,
-            ExecutionPermissions::new(true, false, false),
-            ExecutionLaunchKind::RustCiGeneratedPackage,
-            Some(&capability),
-            Some(&runtime),
-            Some(&output),
-            Some(Path::new("/private/tmp/forge-bundled-cloudflared")),
+            SandboxLaunchSpec::RustCiGeneratedPackage {
+                capability: &capability,
+                runtime: &runtime,
+                output: &output,
+                cloudflared: Path::new("/private/tmp/forge-bundled-cloudflared"),
+                verification_source: None,
+            },
         )?;
         let text = profile.as_str();
         assert!(text.contains(&format!(

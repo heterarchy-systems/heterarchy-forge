@@ -19,7 +19,7 @@ use uuid::Uuid;
 use forge_control::ResolvedWorkspaceScope;
 
 use crate::envelope::StreamResyncHint;
-use crate::error::{ErrorCode, ForgeError};
+use crate::error::ForgeError;
 
 pub mod control;
 pub use control::ControlEventQuery;
@@ -419,11 +419,6 @@ pub fn validate_cursor_pair(
         (Some(header), _) => Ok(Some(header)),
         (None, cursor) => Ok(cursor),
     }
-}
-
-/// Typed error code check used by tests to assert resync mapping.
-pub const fn is_resync(error: &ForgeError) -> bool {
-    matches!(error.code(), ErrorCode::ResyncRequired)
 }
 
 #[cfg(test)]

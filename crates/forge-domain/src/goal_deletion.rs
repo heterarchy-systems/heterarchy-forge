@@ -19,10 +19,6 @@ impl GoalDeletionTarget {
     pub const fn deletes_goal(self) -> bool {
         matches!(self, Self::Goal)
     }
-
-    pub const fn deletes_dag(self) -> bool {
-        true
-    }
 }
 
 /// Exact durable identity/revision fence for one permanent deletion request.

@@ -342,6 +342,13 @@ pub(super) async fn assert_http_lease_and_mutation_readback(
     Ok(diff_id)
 }
 
+const SEED_DIFF_BYTES: &[u8] = b"--- /dev/null\n+++ b/file.txt\n@@ -0,0 +1 @@\n+seed\n";
+const SEED_DIFF_ZST: &[u8] = &[
+    40, 181, 47, 253, 4, 88, 137, 1, 0, 45, 45, 45, 32, 47, 100, 101, 118, 47, 110, 117, 108, 108,
+    10, 43, 43, 43, 32, 98, 47, 102, 105, 108, 101, 46, 116, 120, 116, 10, 64, 64, 32, 45, 48, 44,
+    48, 32, 43, 49, 32, 64, 64, 10, 43, 115, 101, 101, 100, 10, 35, 60, 242, 250,
+];
+
 fn seed_historical_diff(
     fixture: &Fixture,
     _write_authority: forge_domain::SourceWriteAuthority,
@@ -359,23 +366,20 @@ fn seed_historical_diff(
         .get_activity(fixture.activity_id)?
         .ok_or("activity missing")?;
     drop(store);
-    let filesystem = forge_workspace::ConfinedWorkspace::open(&layout)?;
-    let diff_artifacts = filesystem.diff_artifact_store()?;
-    let rendered = forge_workspace::render_diff_evidence(
-        &relative_path,
-        forge_domain::DiffChangeKind::Created,
-        &forge_workspace::CapturedDiffSource::Absent,
-        &forge_workspace::CapturedDiffSource::Text(String::from_utf8(content.to_vec())?),
-    )?;
-    let forge_workspace::RenderedDiffEvidence::Text(rendered_text) = rendered else {
-        return Err("expected text diff".into());
-    };
     let diff_id = forge_domain::DiffId::for_change_set(change_set_id);
-    let staged = diff_artifacts.stage(diff_id, &rendered_text)?;
+    let artifact_name = format!("diff_{diff_id}.diff.zst");
+    std::fs::write(layout.diffs().join(&artifact_name), SEED_DIFF_ZST)?;
     std::fs::write(fixture.workspace_root.join(MUTATION_PATH), content)?;
-    let published = diff_artifacts.publish(staged)?;
-    let expected = published.expectation();
-    let artifact_path = published.relative_path()?;
+    let expected = forge_workspace::DiffArtifactExpectation::new(
+        diff_id,
+        forge_domain::DiffPayloadHash::for_content(SEED_DIFF_ZST),
+        forge_domain::DiffPayloadHash::for_content(SEED_DIFF_BYTES),
+        forge_domain::DiffByteCount::new(u64::try_from(SEED_DIFF_ZST.len())?),
+        forge_domain::DiffByteCount::new(u64::try_from(SEED_DIFF_BYTES.len())?),
+    );
+    let artifact_path = forge_domain::DiffArtifactRelativePath::new(
+        std::path::PathBuf::from("diffs").join(artifact_name),
+    )?;
 
     let connection = rusqlite::Connection::open(layout.database_path())?;
     connection.pragma_update(None, "foreign_keys", true)?;
@@ -419,8 +423,8 @@ fn seed_historical_diff(
         rusqlite::params![
             diff_id.into_uuid().as_bytes().as_slice(),
             relative_path.as_path().as_os_str().as_bytes(),
-            i64::from(rendered_text.additions().get()),
-            i64::from(rendered_text.deletions().get()),
+            1_i64,
+            0_i64,
         ],
     )?;
     Ok(())

@@ -825,8 +825,10 @@ mod tests {
         let (goal, node) = seed_goal_and_node(&mut store, workspace_id, activity_id, coordinator)?;
         drop(store);
 
-        let control =
-            ForgeControl::from_location_service(locations, root.join("agent-sessions.sqlite3"));
+        let control = ForgeControl::from_location_service_for_test(
+            locations,
+            root.join("agent-sessions.sqlite3"),
+        );
         let locator = WorkspaceLocator::new(
             location_id,
             LocationRevision::INITIAL,

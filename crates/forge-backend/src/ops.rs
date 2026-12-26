@@ -24,6 +24,15 @@ use forge_domain::{
 
 use crate::error::ForgeError;
 
+pub(super) fn checked_now_millis() -> Result<TimestampMillis, ForgeError> {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| ForgeError::internal())?
+        .as_millis();
+    let millis = i64::try_from(millis).map_err(|_| ForgeError::internal())?;
+    TimestampMillis::new(millis).map_err(|_| ForgeError::internal())
+}
+
 pub mod activity_leases;
 pub mod activity_lifecycle;
 mod activity_projection;

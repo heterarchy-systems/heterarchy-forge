@@ -1,27 +1,12 @@
-//! Isolated DAG run member workspace provisioning (`Inherit`, `Share`, `Branch`),
-//! deterministic 3-way merge convergence, and crash-safe Preimage-CAS workspace
-//! settlement.
+//! Isolated DAG-run member workspace provisioning (`Inherit`, `Share`, `Branch`),
+//! deterministic 3-way merge convergence, and crash-safe preimage-CAS settlement.
 //!
-//! Architecture & Isolation Boundaries:
-//! - **Bare Git Store (`dag-store.git`)**:
-//!   Reuses `<workspace_root>/.heterarchy-forge/artifacts/node-workspaces/dag-store.git`
-//!   with DAG-run-scoped refs `refs/forge/dag-run/<dag_run_id>/base`,
-//!   `refs/forge/dag-run/<dag_run_id>/member/<member_id>`, and
-//!   `refs/forge/dag-run/<dag_run_id>/converged`.
-//! - **External Runtime Worktrees**:
-//!   Always materialized outside `<workspace_root>` and strictly forbidden under
+//! - Uses the Forge-owned bare store (`dag-store.git`) with refs under
+//!   `refs/forge/dag-run/<dag_run_id>/{base,member/<member_id>,converged}`.
+//! - Materializes external worktrees outside `<workspace_root>` and never under
 //!   `/Volumes/256.SSD/RustBuild` (checked lexically, normalized, and across symlinks).
-//! - **Modes**:
-//!   - `Inherit`: read/verify-only view pinned to a baseline or candidate tree; refuses
-//!     `capture_dag_run_member_output` if any file mutated and never emits divergent output commits.
-//!   - `Share`: isolated external worktree backed by `dag-store.git` member ref.
-//!   - `Branch`: isolated standalone Git clone with independent `.git` metadata outside
-//!     `<workspace_root>`, importing the resulting tree into `dag-store.git` on capture.
-//! - **Settlement**:
-//!   Enforces `Preimage CAS` against `baseline_tree_blake3`, writes a crash-safe
-//!   `Prepared -> Applied` journal at
-//!   `.heterarchy-forge/recovery/dag-run-settlements/<dag_run_id>/settlement.journal`,
-//!   and atomically applies the converged tree to `<workspace_root>`.
+//! - Enforces read-only `Inherit` verification, isolated `Share`/`Branch` mutation,
+//!   and `Prepared -> Applied` journaled settlement against `baseline_tree_blake3`.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -710,35 +695,14 @@ impl Drop for TempDirGuard {
     }
 }
 
-/// Provision an isolated DAG run member workspace using the default non-SSD external worktree root.
-pub fn provision_dag_run_member_workspace(
-    layout: &ExistingWorkspaceStateLayout,
-    dag_run_id: DagRunId,
-    member_id: DagRunMemberId,
-    mode: DagRunWorkspaceMode,
-    candidate_commit_oid: Option<&str>,
-    observed_at: TimestampMillis,
-) -> Result<DagRunWorkspaceReceipt, DagRunWorkspaceError> {
-    provision_dag_run_member_workspace_in(
-        layout,
-        None,
-        None,
-        dag_run_id,
-        member_id,
-        mode,
-        candidate_commit_oid,
-        observed_at,
-    )
-}
-
 /// Provision an isolated DAG run member workspace under an explicit external worktrees root.
 ///
 /// Rejects any path resolving inside `/Volumes/256.SSD/RustBuild` or inside `<workspace_root>`.
 #[allow(clippy::too_many_arguments)]
 pub fn provision_dag_run_member_workspace_in(
     layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: Option<&Path>,
-    workspace_id: Option<WorkspaceId>,
+    external_worktrees_root: &Path,
+    workspace_id: WorkspaceId,
     dag_run_id: DagRunId,
     member_id: DagRunMemberId,
     mode: DagRunWorkspaceMode,
@@ -764,8 +728,8 @@ pub fn provision_dag_run_member_workspace_in(
 #[allow(clippy::too_many_arguments)]
 pub fn provision_dag_run_member_workspace_scoped_in(
     layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: Option<&Path>,
-    workspace_id: Option<WorkspaceId>,
+    external_worktrees_root: &Path,
+    workspace_id: WorkspaceId,
     dag_run_id: DagRunId,
     member_id: DagRunMemberId,
     mode: DagRunWorkspaceMode,
@@ -1498,7 +1462,7 @@ pub fn settle_dag_run_workspace(
     settlement_id: &str,
     dag_run_id: DagRunId,
     converged_commit_oid: &str,
-    expected_diff_digest: Option<[u8; 32]>,
+    expected_diff_digest: [u8; 32],
     settled_at: TimestampMillis,
 ) -> Result<DagRunSettlementReceipt, DagRunWorkspaceError> {
     let pinned = load_dag_run_baseline(layout, dag_run_id)?;
@@ -1533,8 +1497,8 @@ pub fn inspect_dag_run_settlement(
 /// and external worktrees for `dag_run_id`.
 pub fn purge_dag_run_workspaces(
     layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: Option<&Path>,
-    workspace_id: Option<WorkspaceId>,
+    external_worktrees_root: &Path,
+    workspace_id: WorkspaceId,
     dag_run_id: DagRunId,
 ) -> Result<(), DagRunWorkspaceError> {
     let run_meta_dir = dag_run_metadata_dir(layout, dag_run_id);
@@ -1551,26 +1515,33 @@ pub fn purge_dag_run_workspaces(
             source,
         })?;
     }
-    if let Ok(scope_root) = resolve_dag_run_scope_dir(layout, external_worktrees_root, workspace_id)
-    {
-        let external_run_dir = scope_root.join(dag_run_id.to_string());
-        if external_run_dir.exists() {
-            let _ = fs::remove_dir_all(&external_run_dir);
+    let scope_root = resolve_dag_run_scope_dir(layout, external_worktrees_root, workspace_id)?;
+    let external_run_dir = scope_root.join(dag_run_id.to_string());
+    match fs::remove_dir_all(&external_run_dir) {
+        Ok(()) => {}
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(DagRunWorkspaceError::Io {
+                context: "removing external DAG run worktrees",
+                source,
+            });
         }
     }
     let git_dir = dag_git_store_dir(layout);
     if git_dir.join("HEAD").exists() {
         let prefix = format!("refs/forge/dag-run/{dag_run_id}/");
-        if let Ok(dummy_ts) = TimestampMillis::new(1)
-            && let Ok(refs_raw) = run_git_in_workdir(
-                &git_dir,
-                &["for-each-ref", "--format=%(refname)", &prefix],
-                dummy_ts,
-            )
-        {
-            for ref_name in refs_raw.lines().map(str::trim).filter(|r| !r.is_empty()) {
-                let _ = delete_git_ref(&git_dir, ref_name, dummy_ts);
-            }
+        let dummy_ts =
+            TimestampMillis::new(1).map_err(|_| DagRunWorkspaceError::CorruptManifest {
+                path: git_dir.clone(),
+                reason: "invalid purge timestamp",
+            })?;
+        let refs_raw = run_git_in_workdir(
+            &git_dir,
+            &["for-each-ref", "--format=%(refname)", &prefix],
+            dummy_ts,
+        )?;
+        for ref_name in refs_raw.lines().map(str::trim).filter(|r| !r.is_empty()) {
+            delete_git_ref(&git_dir, ref_name, dummy_ts)?;
         }
     }
     Ok(())
@@ -1584,7 +1555,7 @@ fn settle_dag_run_to_directory(
     dag_run_id: DagRunId,
     target_dir: &Path,
     converged_commit_oid: &str,
-    expected_diff_digest: Option<[u8; 32]>,
+    expected_diff_digest: [u8; 32],
     settled_at: TimestampMillis,
 ) -> Result<DagRunSettlementReceipt, DagRunWorkspaceError> {
     ensure_dag_git_store(layout)?;
@@ -1596,9 +1567,7 @@ fn settle_dag_run_to_directory(
         &candidate_manifest,
         &changed_paths,
     );
-    if let Some(expected) = expected_diff_digest
-        && expected != converged_diff_digest
-    {
+    if expected_diff_digest != converged_diff_digest {
         return Err(DagRunWorkspaceError::SettlementDiffDigestMismatch { dag_run_id });
     }
 

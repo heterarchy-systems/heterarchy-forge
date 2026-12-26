@@ -83,38 +83,6 @@ impl SourceWriteAuthority {
     }
 }
 
-/// The authenticated producer of one `ChangeSet`: the holder of the Writer
-/// Lease whose validated `SourceWriteAuthority` admitted the durable intent.
-/// The producing Agent is total — a `ChangeSet` completion in every supported
-/// path carries an authenticated actor — while the session stays optional so
-/// the durable fact can represent exactly what was recorded. The producer
-/// identity must be recorded inside the same authoritative transaction that
-/// terminalizes the `ChangeSet` and its Diff evidence.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ChangeSetProducer {
-    agent_id: AgentInstanceId,
-    session_id: Option<AgentSessionId>,
-}
-
-impl ChangeSetProducer {
-    pub const fn new(agent_id: AgentInstanceId, session_id: AgentSessionId) -> Self {
-        Self {
-            agent_id,
-            session_id: Some(session_id),
-        }
-    }
-
-    /// The total producer Agent identity; absence is unrepresentable.
-    pub const fn agent_id(self) -> AgentInstanceId {
-        self.agent_id
-    }
-
-    pub const fn session_id(self) -> Option<AgentSessionId> {
-        self.session_id
-    }
-}
-
 /// Maximum scope entries owned by one Writer Lease.
 pub const MAX_WRITER_LEASE_SCOPE_ENTRIES: usize = 64;
 /// Inclusive minimum Writer Lease duration in milliseconds.

@@ -11,9 +11,8 @@ use forge_domain::{
     AutoApprovalScopeState, AutoApprovalUseLimit, ExecutionActionClass,
     ExecutionAuthorizationRequest, ExecutionGrantId, ExecutionId, ExecutionKind,
     ExecutionListLimit, ExecutionPermissions, ExecutionPolicyDisposition, ExecutionRequest,
-    GoalAttribution, GoalNodeAttribution, GoalWorkAttribution, ProjectCommandClass,
-    ProjectCommandEvidence, RegisteredApprovalRequest, RequestedExecutionPermissions,
-    RuntimeInstanceId, TimestampMillis, WorkspaceId,
+    GoalAttribution, GoalNodeAttribution, ProjectCommandEvidence, RegisteredApprovalRequest,
+    RequestedExecutionPermissions, RuntimeInstanceId, TimestampMillis, WorkspaceId,
 };
 use forge_execution::execution_request_digest;
 use forge_persistence::{ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId};
@@ -26,7 +25,7 @@ use crate::approval_cleanup::{
 };
 use crate::approval_expiry::ApprovalExpiryPlan;
 use crate::execution_coordinator::{
-    AutoCoordinatorAuthorization, ExecutionCoordinatorStartRequest,
+    AutoCoordinatorAuthorization, ExecutionCoordinatorStartRequest, ExecutionOrigin,
 };
 use crate::{
     AgentExecutionAuthorityRequest, ApprovalActivityScope, ApprovalCreateRequest,
@@ -53,12 +52,9 @@ pub struct SubmitExecutionForApproval {
     scope: ResolvedWorkspaceScope,
     activity_id: ActivityId,
     runtime_instance_id: RuntimeInstanceId,
-    action: ExecutionActionClass,
     request: ExecutionRequest,
-    goal: Option<GoalWorkAttribution>,
     approval_id: Option<ApprovalRequestId>,
-    agent_authority: Option<AgentExecutionAuthorityRequest>,
-    project_command: Option<ProjectCommandEvidence>,
+    origin: ExecutionOrigin,
 }
 
 impl SubmitExecutionForApproval {
@@ -68,20 +64,13 @@ impl SubmitExecutionForApproval {
         runtime_instance_id: RuntimeInstanceId,
         request: ExecutionRequest,
     ) -> Self {
-        let action = match request.kind() {
-            ExecutionKind::Structured { .. } => ExecutionActionClass::DirectStructured,
-            ExecutionKind::Shell { .. } => ExecutionActionClass::ShellEscape,
-        };
         Self {
             scope,
             activity_id,
             runtime_instance_id,
-            action,
             request,
-            goal: None,
             approval_id: None,
-            agent_authority: None,
-            project_command: None,
+            origin: ExecutionOrigin::Direct { goal: None },
         }
     }
 
@@ -94,19 +83,12 @@ impl SubmitExecutionForApproval {
     }
 
     pub fn with_goal(mut self, attribution: GoalAttribution) -> Self {
-        self.goal = Some(attribution.into());
+        self.origin.set_goal(attribution.into());
         self
     }
 
     pub fn with_goal_node(mut self, attribution: GoalNodeAttribution) -> Self {
-        self.goal = Some(attribution.into());
-        self
-    }
-
-    /// Attach exact Agent/Goal/DAG/Node authority for Agent-originated
-    /// execution. Internal execution callers leave this unset.
-    pub fn with_agent_authority(mut self, authority: AgentExecutionAuthorityRequest) -> Self {
-        self.agent_authority = Some(authority);
+        self.origin.set_goal(attribution.into());
         self
     }
 
@@ -120,50 +102,27 @@ impl SubmitExecutionForApproval {
         runtime_instance_id: RuntimeInstanceId,
         request: ExecutionRequest,
         evidence: ProjectCommandEvidence,
+        authority: AgentExecutionAuthorityRequest,
     ) -> Result<Self, ForgeApprovalCoordinatorError> {
         if !matches!(request.kind(), ExecutionKind::Structured { .. }) {
             return Err(ForgeApprovalCoordinatorError::AttributionMismatch);
         }
-        let action = match evidence.class() {
-            ProjectCommandClass::Verify => ExecutionActionClass::DiscoveredProjectCommand,
-            ProjectCommandClass::GeneratedPackage => ExecutionActionClass::GeneratedProjectCommand,
-        };
         Ok(Self {
             scope,
             activity_id,
             runtime_instance_id,
-            action,
             request,
-            goal: None,
             approval_id: None,
-            agent_authority: None,
-            project_command: Some(evidence),
+            origin: ExecutionOrigin::AgentProjectCommand {
+                goal: None,
+                authority: Box::new(authority),
+                project_command: evidence,
+            },
         })
     }
 
-    /// Submit a command discovered from trusted Workspace metadata. This
-    /// ingress accepts structured execution only and preserves the distinct
-    /// Agent-originated command policy action class.
-    pub fn discovered(
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        runtime_instance_id: RuntimeInstanceId,
-        request: ExecutionRequest,
-    ) -> Result<Self, ForgeApprovalCoordinatorError> {
-        if !matches!(request.kind(), ExecutionKind::Structured { .. }) {
-            return Err(ForgeApprovalCoordinatorError::AttributionMismatch);
-        }
-        Ok(Self {
-            scope,
-            activity_id,
-            runtime_instance_id,
-            action: ExecutionActionClass::DiscoveredProjectCommand,
-            request,
-            goal: None,
-            approval_id: None,
-            agent_authority: None,
-            project_command: None,
-        })
+    pub(crate) fn action(&self) -> ExecutionActionClass {
+        self.origin.action_for(&self.request)
     }
 }
 
@@ -252,18 +211,41 @@ impl PendingApprovalProjection {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScopedAutoApprovalLocality {
+    Local,
+    External,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScopedAutoApprovalState {
+    Active { remaining_ttl_millis: i64 },
+    Expired,
+    Exhausted,
+    Revoked,
+    PolicyChanged,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoApprovalActionState {
+    Inactive,
+    Unavailable,
+    Scoped {
+        scope_id: AutoApprovalScopeId,
+        locality: ScopedAutoApprovalLocality,
+        state: ScopedAutoApprovalState,
+        expires_at: TimestampMillis,
+        used_count: u32,
+        max_uses: AutoApprovalUseLimit,
+    },
+}
+
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoApprovalActionStatus {
     action: ExecutionActionClass,
-    runtime_state: AutoApprovalRuntimeState,
-    locality: AutoApprovalScopeLocality,
-    scope_id: Option<AutoApprovalScopeId>,
-    scope_active: bool,
-    expires_at: Option<TimestampMillis>,
-    remaining_ttl_millis: Option<i64>,
-    used_count: u32,
-    max_uses: Option<u32>,
+    state: AutoApprovalActionState,
 }
 
 #[must_use]
@@ -296,28 +278,14 @@ impl AutoApprovalActionStatus {
     const fn disabled(action: ExecutionActionClass) -> Self {
         Self {
             action,
-            runtime_state: AutoApprovalRuntimeState::Inactive,
-            locality: AutoApprovalScopeLocality::None,
-            scope_id: None,
-            scope_active: false,
-            expires_at: None,
-            remaining_ttl_millis: None,
-            used_count: 0,
-            max_uses: Some(0),
+            state: AutoApprovalActionState::Inactive,
         }
     }
 
     const fn unavailable(action: ExecutionActionClass) -> Self {
         Self {
             action,
-            runtime_state: AutoApprovalRuntimeState::Unavailable,
-            locality: AutoApprovalScopeLocality::None,
-            scope_id: None,
-            scope_active: false,
-            expires_at: None,
-            remaining_ttl_millis: None,
-            used_count: 0,
-            max_uses: Some(0),
+            state: AutoApprovalActionState::Unavailable,
         }
     }
 
@@ -326,33 +294,33 @@ impl AutoApprovalActionStatus {
         observed_at: TimestampMillis,
         policy_revision: Option<forge_domain::PolicyRevision>,
     ) -> Self {
-        let runtime_state = if policy_revision.is_none() {
-            AutoApprovalRuntimeState::Unavailable
+        let state = if policy_revision.is_none() {
+            ScopedAutoApprovalState::Unavailable
         } else if policy_revision != Some(scope.policy_revision()) {
-            AutoApprovalRuntimeState::PolicyChanged
+            ScopedAutoApprovalState::PolicyChanged
         } else if scope.state() == AutoApprovalScopeState::Revoked {
-            AutoApprovalRuntimeState::Revoked
+            ScopedAutoApprovalState::Revoked
         } else if !scope.max_uses().permits(u64::from(scope.used_count())) {
-            AutoApprovalRuntimeState::Exhausted
+            ScopedAutoApprovalState::Exhausted
         } else if observed_at.get() >= scope.expires_at().get()
             || scope.state() == AutoApprovalScopeState::Expired
         {
-            AutoApprovalRuntimeState::Expired
+            ScopedAutoApprovalState::Expired
         } else {
-            AutoApprovalRuntimeState::Active
+            ScopedAutoApprovalState::Active {
+                remaining_ttl_millis: scope.expires_at().get().saturating_sub(observed_at.get()),
+            }
         };
-        let remaining_ttl_millis = (runtime_state == AutoApprovalRuntimeState::Active)
-            .then(|| scope.expires_at().get().saturating_sub(observed_at.get()));
         Self {
             action: scope.action(),
-            runtime_state,
-            locality: AutoApprovalScopeLocality::Local,
-            scope_id: Some(scope.id()),
-            scope_active: runtime_state == AutoApprovalRuntimeState::Active,
-            expires_at: Some(scope.expires_at()),
-            remaining_ttl_millis,
-            used_count: scope.used_count(),
-            max_uses: scope.max_uses().get().map(u32::from),
+            state: AutoApprovalActionState::Scoped {
+                scope_id: scope.id(),
+                locality: ScopedAutoApprovalLocality::Local,
+                state,
+                expires_at: scope.expires_at(),
+                used_count: scope.used_count(),
+                max_uses: scope.max_uses(),
+            },
         }
     }
 
@@ -360,44 +328,106 @@ impl AutoApprovalActionStatus {
         self.action
     }
 
+    pub const fn state(self) -> AutoApprovalActionState {
+        self.state
+    }
+
     pub const fn scope_active(self) -> bool {
-        self.scope_active
+        matches!(
+            self.state,
+            AutoApprovalActionState::Scoped {
+                state: ScopedAutoApprovalState::Active { .. },
+                ..
+            }
+        )
     }
 
     pub const fn runtime_state(self) -> AutoApprovalRuntimeState {
-        self.runtime_state
+        match self.state {
+            AutoApprovalActionState::Inactive => AutoApprovalRuntimeState::Inactive,
+            AutoApprovalActionState::Unavailable => AutoApprovalRuntimeState::Unavailable,
+            AutoApprovalActionState::Scoped { state, .. } => match state {
+                ScopedAutoApprovalState::Active { .. } => AutoApprovalRuntimeState::Active,
+                ScopedAutoApprovalState::Expired => AutoApprovalRuntimeState::Expired,
+                ScopedAutoApprovalState::Exhausted => AutoApprovalRuntimeState::Exhausted,
+                ScopedAutoApprovalState::Revoked => AutoApprovalRuntimeState::Revoked,
+                ScopedAutoApprovalState::PolicyChanged => AutoApprovalRuntimeState::PolicyChanged,
+                ScopedAutoApprovalState::Unavailable => AutoApprovalRuntimeState::Unavailable,
+            },
+        }
     }
 
     pub const fn locality(self) -> AutoApprovalScopeLocality {
-        self.locality
+        match self.state {
+            AutoApprovalActionState::Inactive | AutoApprovalActionState::Unavailable => {
+                AutoApprovalScopeLocality::None
+            }
+            AutoApprovalActionState::Scoped { locality, .. } => match locality {
+                ScopedAutoApprovalLocality::Local => AutoApprovalScopeLocality::Local,
+                ScopedAutoApprovalLocality::External => AutoApprovalScopeLocality::External,
+            },
+        }
     }
 
     pub const fn scope_id(self) -> Option<AutoApprovalScopeId> {
-        self.scope_id
+        match self.state {
+            AutoApprovalActionState::Inactive | AutoApprovalActionState::Unavailable => None,
+            AutoApprovalActionState::Scoped { scope_id, .. } => Some(scope_id),
+        }
     }
 
     pub const fn expires_at(self) -> Option<TimestampMillis> {
-        self.expires_at
+        match self.state {
+            AutoApprovalActionState::Inactive | AutoApprovalActionState::Unavailable => None,
+            AutoApprovalActionState::Scoped { expires_at, .. } => Some(expires_at),
+        }
     }
 
     pub const fn remaining_ttl_millis(self) -> Option<i64> {
-        self.remaining_ttl_millis
+        match self.state {
+            AutoApprovalActionState::Scoped {
+                state:
+                    ScopedAutoApprovalState::Active {
+                        remaining_ttl_millis,
+                    },
+                ..
+            } => Some(remaining_ttl_millis),
+            AutoApprovalActionState::Inactive
+            | AutoApprovalActionState::Unavailable
+            | AutoApprovalActionState::Scoped { .. } => None,
+        }
     }
 
     pub const fn used_count(self) -> u32 {
-        self.used_count
+        match self.state {
+            AutoApprovalActionState::Inactive | AutoApprovalActionState::Unavailable => 0,
+            AutoApprovalActionState::Scoped { used_count, .. } => used_count,
+        }
     }
 
     /// `None` denotes an explicit unlimited-count scope. An inactive status
     /// reports `Some(0)` and never implies an approval grant.
     pub const fn max_uses(self) -> Option<u32> {
-        self.max_uses
+        match self.state {
+            AutoApprovalActionState::Inactive | AutoApprovalActionState::Unavailable => Some(0),
+            AutoApprovalActionState::Scoped { max_uses, .. } => match max_uses.get() {
+                Some(limit) => Some(limit as u32),
+                None => None,
+            },
+        }
     }
 
     pub const fn remaining_uses(self) -> Option<u32> {
-        match self.max_uses {
-            Some(limit) => Some(limit.saturating_sub(self.used_count)),
-            None => None,
+        match self.state {
+            AutoApprovalActionState::Inactive | AutoApprovalActionState::Unavailable => Some(0),
+            AutoApprovalActionState::Scoped {
+                used_count,
+                max_uses,
+                ..
+            } => match max_uses.get() {
+                Some(limit) => Some((limit as u32).saturating_sub(used_count)),
+                None => None,
+            },
         }
     }
 }
@@ -499,32 +529,6 @@ pub struct ForgeApprovalCoordinatorClient {
     accepting: Arc<AtomicBool>,
 }
 
-#[derive(Debug)]
-pub struct PendingApproval<T> {
-    receiver: Receiver<Result<T, ForgeApprovalCoordinatorError>>,
-}
-
-impl<T> PendingApproval<T> {
-    pub fn try_recv(
-        &self,
-    ) -> Result<Option<Result<T, ForgeApprovalCoordinatorError>>, ForgeApprovalCoordinatorError>
-    {
-        match self.receiver.try_recv() {
-            Ok(result) => Ok(Some(result)),
-            Err(mpsc::TryRecvError::Empty) => Ok(None),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Err(ForgeApprovalCoordinatorError::ResponseDropped)
-            }
-        }
-    }
-
-    pub fn recv(self) -> Result<T, ForgeApprovalCoordinatorError> {
-        self.receiver
-            .recv()
-            .map_err(|_| ForgeApprovalCoordinatorError::ResponseDropped)?
-    }
-}
-
 impl ForgeApprovalCoordinatorClient {
     /// Submit an already approved execution through this application's sole
     /// cleanup owner without creating another approval or issuing a grant.
@@ -557,31 +561,11 @@ impl ForgeApprovalCoordinatorClient {
         })
     }
 
-    pub fn submit_approve_once(
-        &self,
-        approval_id: ApprovalRequestId,
-    ) -> Result<PendingApproval<ExecutionId>, ForgeApprovalCoordinatorError> {
-        self.submit_pending(|response| ApprovalCoordinatorRequest::Approve {
-            approval_id,
-            response,
-        })
-    }
-
     pub fn reject(
         &self,
         approval_id: ApprovalRequestId,
     ) -> Result<RegisteredApprovalRequest, ForgeApprovalCoordinatorError> {
         self.submit(|response| ApprovalCoordinatorRequest::Reject {
-            approval_id,
-            response,
-        })
-    }
-
-    pub fn submit_reject(
-        &self,
-        approval_id: ApprovalRequestId,
-    ) -> Result<PendingApproval<RegisteredApprovalRequest>, ForgeApprovalCoordinatorError> {
-        self.submit_pending(|response| ApprovalCoordinatorRequest::Reject {
             approval_id,
             response,
         })
@@ -594,14 +578,6 @@ impl ForgeApprovalCoordinatorClient {
         self.submit(|response| ApprovalCoordinatorRequest::ListPending { scope, response })
     }
 
-    pub fn submit_list_pending(
-        &self,
-        scope: ResolvedWorkspaceScope,
-    ) -> Result<PendingApproval<Vec<PendingApprovalProjection>>, ForgeApprovalCoordinatorError>
-    {
-        self.submit_pending(|response| ApprovalCoordinatorRequest::ListPending { scope, response })
-    }
-
     pub fn register_auto_scope(
         &self,
         request: AutoApprovalScopeCreateRequest,
@@ -609,22 +585,12 @@ impl ForgeApprovalCoordinatorClient {
         self.submit(|response| ApprovalCoordinatorRequest::RegisterAutoScope { request, response })
     }
 
-    pub fn submit_register_auto_scope(
-        &self,
-        request: AutoApprovalScopeCreateRequest,
-    ) -> Result<PendingApproval<AutoApprovalScope>, ForgeApprovalCoordinatorError> {
-        self.submit_pending(|response| ApprovalCoordinatorRequest::RegisterAutoScope {
-            request,
-            response,
-        })
-    }
-
-    pub fn submit_set_auto_approval(
+    pub fn set_auto_approval(
         &self,
         scope: ResolvedWorkspaceScope,
         enabled: bool,
-    ) -> Result<PendingApproval<bool>, ForgeApprovalCoordinatorError> {
-        self.submit_pending(|response| ApprovalCoordinatorRequest::SetAutoApproval {
+    ) -> Result<bool, ForgeApprovalCoordinatorError> {
+        self.submit(|response| ApprovalCoordinatorRequest::SetAutoApproval {
             scope,
             enabled,
             response,
@@ -638,31 +604,11 @@ impl ForgeApprovalCoordinatorClient {
         self.submit(|response| ApprovalCoordinatorRequest::AutoApprovalStatus { scope, response })
     }
 
-    pub fn submit_auto_approval_status(
-        &self,
-        scope: ResolvedWorkspaceScope,
-    ) -> Result<PendingApproval<AutoApprovalStatus>, ForgeApprovalCoordinatorError> {
-        self.submit_pending(|response| ApprovalCoordinatorRequest::AutoApprovalStatus {
-            scope,
-            response,
-        })
-    }
-
     pub fn stop_workspace(
         &self,
         workspace_id: WorkspaceId,
     ) -> Result<usize, ForgeApprovalCoordinatorError> {
         self.submit(|response| ApprovalCoordinatorRequest::StopWorkspace {
-            workspace_id,
-            response,
-        })
-    }
-
-    pub fn submit_stop_workspace(
-        &self,
-        workspace_id: WorkspaceId,
-    ) -> Result<PendingApproval<usize>, ForgeApprovalCoordinatorError> {
-        self.submit_pending(|response| ApprovalCoordinatorRequest::StopWorkspace {
             workspace_id,
             response,
         })
@@ -684,12 +630,6 @@ impl ForgeApprovalCoordinatorClient {
         self.submit(|response| ApprovalCoordinatorRequest::EmergencyStop { response })
     }
 
-    pub fn submit_emergency_stop(
-        &self,
-    ) -> Result<PendingApproval<usize>, ForgeApprovalCoordinatorError> {
-        self.submit_pending(|response| ApprovalCoordinatorRequest::EmergencyStop { response })
-    }
-
     /// Cancel only this coordinator's exact pending approvals, auto scopes,
     /// and executions while keeping the coordinator available for reads and
     /// later explicit re-enable.
@@ -703,21 +643,14 @@ impl ForgeApprovalCoordinatorClient {
         &self,
         build: impl FnOnce(Response<T>) -> ApprovalCoordinatorRequest,
     ) -> Result<T, ForgeApprovalCoordinatorError> {
-        self.submit_pending(build)?.recv()
-    }
-
-    fn submit_pending<T>(
-        &self,
-        build: impl FnOnce(Response<T>) -> ApprovalCoordinatorRequest,
-    ) -> Result<PendingApproval<T>, ForgeApprovalCoordinatorError> {
         if !self.accepting.load(Ordering::Acquire) {
             return Err(ForgeApprovalCoordinatorError::Closed);
         }
         let (response_sender, response_receiver) = mpsc::sync_channel(1);
         match self.sender.try_send(build(response_sender)) {
-            Ok(()) => Ok(PendingApproval {
-                receiver: response_receiver,
-            }),
+            Ok(()) => response_receiver
+                .recv()
+                .map_err(|_| ForgeApprovalCoordinatorError::ResponseDropped)?,
             Err(TrySendError::Full(_)) => Err(ForgeApprovalCoordinatorError::QueueFull),
             Err(TrySendError::Disconnected(_)) => Err(ForgeApprovalCoordinatorError::Closed),
         }
@@ -817,9 +750,7 @@ struct PendingPayload {
     scope: ResolvedWorkspaceScope,
     runtime_instance_id: RuntimeInstanceId,
     request: ExecutionRequest,
-    goal: Option<GoalWorkAttribution>,
-    agent_authority: Option<AgentExecutionAuthorityRequest>,
-    project_command: Option<ProjectCommandEvidence>,
+    origin: ExecutionOrigin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -974,19 +905,12 @@ impl ApprovalRuntime {
         &mut self,
         submit: SubmitExecutionForApproval,
     ) -> Result<ApprovalSubmission, ForgeApprovalCoordinatorError> {
-        let requires_agent_authority =
-            requires_agent_authority(submit.action, submit.project_command);
-        if requires_agent_authority != submit.agent_authority.is_some() {
-            return Err(ForgeApprovalCoordinatorError::AttributionMismatch);
-        }
-        if !project_command_matches_action(submit.action, submit.project_command) {
-            return Err(ForgeApprovalCoordinatorError::AttributionMismatch);
-        }
         if submit.request.workspace_id() != submit.scope.workspace_id()
             || submit.request.activity_id() != submit.activity_id
         {
             return Err(ForgeApprovalCoordinatorError::AttributionMismatch);
         }
+        let action = submit.action();
         self.attach_workspace(&submit.scope)?;
         let observed_at = current_timestamp_millis()?;
         let authorization = ExecutionAuthorizationRequest::new(
@@ -994,14 +918,10 @@ impl ApprovalRuntime {
             submit.scope.workspace_id(),
             submit.activity_id,
             execution_request_digest(&submit.request),
-            submit.action,
+            action,
             RequestedExecutionPermissions::new(submit.request.permissions()),
         );
-        let agent_provenance = provenance_for_submission(
-            submit.agent_authority.as_ref(),
-            submit.request.id(),
-            submit.project_command,
-        );
+        let agent_provenance = submit.origin.provenance(submit.request.id());
         let agent_binding = agent_provenance
             .as_ref()
             .map(ApprovalAgentBindingDigest::from_provenance);
@@ -1025,8 +945,8 @@ impl ApprovalRuntime {
             );
         }
         let policy = self.control.ensure_workspace_policy(submit.scope.clone())?;
-        if submit.action != ExecutionActionClass::GeneratedProjectCommand
-            && policy.evaluate(submit.action, authorization.requested())
+        if action != ExecutionActionClass::GeneratedProjectCommand
+            && policy.evaluate(action, authorization.requested())
                 == ExecutionPolicyDisposition::AutoEligible
             && let Some(auto_scope) =
                 self.find_auto_scope(&submit.scope, authorization, policy.revision(), observed_at)?
@@ -1055,7 +975,7 @@ impl ApprovalRuntime {
                     runtime_instance_id: submit.runtime_instance_id,
                     observed_at,
                 },
-                goal: submit.goal,
+                goal: submit.origin.goal(),
                 approval_id,
                 request: authorization,
                 agent_binding,
@@ -1110,19 +1030,17 @@ impl ApprovalRuntime {
             approval_id,
             grant_id,
         );
-        let started = self.execution.start_execution(
-            ExecutionCoordinatorStartRequest::new_auto(
-                submit.scope,
-                submit.activity_id,
-                submit.runtime_instance_id,
-                auto_authorization,
-                authorization,
-                submit.request,
-            )
-            .with_goal(submit.goal)
-            .with_agent_authority(submit.agent_authority)
-            .with_project_command(submit.project_command),
-        )?;
+        let started =
+            self.execution
+                .start_execution(ExecutionCoordinatorStartRequest::new_auto(
+                    submit.scope,
+                    submit.activity_id,
+                    submit.runtime_instance_id,
+                    auto_authorization,
+                    authorization,
+                    submit.request,
+                    submit.origin.into_start_origin(),
+                ))?;
         let status = match started.disposition() {
             ExecutionStartDisposition::Created => {
                 self.auto_scopes.insert(predicted.id(), predicted);
@@ -1158,9 +1076,7 @@ impl ApprovalRuntime {
                         scope: submit.scope,
                         runtime_instance_id: submit.runtime_instance_id,
                         request: submit.request,
-                        goal: submit.goal,
-                        agent_authority: submit.agent_authority,
-                        project_command: submit.project_command,
+                        origin: submit.origin,
                     },
                 );
                 ApprovalSubmissionStatus::Pending
@@ -1213,20 +1129,16 @@ impl ApprovalRuntime {
         })?;
         self.pending.remove(&approval_id);
         self.execution
-            .start_execution(
-                ExecutionCoordinatorStartRequest::new_explicit(
-                    payload.scope,
-                    payload.record.request().activity_id(),
-                    payload.runtime_instance_id,
-                    grant.id(),
-                    grant.revision(),
-                    payload.record.request(),
-                    payload.request,
-                )
-                .with_goal(payload.goal)
-                .with_agent_authority(payload.agent_authority)
-                .with_project_command(payload.project_command),
-            )
+            .start_execution(ExecutionCoordinatorStartRequest::new_explicit(
+                payload.scope,
+                payload.record.request().activity_id(),
+                payload.runtime_instance_id,
+                grant.id(),
+                grant.revision(),
+                payload.record.request(),
+                payload.request,
+                payload.origin.into_start_origin(),
+            ))
             .map_err(ForgeApprovalCoordinatorError::from)
             .map(ExecutionStartResult::id)
     }
@@ -2062,13 +1974,8 @@ fn execution_matches_submission(
     submit: &SubmitExecutionForApproval,
     authorization: ExecutionAuthorizationRequest,
 ) -> bool {
-    let provenance_matches = execution.provenance()
-        == provenance_for_submission(
-            submit.agent_authority.as_ref(),
-            execution.id(),
-            submit.project_command,
-        )
-        .as_ref();
+    let provenance_matches =
+        execution.provenance() == submit.origin.provenance(execution.id()).as_ref();
     execution.id() == authorization.execution_id()
         && execution.workspace_id() == submit.scope.workspace_id()
         && execution.activity_id() == submit.activity_id
@@ -2087,53 +1994,6 @@ fn pending_approval_matches_submission(
     agent_binding: Option<ApprovalAgentBindingDigest>,
 ) -> bool {
     record.request() == authorization && record.agent_binding() == agent_binding
-}
-
-fn requires_agent_authority(
-    action: ExecutionActionClass,
-    project_command: Option<ProjectCommandEvidence>,
-) -> bool {
-    matches!(
-        action,
-        ExecutionActionClass::DiscoveredProjectCommand
-            | ExecutionActionClass::AnalyzedShell
-            | ExecutionActionClass::GeneratedProjectCommand
-    ) || project_command.is_some()
-}
-
-fn project_command_matches_action(
-    action: ExecutionActionClass,
-    project_command: Option<ProjectCommandEvidence>,
-) -> bool {
-    matches!(
-        (action, project_command.map(ProjectCommandEvidence::class)),
-        (
-            ExecutionActionClass::DirectStructured
-                | ExecutionActionClass::ShellEscape
-                | ExecutionActionClass::AnalyzedShell,
-            None
-        ) | (
-            ExecutionActionClass::DiscoveredProjectCommand,
-            Some(ProjectCommandClass::Verify)
-        ) | (
-            ExecutionActionClass::GeneratedProjectCommand,
-            Some(ProjectCommandClass::GeneratedPackage)
-        )
-    )
-}
-
-fn provenance_for_submission(
-    authority: Option<&AgentExecutionAuthorityRequest>,
-    execution_id: ExecutionId,
-    project_command: Option<ProjectCommandEvidence>,
-) -> Option<forge_domain::ExecutionAgentProvenance> {
-    authority.map(|authority| {
-        let provenance = authority.provenance(execution_id);
-        match project_command {
-            Some(evidence) => provenance.with_project_command(evidence),
-            None => provenance,
-        }
-    })
 }
 
 fn cleanup_control_error_requires_readback(error: &ControlClientError) -> bool {
@@ -2214,987 +2074,6 @@ fn combine_shutdown_phases(
 fn approval_limit() -> Result<ExecutionListLimit, ForgeApprovalCoordinatorError> {
     ExecutionListLimit::new(CLEANUP_LIMIT)
         .map_err(|_| ForgeApprovalCoordinatorError::InternalInvariant)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::sync::{Arc, atomic::AtomicBool, mpsc};
-    use std::thread;
-
-    use forge_domain::{
-        ActivityId, AgentInstanceId, AgentInstanceRevision, AgentSessionId, ApprovalRequestId,
-        AutoApprovalScope, AutoApprovalScopeRevision, AutoApprovalScopeState, AutoApprovalUseLimit,
-        EstablishWorkspace, ExecutionActionClass, ExecutionAttribution, ExecutionCommandId,
-        ExecutionId, ExecutionLimits, ExecutionListLimit, ExecutionOutputLimit,
-        ExecutionPermissions, ExecutionProgram, ExecutionRequest, ExecutionRequestDigest,
-        ExecutionTimeoutMillis, FileContentHash, GoalId, GoalNodeAttribution, GoalRevision,
-        LocationId, LocationRevision, PolicyRevision, ProjectCommandCatalogFingerprint,
-        ProjectCommandClass, ProjectCommandEvidence, RegisteredApprovalRequest,
-        RequestedExecutionPermissions, TimestampMillis, WorkspaceId, WorkspaceRevision,
-        WorkspaceRoot,
-    };
-    use forge_persistence::{
-        ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId, GlobalRegistry, WorkspaceStore,
-    };
-    use forge_workspace::{LocationService, WorkspaceLocator, WorkspaceStateLayout};
-    use uuid::Uuid;
-
-    use super::{
-        ApprovalAgentBindingDigest, ExecutionAuthorizationRequest, ForgeApprovalCoordinatorError,
-        ForgeExecutionCoordinatorError, SubmitExecutionForApproval, execution_request_digest,
-        pending_approval_matches_submission, provenance_for_submission,
-    };
-    use crate::worker::ForgeControlRequest;
-    use crate::{
-        AgentExecutionAuthorityRequest, ControlClientError, ControlError, ControlErrorCode,
-        ControlErrorDetails, ForgeControl, ForgeControlClient, ForgeExecutionCoordinator,
-        ResolvedWorkspaceScope,
-    };
-
-    fn id(value: u128) -> Uuid {
-        Uuid::from_u128(value)
-    }
-
-    struct ExpiryRuntimeFixture {
-        root: PathBuf,
-        workspace_root: PathBuf,
-        scope: ResolvedWorkspaceScope,
-        expired_id: ApprovalRequestId,
-        active_id: ApprovalRequestId,
-        control: Option<ForgeControl>,
-    }
-
-    impl ExpiryRuntimeFixture {
-        fn new() -> Result<Self, Box<dyn std::error::Error>> {
-            let root =
-                std::env::temp_dir().join(format!("forge-coordinator-expiry-{}", Uuid::now_v7()));
-            fs::create_dir_all(&root)?;
-            let location_root = root.join("location");
-            let workspace_root = location_root.join("workspace");
-            fs::create_dir_all(&workspace_root)?;
-            let registry_path = root.join("registry.sqlite3");
-            let location_id = LocationId::from_uuid(id(0xE201));
-            let mut locations = LocationService::new(GlobalRegistry::open(&registry_path)?);
-            let location = locations.register_selected_path(
-                location_id,
-                "Coordinator expiry fixture",
-                &location_root,
-                TimestampMillis::new(1)?,
-            )?;
-            let layout = WorkspaceStateLayout::initialize(&workspace_root)?;
-            let workspace_id = WorkspaceId::from_uuid(id(0xE202));
-            let establish = EstablishWorkspace::new(
-                workspace_id,
-                location.id(),
-                WorkspaceRoot::from_canonical(workspace_root.clone())?,
-                layout.root_fingerprint()?,
-                TimestampMillis::new(2)?,
-            );
-            let mut store = WorkspaceStore::open(&layout, &establish)?;
-            let activity_id = ActivityId::from_uuid(id(0xE203));
-            let _activity = store.create_activity(&forge_domain::CreateActivity::new(
-                activity_id,
-                workspace_id,
-                WorkspaceRevision::INITIAL,
-                TimestampMillis::new(3)?,
-            ))?;
-            let policy = store.ensure_workspace_policy(TimestampMillis::new(4)?)?;
-            let expired_id = ApprovalRequestId::from_uuid(id(0xE204));
-            let active_id = ApprovalRequestId::from_uuid(id(0xE205));
-            for (approval_id, execution_id, expires_at) in
-                [(expired_id, 0xE206, 10_i64), (active_id, 0xE207, 100_i64)]
-            {
-                let authorization = ExecutionAuthorizationRequest::new(
-                    ExecutionId::from_uuid(id(execution_id)),
-                    workspace_id,
-                    activity_id,
-                    ExecutionRequestDigest::from_bytes([u8::try_from(expires_at)?; 32]),
-                    ExecutionActionClass::DirectStructured,
-                    RequestedExecutionPermissions::new(ExecutionPermissions::new(
-                        true, false, false,
-                    )),
-                );
-                let request = RegisteredApprovalRequest::pending(
-                    approval_id,
-                    authorization,
-                    policy.revision(),
-                    TimestampMillis::new(5)?,
-                    TimestampMillis::new(expires_at)?,
-                )?;
-                let _inserted = store.insert_pending_approval(&request)?;
-            }
-            drop(store);
-            drop(locations);
-            let control = ForgeControl::new(GlobalRegistry::open(&registry_path)?);
-            let locator = control
-                .workspace_discover(location.id(), location.revision())?
-                .into_iter()
-                .find(|entry| entry.display_name() == "workspace")
-                .ok_or("expiry fixture Workspace was not discovered")?
-                .locator()
-                .clone();
-            let scope = control.resolve_workspace(location.id(), location.revision(), &locator)?;
-            Ok(Self {
-                root,
-                workspace_root,
-                scope,
-                expired_id,
-                active_id,
-                control: Some(control),
-            })
-        }
-
-        fn read_states(
-            &self,
-        ) -> Result<
-            (
-                forge_domain::ApprovalRequestState,
-                forge_domain::ApprovalRequestState,
-            ),
-            Box<dyn std::error::Error>,
-        > {
-            let layout = WorkspaceStateLayout::inspect_existing(&self.workspace_root)?
-                .ok_or("expiry fixture layout disappeared")?;
-            let store = WorkspaceStore::open_existing(&layout)?;
-            let expired = store
-                .get_approval_request(self.expired_id)?
-                .ok_or("expired approval disappeared")?;
-            let active = store
-                .get_approval_request(self.active_id)?
-                .ok_or("active approval disappeared")?;
-            Ok((expired.state(), active.state()))
-        }
-
-        fn read_approval(
-            &self,
-            approval_id: ApprovalRequestId,
-        ) -> Result<RegisteredApprovalRequest, Box<dyn std::error::Error>> {
-            let layout = WorkspaceStateLayout::inspect_existing(&self.workspace_root)?
-                .ok_or("expiry fixture layout disappeared")?;
-            let store = WorkspaceStore::open_existing(&layout)?;
-            store
-                .get_approval_request(approval_id)?
-                .ok_or_else(|| "approval row disappeared".into())
-        }
-
-        fn finish(self) -> Result<(), Box<dyn std::error::Error>> {
-            drop(self.control);
-            fs::remove_dir_all(self.root)?;
-            Ok(())
-        }
-    }
-
-    fn spawn_expiry_rejection_handler(
-        requests: mpsc::Receiver<ForgeControlRequest>,
-        real_control: ForgeControl,
-        plan_b: crate::approval_expiry::ApprovalExpiryPlan,
-        outcome_sender: mpsc::SyncSender<ApprovalCleanupApplyOutcome>,
-    ) -> thread::JoinHandle<()> {
-        thread::spawn(move || {
-            let mut prepare_count = 0_u8;
-            while let Ok(request) = requests.recv() {
-                match request {
-                    ForgeControlRequest::ApprovalExpiryPrepare {
-                        scope: request_scope,
-                        limit,
-                        response,
-                        ..
-                    } => {
-                        prepare_count = prepare_count.saturating_add(1);
-                        let result = if prepare_count == 1 {
-                            Ok(plan_b.clone())
-                        } else {
-                            match TimestampMillis::new(22) {
-                                Ok(observed_at) => real_control.prepare_approval_expiry_plan(
-                                    &request_scope,
-                                    observed_at,
-                                    limit,
-                                ),
-                                Err(_) => Err(ControlError::new(ControlErrorCode::Internal)),
-                            }
-                        };
-                        let _ignored = response.send(result);
-                    }
-                    ForgeControlRequest::ApprovalExpiryApply {
-                        plan,
-                        attempt,
-                        response,
-                    } => {
-                        let result = real_control.apply_approval_expiry_plan(&plan, attempt);
-                        if let Ok(outcome) = &result {
-                            let _ignored = outcome_sender.send(outcome.clone());
-                        }
-                        let _ignored = response.send(result);
-                    }
-                    ForgeControlRequest::ApprovalExpiryObserve { plan, response } => {
-                        let _ignored =
-                            response.send(ForgeControl::observe_approval_expiry_plan(&plan));
-                    }
-                    ForgeControlRequest::ApprovalListPending {
-                        scope: request_scope,
-                        limit,
-                        response,
-                    } => {
-                        let _ignored = response
-                            .send(real_control.list_pending_approvals(&request_scope, limit));
-                    }
-                    _ => {}
-                }
-            }
-        })
-    }
-
-    #[test]
-    fn expiry_runtime_retires_real_matching_rejection_and_recaptures_without_admin_owner()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut fixture = ExpiryRuntimeFixture::new()?;
-        let limit = ExecutionListLimit::DEFAULT;
-        let expired_before = fixture.read_approval(fixture.expired_id)?;
-        let active_before = fixture.read_approval(fixture.active_id)?;
-        assert_eq!(
-            expired_before.revision(),
-            forge_domain::ApprovalRevision::INITIAL
-        );
-        assert_eq!(expired_before.decided_at(), None);
-        assert_eq!(expired_before.expires_at(), TimestampMillis::new(10)?);
-        let plan_b = {
-            let control = fixture.control.as_ref().ok_or("fixture control missing")?;
-            let plan_a = control.prepare_approval_expiry_plan(
-                &fixture.scope,
-                TimestampMillis::new(20)?,
-                limit,
-            )?;
-            let plan_b = control.prepare_approval_expiry_plan(
-                &fixture.scope,
-                TimestampMillis::new(21)?,
-                limit,
-            )?;
-            assert!(matches!(
-                control.apply_approval_expiry_plan(
-                    &plan_a,
-                    ApprovalCleanupAttemptId::from_uuid(Uuid::now_v7()),
-                )?,
-                ApprovalCleanupApplyOutcome::Applied(_)
-            ));
-            let expired = fixture.read_approval(fixture.expired_id)?;
-            assert_eq!(expired.state(), forge_domain::ApprovalRequestState::Expired);
-            assert_eq!(expired.revision(), forge_domain::ApprovalRevision::new(2)?);
-            assert_eq!(expired.decided_at(), Some(TimestampMillis::new(20)?));
-            plan_b
-        };
-
-        let (control_client, requests) = ForgeControlClient::journal_test_channel(16);
-        let scope = fixture.scope.clone();
-        let real_control = fixture.control.take().ok_or("fixture control missing")?;
-        let (outcome_sender, outcome_receiver) = mpsc::sync_channel(1);
-        let handler =
-            spawn_expiry_rejection_handler(requests, real_control, plan_b, outcome_sender);
-        let (dummy_control, _dummy_requests) = ForgeControlClient::journal_test_channel(1);
-        let mut execution = ForgeExecutionCoordinator::start(dummy_control, 1)?;
-        let (runtime_sender, runtime_receiver) = mpsc::sync_channel(1);
-        let mut runtime = super::ApprovalRuntime::new(
-            control_client,
-            execution.client(),
-            runtime_receiver,
-            Arc::new(AtomicBool::new(true)),
-        );
-        let records = runtime.list_pending(&scope)?;
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].approval_id(), fixture.active_id);
-        assert!(runtime.known_scopes.is_empty());
-        assert!(runtime.cleanup_permits.is_empty());
-        assert!(runtime.pending_cleanup.is_empty());
-        assert!(runtime.pending_expiry.is_empty());
-        assert!(matches!(
-            outcome_receiver.recv()?,
-            ApprovalCleanupApplyOutcome::RejectedBeforeWrite(_)
-        ));
-        assert_eq!(
-            fixture.read_states()?,
-            (
-                forge_domain::ApprovalRequestState::Expired,
-                forge_domain::ApprovalRequestState::Pending,
-            )
-        );
-        assert_eq!(fixture.read_approval(fixture.active_id)?, active_before);
-        drop(runtime_sender);
-        drop(runtime);
-        handler.join().map_err(|_| "expiry handler panicked")?;
-        let _ = execution.shutdown()?;
-        fixture.finish()
-    }
-
-    #[test]
-    fn expiry_runtime_observes_real_apply_after_response_drop()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut fixture = ExpiryRuntimeFixture::new()?;
-        let active_before = fixture.read_approval(fixture.active_id)?;
-        let scope = fixture.scope.clone();
-        let real_control = fixture.control.take().ok_or("fixture control missing")?;
-        let (control_client, requests) = ForgeControlClient::journal_test_channel(16);
-        let (applied_sender, applied_receiver) = mpsc::sync_channel(1);
-        let handler = thread::spawn(move || {
-            while let Ok(request) = requests.recv() {
-                match request {
-                    ForgeControlRequest::ApprovalExpiryPrepare {
-                        scope: request_scope,
-                        limit,
-                        response,
-                        ..
-                    } => {
-                        let result = match TimestampMillis::new(20) {
-                            Ok(observed_at) => real_control.prepare_approval_expiry_plan(
-                                &request_scope,
-                                observed_at,
-                                limit,
-                            ),
-                            Err(_) => Err(ControlError::new(ControlErrorCode::Internal)),
-                        };
-                        let _ignored = response.send(result);
-                    }
-                    ForgeControlRequest::ApprovalExpiryApply {
-                        plan,
-                        attempt,
-                        response,
-                    } => {
-                        let result = real_control.apply_approval_expiry_plan(&plan, attempt);
-                        if let Ok(ApprovalCleanupApplyOutcome::Applied(_)) = &result {
-                            let _ignored = applied_sender.send(());
-                        }
-                        drop(response);
-                    }
-                    ForgeControlRequest::ApprovalExpiryObserve { plan, response } => {
-                        let result = ForgeControl::observe_approval_expiry_plan(&plan);
-                        let _ignored = response.send(result);
-                    }
-                    ForgeControlRequest::ApprovalListPending {
-                        scope: request_scope,
-                        limit,
-                        response,
-                    } => {
-                        let _ignored = response
-                            .send(real_control.list_pending_approvals(&request_scope, limit));
-                    }
-                    _ => {}
-                }
-            }
-        });
-        let (dummy_control, _dummy_requests) = ForgeControlClient::journal_test_channel(1);
-        let mut execution = ForgeExecutionCoordinator::start(dummy_control, 1)?;
-        let (runtime_sender, runtime_receiver) = mpsc::sync_channel(1);
-        let mut runtime = super::ApprovalRuntime::new(
-            control_client,
-            execution.client(),
-            runtime_receiver,
-            Arc::new(AtomicBool::new(true)),
-        );
-        let records = runtime.list_pending(&scope)?;
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].approval_id(), fixture.active_id);
-        assert!(!records[0].actionable());
-        applied_receiver.recv()?;
-        assert!(runtime.known_scopes.is_empty());
-        assert!(runtime.cleanup_permits.is_empty());
-        assert!(runtime.pending_expiry.is_empty());
-        assert_eq!(
-            fixture.read_states()?,
-            (
-                forge_domain::ApprovalRequestState::Expired,
-                forge_domain::ApprovalRequestState::Pending,
-            )
-        );
-        let expired = fixture.read_approval(fixture.expired_id)?;
-        assert_eq!(expired.revision(), forge_domain::ApprovalRevision::new(2)?);
-        assert_eq!(expired.decided_at(), Some(TimestampMillis::new(20)?));
-        assert_eq!(fixture.read_approval(fixture.active_id)?, active_before);
-        drop(runtime_sender);
-        drop(runtime);
-        handler.join().map_err(|_| "expiry drop handler panicked")?;
-        let _ = execution.shutdown()?;
-        fixture.finish()
-    }
-
-    #[test]
-    fn cleanup_reply_loss_requires_readback_before_reusing_plan() {
-        assert!(super::cleanup_control_error_requires_readback(
-            &ControlClientError::ResponseDropped
-        ));
-        assert!(super::cleanup_control_error_requires_readback(
-            &ControlClientError::Service(ControlError::committed())
-        ));
-        assert!(!super::cleanup_control_error_requires_readback(
-            &ControlClientError::QueueFull
-        ));
-        assert!(!super::cleanup_control_error_requires_readback(
-            &ControlClientError::Service(ControlError::new(ControlErrorCode::InvalidInput))
-        ));
-    }
-
-    #[test]
-    fn scripted_cleanup_channel_observes_unknown_apply_before_identical_retry()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use std::sync::mpsc;
-
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        enum Request {
-            Apply,
-            Observe,
-        }
-
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        enum Reply {
-            ApplyDropped,
-            ObserveQueueFull,
-            ObserveAbsent,
-        }
-
-        let (script_sender, script_receiver) = mpsc::sync_channel(8);
-        let mut phase = super::PendingCleanupPhase::Apply;
-        assert_eq!(phase, super::PendingCleanupPhase::Apply);
-        let mut conflict_phase = super::PendingCleanupPhase::Apply;
-        let conflict: Result<(), ControlClientError> = Err(ControlClientError::Service(
-            ControlError::new(ControlErrorCode::ApprovalConflict),
-        ));
-        assert!(!super::cleanup_apply_phase_transition(
-            &mut conflict_phase,
-            &conflict
-        ));
-        assert_eq!(conflict_phase, super::PendingCleanupPhase::Observe);
-        let mut queue_phase = super::PendingCleanupPhase::Apply;
-        let queue_full: Result<(), ControlClientError> = Err(ControlClientError::QueueFull);
-        assert!(!super::cleanup_apply_phase_transition(
-            &mut queue_phase,
-            &queue_full
-        ));
-        assert_eq!(queue_phase, super::PendingCleanupPhase::Observe);
-
-        script_sender.send((Request::Apply, Reply::ApplyDropped))?;
-        let (request, reply) = script_receiver.recv()?;
-        assert_eq!(request, Request::Apply);
-        assert_eq!(reply, Reply::ApplyDropped);
-        let apply_result: Result<(), ControlClientError> = Err(ControlClientError::ResponseDropped);
-        assert!(super::cleanup_apply_phase_transition(
-            &mut phase,
-            &apply_result
-        ));
-
-        script_sender.send((Request::Observe, Reply::ObserveQueueFull))?;
-        let (request, reply) = script_receiver.recv()?;
-        assert_eq!(request, Request::Observe);
-        assert_eq!(reply, Reply::ObserveQueueFull);
-        let observe_result: Result<super::ApprovalCleanupReadback, ControlClientError> =
-            Err(ControlClientError::QueueFull);
-        assert!(matches!(
-            super::cleanup_observe_phase_transition(&mut phase, observe_result),
-            Err(ForgeApprovalCoordinatorError::Control(
-                ControlClientError::QueueFull
-            ))
-        ));
-        assert_eq!(phase, super::PendingCleanupPhase::Observe);
-
-        script_sender.send((Request::Observe, Reply::ObserveAbsent))?;
-        let (request, reply) = script_receiver.recv()?;
-        assert_eq!(request, Request::Observe);
-        assert_eq!(reply, Reply::ObserveAbsent);
-        assert!(matches!(
-            super::cleanup_observe_phase_transition(
-                &mut phase,
-                Ok(super::ApprovalCleanupReadback::Absent)
-            ),
-            Ok(super::CleanupReadbackDisposition::Absent)
-        ));
-
-        script_sender.send((Request::Apply, Reply::ApplyDropped))?;
-        let (request, _reply) = script_receiver.recv()?;
-        assert_eq!(request, Request::Apply);
-        assert_eq!(phase, super::PendingCleanupPhase::Apply);
-        Ok(())
-    }
-
-    #[test]
-    fn expiry_stop_settlement_observes_only_and_releases_before_or_after()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use std::sync::mpsc::{self, TryRecvError};
-
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        enum Request {
-            Observe,
-        }
-
-        let (sender, receiver) = mpsc::sync_channel(4);
-        let mut phase = super::PendingCleanupPhase::Observe;
-
-        sender.send(Request::Observe)?;
-        assert_eq!(receiver.recv()?, Request::Observe);
-        let unknown: Result<super::ApprovalCleanupReadback, ControlClientError> =
-            Err(ControlClientError::ResponseDropped);
-        assert!(super::cleanup_observe_phase_transition(&mut phase, unknown).is_err());
-        assert_eq!(phase, super::PendingCleanupPhase::Observe);
-
-        sender.send(Request::Observe)?;
-        assert_eq!(receiver.recv()?, Request::Observe);
-        assert!(matches!(
-            super::cleanup_observe_phase_transition(
-                &mut phase,
-                Ok(super::ApprovalCleanupReadback::Absent)
-            ),
-            Ok(super::CleanupReadbackDisposition::Absent)
-        ));
-        assert_eq!(phase, super::PendingCleanupPhase::Apply);
-
-        sender.send(Request::Observe)?;
-        assert_eq!(receiver.recv()?, Request::Observe);
-        assert!(matches!(
-            super::cleanup_observe_phase_transition(
-                &mut phase,
-                Ok(super::ApprovalCleanupReadback::SettledTargetState)
-            ),
-            Ok(super::CleanupReadbackDisposition::Settled)
-        ));
-        assert_eq!(phase, super::PendingCleanupPhase::Settled);
-        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
-        Ok(())
-    }
-
-    #[test]
-    fn approval_reply_loss_is_distinct_from_closed_before_enqueue()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (sender, receiver) = mpsc::sync_channel(1);
-        drop(sender);
-        let pending = super::PendingApproval::<usize> { receiver };
-        let lost = pending.recv().err().ok_or("dropped reply succeeded")?;
-        assert!(matches!(
-            lost,
-            ForgeApprovalCoordinatorError::ResponseDropped
-        ));
-        assert_eq!(
-            lost.view().outcome(),
-            crate::ControlOperationOutcome::Unknown
-        );
-        let (sender, receiver) = mpsc::sync_channel(1);
-        drop(receiver);
-        let client = super::ForgeApprovalCoordinatorClient {
-            sender,
-            accepting: Arc::new(AtomicBool::new(true)),
-        };
-        let closed = client
-            .stop_workspace(WorkspaceId::from_uuid(id(0xAA01)))
-            .err()
-            .ok_or("closed queue succeeded")?;
-        assert!(matches!(closed, ForgeApprovalCoordinatorError::Closed));
-        assert_eq!(
-            closed.view().outcome(),
-            crate::ControlOperationOutcome::NotAdmitted
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn shutdown_error_still_joins_the_owned_worker() -> Result<(), Box<dyn std::error::Error>> {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-            mpsc,
-        };
-        use std::time::Duration;
-
-        let (sender, requests) = mpsc::sync_channel(1);
-        let (reply_sent_tx, reply_sent_rx) = mpsc::sync_channel(1);
-        let (release_tx, release_rx) = mpsc::sync_channel(1);
-        let thread = std::thread::spawn(move || {
-            if let Ok(super::ApprovalCoordinatorRequest::Shutdown { response }) = requests.recv() {
-                let _ = response.send(Err(ForgeApprovalCoordinatorError::Closed));
-                let _ = reply_sent_tx.send(());
-                let _ = release_rx.recv();
-            }
-        });
-        let coordinator = super::ForgeApprovalCoordinator {
-            client: super::ForgeApprovalCoordinatorClient {
-                sender,
-                accepting: Arc::new(AtomicBool::new(true)),
-            },
-            thread: Some(thread),
-        };
-        let accepting = Arc::clone(&coordinator.client.accepting);
-        let (done_tx, done_rx) = mpsc::sync_channel(1);
-        let caller = std::thread::spawn(move || {
-            let mut coordinator = coordinator;
-            let _ = done_tx.send(coordinator.shutdown());
-        });
-        reply_sent_rx.recv_timeout(Duration::from_secs(2))?;
-        let premature = done_rx.recv_timeout(Duration::from_millis(50));
-        release_tx.send(())?;
-        caller.join().map_err(|_| "shutdown caller panicked")?;
-        assert!(
-            matches!(premature, Err(mpsc::RecvTimeoutError::Timeout)),
-            "shutdown returned its error before joining the worker"
-        );
-        assert!(matches!(
-            done_rx.recv_timeout(Duration::from_secs(2))?,
-            Err(ForgeApprovalCoordinatorError::Closed)
-        ));
-        assert!(!accepting.load(Ordering::Acquire));
-        Ok(())
-    }
-
-    fn scope() -> Result<ResolvedWorkspaceScope, Box<dyn std::error::Error>> {
-        Ok(ResolvedWorkspaceScope::from_observation(
-            WorkspaceId::from_uuid(id(1)),
-            WorkspaceRevision::INITIAL,
-            WorkspaceLocator::new(
-                LocationId::from_uuid(id(2)),
-                LocationRevision::INITIAL,
-                Path::new("workspace"),
-            )?,
-        ))
-    }
-
-    fn request(
-        scope: &ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        execution_id: forge_domain::ExecutionId,
-    ) -> Result<ExecutionRequest, Box<dyn std::error::Error>> {
-        Ok(ExecutionRequest::new(
-            ExecutionAttribution::new(execution_id, scope.workspace_id(), activity_id),
-            forge_domain::ExecutionKind::Structured {
-                program: ExecutionProgram::new("/usr/bin/true".into())?,
-                arguments: Vec::new(),
-            },
-            None,
-            ExecutionLimits::new(
-                ExecutionTimeoutMillis::new(1_000)?,
-                ExecutionOutputLimit::DEFAULT,
-            ),
-            ExecutionPermissions::new(true, false, false),
-        )?)
-    }
-
-    fn authority(
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        session_id: AgentSessionId,
-    ) -> Result<AgentExecutionAuthorityRequest, Box<dyn std::error::Error>> {
-        Ok(AgentExecutionAuthorityRequest {
-            session_id,
-            scope,
-            activity_id,
-            agent_id: AgentInstanceId::from_uuid(id(4)),
-            expected_revision: AgentInstanceRevision::INITIAL,
-            principal: forge_domain::AuthenticatedPrincipal::TrustedStdio,
-            attribution: GoalNodeAttribution::new(
-                GoalId::from_uuid(id(5)),
-                GoalRevision::INITIAL,
-                forge_domain::DagRevisionNumber::INITIAL,
-                forge_domain::DagNodeId::from_uuid(id(6)),
-                forge_domain::DagNodeRevision::INITIAL,
-            ),
-            command_id: ExecutionCommandId::new("make:package".to_owned())?,
-        })
-    }
-
-    fn package_evidence(fingerprint: u8) -> ProjectCommandEvidence {
-        ProjectCommandEvidence::new(
-            ProjectCommandClass::GeneratedPackage,
-            ProjectCommandCatalogFingerprint::from_hash(FileContentHash::from_bytes(
-                [fingerprint; FileContentHash::BYTE_LEN],
-            )),
-        )
-    }
-
-    fn authorization(submit: &SubmitExecutionForApproval) -> ExecutionAuthorizationRequest {
-        ExecutionAuthorizationRequest::new(
-            submit.request.id(),
-            submit.scope.workspace_id(),
-            submit.activity_id,
-            execution_request_digest(&submit.request),
-            submit.action,
-            RequestedExecutionPermissions::new(submit.request.permissions()),
-        )
-    }
-
-    fn binding(submit: &SubmitExecutionForApproval) -> Option<ApprovalAgentBindingDigest> {
-        provenance_for_submission(
-            submit.agent_authority.as_ref(),
-            submit.request.id(),
-            submit.project_command,
-        )
-        .as_ref()
-        .map(ApprovalAgentBindingDigest::from_provenance)
-    }
-
-    #[test]
-    fn scripted_shutdown_error_combiner_preserves_each_independent_phase() {
-        let cleanup = ForgeApprovalCoordinatorError::CleanupIncomplete;
-        let execution = ForgeExecutionCoordinatorError::JournalTimeout;
-        let combined = super::combine_shutdown_phases(Err(cleanup), Err(execution));
-        match combined {
-            Err(ForgeApprovalCoordinatorError::ApprovalCleanupAndExecution {
-                cleanup,
-                execution,
-            }) => {
-                assert!(matches!(
-                    *cleanup,
-                    ForgeApprovalCoordinatorError::CleanupIncomplete
-                ));
-                assert!(matches!(
-                    *execution,
-                    ForgeExecutionCoordinatorError::JournalTimeout
-                ));
-            }
-            other => assert!(other.is_err()),
-        }
-
-        let cleanup_only = super::combine_shutdown_phases(
-            Err(ForgeApprovalCoordinatorError::CleanupIncomplete),
-            Ok(3),
-        );
-        assert!(matches!(
-            cleanup_only,
-            Err(ForgeApprovalCoordinatorError::CleanupIncomplete)
-        ));
-
-        let execution_only = super::combine_shutdown_phases(
-            Ok(2),
-            Err(ForgeExecutionCoordinatorError::JournalTimeout),
-        );
-        assert!(matches!(
-            execution_only,
-            Err(ForgeApprovalCoordinatorError::Execution(
-                ForgeExecutionCoordinatorError::JournalTimeout
-            ))
-        ));
-    }
-
-    #[test]
-    fn auto_approval_status_reports_live_ttl_and_hard_limits()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let workspace_id = WorkspaceId::from_uuid(id(0xB1));
-        let active = AutoApprovalScope::from_parts(
-            forge_domain::AutoApprovalScopeId::from_uuid(id(0xB2)),
-            workspace_id,
-            None,
-            ExecutionActionClass::DiscoveredProjectCommand,
-            ExecutionPermissions::new(true, false, false),
-            PolicyRevision::INITIAL,
-            TimestampMillis::new(10_000)?,
-            AutoApprovalUseLimit::new(2)?,
-            1,
-            AutoApprovalScopeState::Active,
-            AutoApprovalScopeRevision::INITIAL,
-        )?;
-        let live = super::AutoApprovalActionStatus::from_scope(
-            &active,
-            TimestampMillis::new(5_000)?,
-            Some(PolicyRevision::INITIAL),
-        );
-        assert_eq!(
-            live.runtime_state(),
-            super::AutoApprovalRuntimeState::Active
-        );
-        assert_eq!(live.locality(), super::AutoApprovalScopeLocality::Local);
-        assert!(live.scope_active());
-        assert_eq!(live.remaining_ttl_millis(), Some(5_000));
-        assert_eq!(live.used_count(), 1);
-        assert_eq!(live.remaining_uses(), Some(1));
-
-        let expired = super::AutoApprovalActionStatus::from_scope(
-            &active,
-            TimestampMillis::new(10_000)?,
-            Some(PolicyRevision::INITIAL),
-        );
-        assert_eq!(
-            expired.runtime_state(),
-            super::AutoApprovalRuntimeState::Expired
-        );
-        assert!(!expired.scope_active());
-
-        let exhausted = AutoApprovalScope::from_parts(
-            active.id(),
-            workspace_id,
-            None,
-            active.action(),
-            active.permission_ceiling(),
-            active.policy_revision(),
-            active.expires_at(),
-            active.max_uses(),
-            2,
-            AutoApprovalScopeState::Active,
-            active.revision(),
-        )?;
-        let exhausted = super::AutoApprovalActionStatus::from_scope(
-            &exhausted,
-            TimestampMillis::new(5_000)?,
-            Some(PolicyRevision::INITIAL),
-        );
-        assert_eq!(
-            exhausted.runtime_state(),
-            super::AutoApprovalRuntimeState::Exhausted
-        );
-        assert_eq!(exhausted.remaining_uses(), Some(0));
-
-        let changed_policy = super::AutoApprovalActionStatus::from_scope(
-            &active,
-            TimestampMillis::new(5_000)?,
-            Some(PolicyRevision::new(2)?),
-        );
-        assert_eq!(
-            changed_policy.runtime_state(),
-            super::AutoApprovalRuntimeState::PolicyChanged
-        );
-        assert!(!changed_policy.scope_active());
-        Ok(())
-    }
-
-    #[test]
-    fn approval_error_projection_preserves_causal_failure_family() {
-        assert_eq!(
-            ForgeApprovalCoordinatorError::CleanupIncomplete
-                .view()
-                .code(),
-            ControlErrorCode::ApprovalConflict
-        );
-        assert_eq!(
-            ForgeApprovalCoordinatorError::AutoScopeUnavailable
-                .view()
-                .code(),
-            ControlErrorCode::ApprovalConflict
-        );
-        assert_eq!(
-            ForgeApprovalCoordinatorError::PendingPayloadMissing
-                .view()
-                .code(),
-            ControlErrorCode::ApprovalConflict
-        );
-        assert_eq!(
-            ForgeApprovalCoordinatorError::AttributionMismatch
-                .view()
-                .code(),
-            ControlErrorCode::ExecutionProvenanceConflict
-        );
-        assert_eq!(
-            ForgeApprovalCoordinatorError::Clock.view().code(),
-            ControlErrorCode::Internal
-        );
-        assert_eq!(
-            ForgeApprovalCoordinatorError::InternalInvariant
-                .view()
-                .code(),
-            ControlErrorCode::Internal
-        );
-        assert_eq!(
-            ForgeApprovalCoordinatorError::SpawnThread(std::io::Error::other("test"))
-                .view()
-                .code(),
-            ControlErrorCode::WorkerClosed
-        );
-    }
-
-    #[test]
-    fn pending_and_existing_targets_are_projected_to_the_correct_identity() {
-        let approval_id = ApprovalRequestId::from_uuid(id(0xA1));
-        let execution_id = ExecutionId::from_uuid(id(0xA2));
-        let pending = ForgeApprovalCoordinatorError::PendingApprovalConflict {
-            approval_id,
-            execution_id,
-        }
-        .view();
-        assert_eq!(
-            pending.code(),
-            ControlErrorCode::ExecutionProvenanceConflict
-        );
-        assert_eq!(
-            pending.recovery_action(),
-            crate::ControlRecoveryAction::InspectApproval
-        );
-        assert_eq!(
-            pending.details(),
-            ControlErrorDetails::ApprovalTarget {
-                approval_id,
-                execution_id,
-            }
-        );
-        let existing =
-            ForgeApprovalCoordinatorError::ExistingExecutionConflict { execution_id }.view();
-        assert_eq!(existing.code(), ControlErrorCode::ExecutionConflict);
-        assert_eq!(
-            existing.details(),
-            ControlErrorDetails::ExecutionTarget { execution_id }
-        );
-    }
-
-    #[test]
-    fn generated_package_pending_resubmission_fences_session_and_catalog_fingerprint()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let scope = scope()?;
-        let activity_id = ActivityId::from_uuid(id(3));
-        let execution_id = forge_domain::ExecutionId::from_uuid(id(7));
-        let original = SubmitExecutionForApproval::project_command(
-            scope.clone(),
-            activity_id,
-            forge_domain::RuntimeInstanceId::from_uuid(id(8)),
-            request(&scope, activity_id, execution_id)?,
-            package_evidence(0x51),
-        )?
-        .with_agent_authority(authority(
-            scope.clone(),
-            activity_id,
-            AgentSessionId::from_uuid(id(9)),
-        )?)
-        .with_approval_id(ApprovalRequestId::from_uuid(id(10)));
-        assert_eq!(
-            original.action,
-            forge_domain::ExecutionActionClass::GeneratedProjectCommand
-        );
-        let original_authorization = authorization(&original);
-        let original_binding = binding(&original).ok_or("generated package binding missing")?;
-        let pending = forge_domain::RegisteredApprovalRequest::pending(
-            ApprovalRequestId::from_uuid(id(10)),
-            original_authorization,
-            PolicyRevision::INITIAL,
-            TimestampMillis::new(1)?,
-            TimestampMillis::new(2)?,
-        )?
-        .with_agent_binding(original_binding);
-
-        let changed_session = SubmitExecutionForApproval::project_command(
-            scope.clone(),
-            activity_id,
-            forge_domain::RuntimeInstanceId::from_uuid(id(8)),
-            request(&scope, activity_id, execution_id)?,
-            package_evidence(0x51),
-        )?
-        .with_agent_authority(authority(
-            scope.clone(),
-            activity_id,
-            AgentSessionId::from_uuid(id(11)),
-        )?);
-        assert!(!pending_approval_matches_submission(
-            &pending,
-            authorization(&changed_session),
-            binding(&changed_session),
-        ));
-
-        let changed_fingerprint = SubmitExecutionForApproval::project_command(
-            scope.clone(),
-            activity_id,
-            forge_domain::RuntimeInstanceId::from_uuid(id(8)),
-            request(&scope, activity_id, execution_id)?,
-            package_evidence(0x52),
-        )?
-        .with_agent_authority(authority(
-            scope,
-            activity_id,
-            AgentSessionId::from_uuid(id(9)),
-        )?);
-        assert!(!pending_approval_matches_submission(
-            &pending,
-            authorization(&changed_fingerprint),
-            binding(&changed_fingerprint),
-        ));
-        Ok(())
-    }
 }
 
 fn current_timestamp_millis() -> Result<TimestampMillis, ForgeApprovalCoordinatorError> {
@@ -3321,3 +2200,6 @@ impl ForgeApprovalCoordinatorError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

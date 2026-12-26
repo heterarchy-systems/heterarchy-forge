@@ -124,22 +124,7 @@ pub enum RecoveryStoreError {
 
 /// Create the v11 recovery-maintenance table inside the caller's transaction.
 pub(crate) fn create_schema(connection: &Connection) -> Result<(), RecoveryStoreError> {
-    connection.execute_batch(
-        "CREATE TABLE recovery_maintenance (
-            workspace_id BLOB PRIMARY KEY NOT NULL
-                REFERENCES workspace(workspace_id)
-                CHECK(length(workspace_id) = 16),
-            owner_runtime_instance_id BLOB
-                CHECK(owner_runtime_instance_id IS NULL
-                      OR length(owner_runtime_instance_id) = 16),
-            lease_until_ms INTEGER
-                CHECK(lease_until_ms IS NULL OR lease_until_ms >= 0),
-            epoch INTEGER NOT NULL CHECK(epoch >= 0),
-            updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms >= 0),
-            revision INTEGER NOT NULL CHECK(revision >= 1),
-            CHECK((owner_runtime_instance_id IS NULL) = (lease_until_ms IS NULL))
-         );",
-    )?;
+    connection.execute_batch(EXPECTED_RECOVERY_MAINTENANCE_TABLE_SQL)?;
     Ok(())
 }
 

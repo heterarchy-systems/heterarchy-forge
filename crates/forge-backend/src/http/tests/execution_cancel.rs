@@ -25,7 +25,10 @@ fn command() -> Result<Box<crate::ops::execution::ExecutionCancelCommand>, crate
     crate::ops::execution::parse_cancel(&serde_json::json!({"authority": payload})).map(Box::new)
 }
 
-fn state(response_deadline: Duration) -> Result<AppState, Box<dyn std::error::Error>> {
+fn make_state(
+    response_deadline: Duration,
+    runtime: crate::http::LiveRuntimeHandles,
+) -> Result<AppState, Box<dyn std::error::Error>> {
     let config = crate::BackendConfig::new(
         "127.0.0.1".parse()?,
         0,
@@ -42,6 +45,26 @@ fn state(response_deadline: Duration) -> Result<AppState, Box<dyn std::error::Er
             release: Mutex::new(None),
         }),
         Arc::new(NoEvents),
+        runtime,
+    ))
+}
+
+fn blocked_control(
+    root: &std::path::Path,
+    entered: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+) -> Result<forge_control::ForgeControl, Box<dyn std::error::Error>> {
+    let registry = forge_persistence::GlobalRegistry::open(root.join("registry.sqlite3"))?;
+    Ok(forge_control::ForgeControl::new(
+        forge_workspace::LocationService::new(registry),
+        Box::new(BlockedSessionAuthority {
+            entered: Mutex::new(Some(entered)),
+            release: Mutex::new(Some(release)),
+        }),
+        forge_control::WorktreesConfig {
+            node_worktrees_root: root.join("node-worktrees"),
+            dag_run_worktrees_root: root.join("dag-run-worktrees"),
+        },
     ))
 }
 
@@ -50,25 +73,25 @@ async fn unfinished_cancellation_retains_capacity_and_shutdown_owner()
 -> Result<(), Box<dyn std::error::Error>> {
     for cancel_observer in [false, true] {
         let cancellation = command()?;
-        let state = state(if cancel_observer {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_millis(50)
-        })?;
         let root = std::env::temp_dir().join(format!("forge-cancel-owner-{}", Uuid::now_v7()));
         std::fs::create_dir_all(&root)?;
-        let registry = forge_persistence::GlobalRegistry::open(root.join("registry.sqlite3"))?;
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let control = forge_control::ForgeControl::with_session_authority(
-            forge_workspace::LocationService::new(registry),
-            Box::new(BlockedSessionAuthority {
-                entered: Mutex::new(Some(entered_tx)),
-                release: Mutex::new(Some(release_rx)),
-            }),
-        );
+        let control = blocked_control(&root, entered_tx, release_rx)?;
         let (client, mut worker) = forge_control::ForgeControlWorker::start(control)?;
         let mut execution = forge_control::ForgeExecutionCoordinator::start(client.clone(), 2)?;
+        let state = make_state(
+            if cancel_observer {
+                Duration::from_secs(2)
+            } else {
+                Duration::from_millis(50)
+            },
+            crate::http::LiveRuntimeHandles {
+                probe: Arc::new(client.clone()),
+                execution_fast_lane: Arc::new(execution.client()),
+                runtime_instance: Uuid::now_v7(),
+            },
+        )?;
         let blocked = tokio::task::spawn_blocking(move || {
             client.agent_session_resolve(forge_control::AgentSessionResolveRequest {
                 session_id: forge_domain::AgentSessionId::from_uuid(Uuid::from_u128(10)),
@@ -78,7 +101,6 @@ async fn unfinished_cancellation_retains_capacity_and_shutdown_owner()
         // Drop the gate before worker owners on any early error.
         let release_gate = release_tx;
         tokio::time::timeout(Duration::from_secs(2), entered_rx).await??;
-        state.set_execution_fast_lane(Arc::new(execution.client()));
         let mut observers = Vec::new();
         for _ in 0..execution_cancel::CANCEL_FAST_LANE_PERMITS {
             let observing = state.clone();

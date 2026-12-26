@@ -945,7 +945,8 @@ fn validate_assignment(
     if assignment.assignment_id.is_nil()
         || assignment.workspace_id != workspace_id
         || assignment.activity_id != agent.activity_id
-        || assignment.target_session_id != agent.session_id.unwrap_or(Uuid::nil())
+        || assignment.target_session_id.is_nil()
+        || Some(assignment.target_session_id) != agent.session_id
         || assignment.target_principal != agent.principal
         || assignment.target_agent_id == assignment.coordinator_agent_id
         || assignment.target_agent_revision < 1

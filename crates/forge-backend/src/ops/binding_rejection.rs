@@ -432,23 +432,7 @@ const fn reason_str(value: AgentBindingRejectionReason) -> &'static str {
 }
 
 fn principal_json(value: AuthenticatedPrincipal) -> Value {
-    match value {
-        AuthenticatedPrincipal::TrustedStdio => json!({
-            "kind": "trusted_stdio",
-            "token_id": null,
-            "grant_id": null,
-        }),
-        AuthenticatedPrincipal::DirectToken(token_id) => json!({
-            "kind": "direct_token",
-            "token_id": token_id.into_uuid(),
-            "grant_id": null,
-        }),
-        AuthenticatedPrincipal::OAuthGrant(grant_id) => json!({
-            "kind": "oauth_grant",
-            "token_id": null,
-            "grant_id": grant_id.into_uuid(),
-        }),
-    }
+    forge_wire::ops::encode_principal_json(value)
 }
 
 #[cfg(test)]
@@ -479,7 +463,7 @@ mod tests {
                 "activity_id": Uuid::from_u128(3),
                 "agent_id": Uuid::from_u128(4),
                 "session_id": Uuid::from_u128(5),
-                "principal": {"kind": "trusted_stdio", "token_id": null, "grant_id": null},
+                "principal": {"kind": "trusted_stdio"},
                 "requested_at_ms": 20
             },
             "activation": {
@@ -525,7 +509,7 @@ mod tests {
             "request_id": Uuid::from_u128(1),
             "request_digest": "66".repeat(32),
             "session_id": Uuid::from_u128(5),
-            "principal": {"kind": "trusted_stdio", "token_id": null, "grant_id": null},
+            "principal": {"kind": "trusted_stdio"},
         });
         assert!(
             parse(

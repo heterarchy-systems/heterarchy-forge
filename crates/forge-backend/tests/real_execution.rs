@@ -234,7 +234,7 @@ fn prepare_workspace() -> Result<WorkspaceSetup, Box<dyn std::error::Error>> {
     );
     drop(WorkspaceStore::open(&layout, &establish)?);
     drop(locations);
-    let control = ForgeControl::new(GlobalRegistry::open(&registry_path)?);
+    let control = ForgeControl::for_test(GlobalRegistry::open(&registry_path)?);
     let located = control
         .workspace_discover(location_id, LocationRevision::INITIAL)?
         .into_iter()
@@ -254,23 +254,6 @@ fn prepare_workspace() -> Result<WorkspaceSetup, Box<dyn std::error::Error>> {
     })
 }
 
-#[test]
-fn real_execution_workspace_fixture_uses_configured_tmpdir()
--> Result<(), Box<dyn std::error::Error>> {
-    let configured_base = package_fixture_temp_base()?;
-    let setup = prepare_workspace()?;
-    assert!(
-        setup.root.starts_with(&configured_base),
-        "fixture root {} escaped configured TMPDIR {}",
-        setup.root.display(),
-        configured_base.display()
-    );
-    assert_eq!(fs::canonicalize(&setup.root)?, setup.root);
-    assert!(setup.workspace_root.starts_with(&setup.root));
-    fs::remove_dir_all(&setup.root)?;
-    Ok(())
-}
-
 fn prepare_fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     let WorkspaceSetup {
         root,
@@ -278,9 +261,9 @@ fn prepare_fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
         scope,
         now,
     } = prepare_workspace()?;
-    let (client, worker) = ForgeControlWorker::start(ForgeControl::new(GlobalRegistry::open(
-        root.join("registry.sqlite3"),
-    )?))?;
+    let (client, worker) = ForgeControlWorker::start(ForgeControl::for_test(
+        GlobalRegistry::open(root.join("registry.sqlite3"))?,
+    ))?;
     let activity_id = ActivityId::from_uuid(Uuid::now_v7());
     let runtime_instance_id = RuntimeInstanceId::from_uuid(Uuid::now_v7());
     let _ = stage(
@@ -324,7 +307,7 @@ fn prepare_fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
         "approval_coordinator_start",
     )?;
     let (activity_leases, lease_worker) =
-        ForgeControlWorker::start_activity_lease(ForgeControl::new(
+        ForgeControlWorker::start_activity_lease(ForgeControl::for_test(
             GlobalRegistry::open_existing(root.join("registry.sqlite3"))?,
         ))?;
     Ok(Fixture {

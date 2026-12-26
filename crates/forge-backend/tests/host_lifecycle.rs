@@ -125,9 +125,11 @@ async fn standalone_prepares_real_rust_ci_and_fences_the_selected_cache()
     ));
     let mut config = json!({
         "listen":"127.0.0.1:0","registry_path":registry,"product_cache_root":cache,
+        "node_worktrees_root":fixture.0.join("node-worktrees"),
+        "dag_run_worktrees_root":fixture.0.join("dag-run-worktrees"),
         "backend_id":Uuid::now_v7(),"issuer_id":Uuid::now_v7(),"destination_id":Uuid::now_v7(),
         "api_bearer_file":fixture.0.join("api.secret"),"session_authority":"127.0.0.1:1","session_bearer_file":fixture.0.join("session.secret"),
-        "rust_ci":{"host_home":host_home,"local_cache_root":fixture.0.join("rust-ci")},
+        "rust_ci":{"mode":"enabled","host_home":host_home,"local_cache_root":fixture.0.join("rust-ci"),"storage_policy":{"kind":"ssd_preferred","ssd_root":fixture.0.join("absent-ssd")}},
     });
     let config_path = fixture.0.join("backend.json");
     fs::write(&config_path, serde_json::to_vec(&config)?)?;
@@ -200,6 +202,8 @@ async fn standalone_sigterm_drains_all_owners_and_releases_the_restart_fence()
             .open(fixture.0.join(name))?
             .write_all(secret.as_bytes())?;
     }
+    let worktree_ns = PathBuf::from(format!("/var/tmp/forge-host-wt-{}", Uuid::now_v7()));
+    let _worktree_cleanup = Fixture(worktree_ns.clone());
     let config = fixture.0.join("backend.json");
     fs::write(
         &config,
@@ -207,12 +211,15 @@ async fn standalone_sigterm_drains_all_owners_and_releases_the_restart_fence()
             "listen": "127.0.0.1:0",
             "registry_path": registry_path,
             "product_cache_root": fixture.0.join("product-cache"),
+            "node_worktrees_root": worktree_ns.join("node-worktrees"),
+            "dag_run_worktrees_root": worktree_ns.join("dag-run-worktrees"),
             "backend_id": Uuid::now_v7(),
             "issuer_id": Uuid::now_v7(),
             "destination_id": Uuid::now_v7(),
             "api_bearer_file": fixture.0.join("api.secret"),
             "session_authority": "127.0.0.1:1",
             "session_bearer_file": fixture.0.join("session.secret"),
+            "rust_ci": { "mode": "disabled" },
         }))?,
     )?;
 

@@ -502,7 +502,7 @@ mod tests {
         let store = WorkspaceStore::open(&layout, &command)?;
         drop(store);
         drop(locations);
-        let control = ForgeControl::new(GlobalRegistry::open(&registry_path)?);
+        let control = ForgeControl::for_test(GlobalRegistry::open(&registry_path)?);
         let catalog = control.workspace_discover(location_id, LocationRevision::INITIAL)?;
         let locator = catalog
             .iter()

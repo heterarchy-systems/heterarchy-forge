@@ -771,6 +771,7 @@ pub struct RegisteredAgentInstance {
 }
 
 impl RegisteredAgentInstance {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn create(
         id: AgentInstanceId,
         workspace_id: WorkspaceId,
@@ -792,6 +793,7 @@ impl RegisteredAgentInstance {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[allow(clippy::too_many_arguments)]
     pub fn create_with_principal(
         id: AgentInstanceId,
@@ -821,9 +823,7 @@ impl RegisteredAgentInstance {
     }
 
     /// Construct a new attached Agent with an immutable logical-session
-    /// binding. This is the constructor for new public attach requests;
-    /// [`Self::create`] remains available for legacy and reconciliation
-    /// fixtures that intentionally model an unresolved pre-session row.
+    /// binding. This is the sole production constructor for new attach requests.
     #[allow(clippy::too_many_arguments)]
     pub fn create_bound(
         id: AgentInstanceId,
@@ -836,18 +836,21 @@ impl RegisteredAgentInstance {
         principal: AuthenticatedPrincipal,
         observed_at: TimestampMillis,
     ) -> Self {
-        let mut agent = Self::create_with_principal(
+        Self {
             id,
             workspace_id,
             activity_id,
+            session_id: Some(session_id),
             display_name,
             declared_role,
             transport_kind,
             principal,
-            observed_at,
-        );
-        agent.session_id = Some(session_id);
-        agent
+            attachment_state: AgentAttachmentState::Attached,
+            focus: AgentFocus::unfocused(),
+            created_at: observed_at,
+            updated_at: observed_at,
+            revision: AgentInstanceRevision::INITIAL,
+        }
     }
 
     pub fn from_parts(parts: AgentRecordParts) -> Result<Self, AgentTransitionError> {
@@ -991,34 +994,6 @@ impl RegisteredAgentInstance {
         Ok(Self {
             attachment_state: AgentAttachmentState::Detached,
             focus: AgentFocus::unfocused(),
-            updated_at: observed_at,
-            revision: self
-                .revision
-                .checked_next()
-                .map_err(|_| AgentTransitionError::RevisionOverflow)?,
-            ..self.clone()
-        })
-    }
-
-    /// Bind an existing pre-session attachment to one logical session while
-    /// preserving its attachment state, focus, and evidence identity.
-    pub fn bind_session(
-        &self,
-        expected_revision: AgentInstanceRevision,
-        session_id: AgentSessionId,
-        observed_at: TimestampMillis,
-    ) -> Result<Self, AgentTransitionError> {
-        if self.revision != expected_revision {
-            return Err(AgentTransitionError::RevisionConflict);
-        }
-        if self.session_id.is_some() {
-            return Err(AgentTransitionError::SessionAlreadyBound);
-        }
-        if observed_at.get() < self.updated_at.get() {
-            return Err(AgentTransitionError::TimestampOrder);
-        }
-        Ok(Self {
-            session_id: Some(session_id),
             updated_at: observed_at,
             revision: self
                 .revision

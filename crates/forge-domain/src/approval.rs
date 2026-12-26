@@ -685,10 +685,6 @@ impl AutoApprovalUseLimit {
         self.0
     }
 
-    pub const fn is_unlimited(self) -> bool {
-        self.0.is_none()
-    }
-
     pub fn permits(self, used_count: u64) -> bool {
         self.0.is_none_or(|limit| used_count < u64::from(limit))
     }

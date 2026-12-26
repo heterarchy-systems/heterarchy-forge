@@ -53,7 +53,7 @@ fn fixture(label: &str) -> Result<Fixture, Box<dyn std::error::Error>> {
         root,
         location_root,
         location_id,
-        control: ForgeControl::new(GlobalRegistry::open(&registry_path)?),
+        control: ForgeControl::for_test(GlobalRegistry::open(&registry_path)?),
     })
 }
 

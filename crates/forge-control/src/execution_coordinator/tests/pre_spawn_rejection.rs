@@ -84,7 +84,7 @@ fn native_pre_spawn_rejection_reads_back_fact_before_start_receipt_ack()
         .as_ref()
         .ok_or("failure envelope missing")?;
     assert_eq!(retained.state, JournalWorkState::Readback);
-    assert!(retained.closure.is_some());
+    assert!(retained.resolved().is_some_and(|r| r.closure.is_some()));
     assert!(runtime.pending_start.is_some());
     assert!(
         runtime
@@ -192,12 +192,15 @@ fn dropped_pre_spawn_rejection_write_and_readback_reuse_fact_then_ack() -> Resul
     let fact = runtime
         .launch_failure
         .as_ref()
-        .and_then(|p| p.closure)
+        .and_then(|p| p.resolved().and_then(|r| r.closure))
         .ok_or("original rejection fact lost")?;
     runtime.progress_pending_start();
     assert!(runtime.pending_start.is_some());
     assert_eq!(
-        runtime.launch_failure.as_ref().and_then(|p| p.closure),
+        runtime
+            .launch_failure
+            .as_ref()
+            .and_then(|p| p.resolved().and_then(|r| r.closure)),
         Some(fact)
     );
     assert!(

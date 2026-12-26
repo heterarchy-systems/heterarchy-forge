@@ -1,5 +1,6 @@
 //! Application session admission, executed by the existing bounded control worker.
 
+#[cfg(any(test, feature = "test-support"))]
 use std::path::PathBuf;
 
 use forge_domain::{
@@ -7,6 +8,7 @@ use forge_domain::{
     AgentSessionOpenOutcome, AgentSessionState, AuthenticatedPrincipal, OpenAgentSession,
     RegisteredAgentInstance, RegisteredAgentSession,
 };
+#[cfg(any(test, feature = "test-support"))]
 use forge_persistence::{AgentSessionCatalog, AgentSessionCatalogError};
 
 use crate::agent::map_agent_store_error;
@@ -21,17 +23,20 @@ pub use forge_wire::{
 /// The catalog is opened for each operation so the provider remains a thin
 /// compatibility owner while the selected runtime authority is injected at
 /// the control boundary.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 struct LocalAgentSessionAuthority {
     path: PathBuf,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl LocalAgentSessionAuthority {
     fn new(path: PathBuf) -> Self {
         Self { path }
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl AgentSessionAuthority for LocalAgentSessionAuthority {
     fn open(&self, request: &OpenAgentSession) -> Result<AgentSessionOpenOutcome, ControlError> {
         let mut catalog = AgentSessionCatalog::open(&self.path).map_err(map_session_error)?;
@@ -53,6 +58,7 @@ impl AgentSessionAuthority for LocalAgentSessionAuthority {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn local_session_authority(path: PathBuf) -> Box<dyn AgentSessionAuthority> {
     Box::new(LocalAgentSessionAuthority::new(path))
 }
@@ -156,6 +162,7 @@ impl ForgeControl {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn map_session_error(error: AgentSessionCatalogError) -> ControlError {
     let code = match &error {
         AgentSessionCatalogError::SessionMissing(_)
@@ -219,8 +226,14 @@ mod tests {
         ));
         fs::create_dir_all(&root)?;
         let registry = GlobalRegistry::open(root.join("registry.sqlite3"))?;
-        let control =
-            ForgeControl::with_session_authority(LocationService::new(registry), authority);
+        let control = ForgeControl::new(
+            LocationService::new(registry),
+            authority,
+            crate::WorktreesConfig {
+                node_worktrees_root: root.join("node-worktrees"),
+                dag_run_worktrees_root: root.join("dag-run-worktrees"),
+            },
+        );
         Ok((control, root))
     }
 

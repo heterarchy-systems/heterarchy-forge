@@ -1343,19 +1343,8 @@ const fn synchronous_label(value: i64) -> &'static str {
 fn migrate_fresh(connection: &mut Connection) -> Result<(), RegistryError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
-    transaction.execute_batch(
-        "CREATE TABLE locations (
-            location_id BLOB PRIMARY KEY NOT NULL CHECK(length(location_id) = 16),
-            display_name TEXT NOT NULL CHECK(length(display_name) BETWEEN 1 AND 128),
-            root_path BLOB NOT NULL UNIQUE,
-            state INTEGER NOT NULL CHECK(state IN (0, 1)),
-            created_at_ms INTEGER NOT NULL CHECK(created_at_ms >= 0),
-            updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms >= 0),
-            revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1)
-         );
-         CREATE INDEX locations_state_name_idx
-             ON locations(state, display_name COLLATE NOCASE);",
-    )?;
+    transaction.execute_batch(EXPECTED_LOCATIONS_TABLE_V2_SQL)?;
+    transaction.execute_batch(EXPECTED_LOCATIONS_INDEX_SQL)?;
     transaction.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     transaction.commit()?;
     Ok(())

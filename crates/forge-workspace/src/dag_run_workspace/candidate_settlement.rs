@@ -1054,8 +1054,8 @@ mod tests {
             )?])?;
             let member = super::super::provision_dag_run_member_workspace_scoped_in(
                 &layout,
-                Some(&worktrees_root),
-                Some(workspace_id),
+                &worktrees_root,
+                workspace_id,
                 dag_run_id,
                 member_id,
                 DagRunWorkspaceMode::Inherit,

@@ -606,7 +606,7 @@ mod tests {
         );
         let store = WorkspaceStore::open(&layout, &command)?;
         drop(store);
-        let control = ForgeControl::new(GlobalRegistry::open(&registry_path)?);
+        let control = ForgeControl::for_test(GlobalRegistry::open(&registry_path)?);
         let locator = control
             .workspace_discover(location.id(), LocationRevision::INITIAL)?
             .into_iter()

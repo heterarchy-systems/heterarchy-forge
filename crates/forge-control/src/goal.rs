@@ -663,7 +663,7 @@ mod tests {
         );
         let store = WorkspaceStore::open(&layout, &command)?;
         drop(store);
-        let control = ForgeControl::new(GlobalRegistry::open(&registry_path)?);
+        let control = ForgeControl::for_test(GlobalRegistry::open(&registry_path)?);
         let locator = control
             .workspace_discover(location.id(), LocationRevision::INITIAL)?
             .into_iter()
@@ -761,7 +761,7 @@ mod tests {
         )?;
         assert_eq!(completed.status().kind(), GoalStatusKind::Completed);
 
-        let restarted = ForgeControl::new(GlobalRegistry::open(&fixture.registry_path)?);
+        let restarted = ForgeControl::for_test(GlobalRegistry::open(&fixture.registry_path)?);
         assert_eq!(
             restarted.goal_get(&fixture.scope, fixture.activity_id, goal.id())?,
             Some(completed)

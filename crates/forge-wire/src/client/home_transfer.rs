@@ -195,14 +195,6 @@ impl ForgeHttpHomeTransferSourceError {
     pub const fn is_unknown_outcome(&self) -> bool {
         matches!(self, Self::UnknownOutcome { .. })
     }
-
-    pub const fn is_rejected(&self) -> bool {
-        matches!(self, Self::Rejected { .. })
-    }
-
-    pub const fn is_read_failed(&self) -> bool {
-        matches!(self, Self::ReadFailed { .. })
-    }
 }
 
 impl fmt::Debug for ForgeHttpHomeTransferSourceError {

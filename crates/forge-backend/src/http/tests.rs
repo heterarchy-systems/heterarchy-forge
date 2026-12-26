@@ -131,14 +131,19 @@ async fn readiness_cancellation_and_timeout_retain_capacity_and_shutdown_ownersh
         let registry = forge_persistence::GlobalRegistry::open(root.join("registry.sqlite3"))?;
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let control = forge_control::ForgeControl::with_session_authority(
+        let control = forge_control::ForgeControl::new(
             forge_workspace::LocationService::new(registry),
             Box::new(BlockedSessionAuthority {
                 entered: std::sync::Mutex::new(Some(entered_tx)),
                 release: std::sync::Mutex::new(Some(release_rx)),
             }),
+            forge_control::WorktreesConfig {
+                node_worktrees_root: root.join("node-worktrees"),
+                dag_run_worktrees_root: root.join("dag-run-worktrees"),
+            },
         );
         let (client, mut worker) = forge_control::ForgeControlWorker::start(control)?;
+        let mut execution = forge_control::ForgeExecutionCoordinator::start(client.clone(), 2)?;
         let blocked_client = client.clone();
         let blocked = tokio::task::spawn_blocking(move || {
             blocked_client.agent_session_resolve(forge_control::AgentSessionResolveRequest {
@@ -162,8 +167,12 @@ async fn readiness_cancellation_and_timeout_retain_capacity_and_shutdown_ownersh
                 release: std::sync::Mutex::new(None),
             }),
             Arc::new(NoEvents),
+            super::LiveRuntimeHandles {
+                probe: Arc::new(client),
+                execution_fast_lane: Arc::new(execution.client()),
+                runtime_instance: uuid::Uuid::now_v7(),
+            },
         );
-        state.set_probe(Arc::new(client));
         let observing_state = state.clone();
         let observer =
             tokio::spawn(async move { super::readyz(axum::extract::State(observing_state)).await });
@@ -189,6 +198,7 @@ async fn readiness_cancellation_and_timeout_retain_capacity_and_shutdown_ownersh
         let _ = release_tx.send(());
         let _resolve_result = blocked.await?;
         let settled = state.shutdown(Duration::from_secs(2)).await;
+        let _ = execution.shutdown()?;
         worker.shutdown()?;
         std::fs::remove_dir_all(root)?;
 
@@ -230,7 +240,23 @@ async fn cancelling_shutdown_observer_retains_one_cleanup_owner()
         forge_domain::ForgeBackendId::from_uuid(uuid::Uuid::from_u128(1)),
         forge_domain::OrchestrationIssuerId::from_uuid(uuid::Uuid::from_u128(2)),
     )?;
-    let state = super::AppState::new(config, probe.clone(), Arc::new(NoEvents));
+    let root = std::env::temp_dir().join(format!("forge-cleanup-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&root)?;
+    let (client, mut worker) =
+        forge_control::ForgeControlWorker::start(forge_control::ForgeControl::for_test(
+            forge_persistence::GlobalRegistry::open(root.join("registry.sqlite3"))?,
+        ))?;
+    let mut execution = forge_control::ForgeExecutionCoordinator::start(client.clone(), 2)?;
+    let state = super::AppState::new(
+        config,
+        probe.clone(),
+        Arc::new(NoEvents),
+        super::LiveRuntimeHandles {
+            probe: Arc::new(client),
+            execution_fast_lane: Arc::new(execution.client()),
+            runtime_instance: uuid::Uuid::now_v7(),
+        },
+    );
     let observing_state = state.clone();
     let observer =
         tokio::spawn(async move { observing_state.shutdown(Duration::from_secs(5)).await });
@@ -243,6 +269,9 @@ async fn cancelling_shutdown_observer_retains_one_cleanup_owner()
     assert!(report.is_successful());
     assert_eq!(report.server, super::ServerJoinState::NotStarted);
     assert_eq!(probe.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let _ = execution.shutdown()?;
+    worker.shutdown()?;
+    std::fs::remove_dir_all(&root)?;
     assert_eq!(state.phase(), ShutdownPhase::Join);
     Ok(())
 }

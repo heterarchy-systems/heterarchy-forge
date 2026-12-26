@@ -1317,8 +1317,8 @@ mod tests {
         fs::create_dir_all(&worktrees)?;
         let receipt = provision_dag_run_member_workspace_scoped_in(
             &layout,
-            Some(&worktrees),
-            Some(workspace_id),
+            &worktrees,
+            workspace_id,
             run_id,
             member_id,
             DagRunWorkspaceMode::Inherit,
@@ -1448,8 +1448,8 @@ mod tests {
         let run_id = DagRunId::from_uuid(Uuid::from_u128(0xA301));
         let result = provision_dag_run_member_workspace_scoped_in(
             &layout,
-            Some(&worktrees),
-            Some(WorkspaceId::from_uuid(Uuid::from_u128(0xA302))),
+            &worktrees,
+            WorkspaceId::from_uuid(Uuid::from_u128(0xA302)),
             run_id,
             DagRunMemberId::from_uuid(Uuid::from_u128(0xA303)),
             DagRunWorkspaceMode::Share,

@@ -60,25 +60,31 @@ Forge prints its bound numeric address. Both endpoints are loopback-only. The
 host accepts at most 64 KiB of configuration and 4 KiB per credential file, with
 an optional single trailing LF or CRLF. Registry and credential paths must be
 absolute; unknown configuration fields and nil identities are rejected. The required
-`product_cache_root` is the same host-owned isolated Rust CI cache used by execution
-(normally `AppPaths::rust_ci_cache_root()` in native composition). It is passed
-explicitly by embedded hosts and is never accepted in an HTTP command payload.
+`product_cache_root` is the host-owned isolated Rust CI cache used by execution,
+alongside required absolute non-SSD `node_worktrees_root` and
+`dag_run_worktrees_root` paths. These roots are passed explicitly by the host
+and are never accepted in an HTTP command payload.
 
-Standalone Rust CI is disabled unless the strict optional `rust_ci` object is
-configured with absolute `host_home` and `local_cache_root` paths. For example:
+Standalone Rust CI mode is required explicitly via `rust_ci`: either
+`{"mode": "disabled"}` or `{"mode": "enabled", ...}` with absolute `host_home`,
+`local_cache_root`, and an explicit `storage_policy` (`{"kind": "local_only"}`
+or `{"kind": "ssd_preferred", "ssd_root": "/absolute/ssd/root"}`). For example:
 
 ```json
 "rust_ci": {
+  "mode": "enabled",
   "host_home": "/Users/example",
-  "local_cache_root": "/Users/example/Library/Caches/forge/rust-ci"
+  "local_cache_root": "/Users/example/Library/Caches/forge/rust-ci",
+  "storage_policy": { "kind": "local_only" }
 }
 ```
 
-The existing storage policy attempts the SSD view four times before selecting
-the local `rust-ci-1.98.0-local` sibling. `product_cache_root` must exactly match
-the selected canonical view; unavailable inputs or a mismatch stop startup.
-Preparation runs under the serve fence before admission. The capability response
-reports `execution.rust_ci_available`; enabling it does not issue approvals or
+When `ssd_preferred` is configured, the storage policy attempts that SSD root
+four times before selecting the local `rust-ci-1.98.0-local` sibling.
+`product_cache_root` must exactly match the selected canonical view; unavailable
+inputs or a mismatch stop startup. Preparation runs under the serve fence before
+admission. Capability reports `execution.rust_ci_available` and `/readyz`
+reports `checks.rust_ci.enabled`; enabling it does not issue approvals or
 grant execution authority. Commands still require the current session and grant.
 
 Verification retains its durable Workspace snapshot and runs a validated copy
@@ -88,8 +94,8 @@ against the retained manifest before and after execution, then removed through
 the existing runtime cleanup path after confirmed process-group termination.
 Replica directory modes match the sealed snapshot; cleanup changes those
 permissions only through the owned runtime descriptors after termination.
-The retained native Desktop carries an absent cleanup-root authority when its
-toolchain is unavailable. Package cleanup then remains pending with
+An embedded host may carry an absent cleanup-root authority when its toolchain
+is unavailable. Package cleanup then remains pending with
 `product_cache_unavailable`, preserving the artifact until a known root is
 available; SQL-only and Workspace-local cleanup continue normally.
 

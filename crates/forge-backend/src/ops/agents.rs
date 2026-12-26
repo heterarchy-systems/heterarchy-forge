@@ -22,10 +22,7 @@ use super::{
 };
 
 fn current_timestamp_millis() -> Result<TimestampMillis, ForgeError> {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis());
-    decode_timestamp(i64::try_from(millis).unwrap_or(0))
+    super::checked_now_millis()
 }
 
 fn agent_summary(agent: &forge_domain::RegisteredAgentInstance) -> Value {

@@ -139,34 +139,15 @@ pub(crate) fn commit_manifest_store_path(
         .join(format!("{commit_oid}.manifest"))
 }
 
-pub(crate) fn resolve_workspace_scope_segment(
-    layout: &ExistingWorkspaceStateLayout,
-    workspace_id: Option<WorkspaceId>,
-) -> Result<String, GitTreeStoreError> {
-    let fingerprint = layout.root_fingerprint()?;
-    let ws_name = layout
-        .workspace_root()
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("workspace");
-    Ok(match workspace_id {
-        Some(id) => id.to_string(),
-        None => format!("{ws_name}-{}", encode_hex(fingerprint.as_bytes())),
-    })
+pub(crate) fn resolve_workspace_scope_segment(workspace_id: WorkspaceId) -> String {
+    workspace_id.to_string()
 }
 
 pub(crate) fn resolve_external_workspace_scope_dir(
-    layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: Option<&Path>,
-    workspace_id: Option<WorkspaceId>,
-    default_subdir: &str,
-) -> Result<PathBuf, GitTreeStoreError> {
-    let scope_segment = resolve_workspace_scope_segment(layout, workspace_id)?;
-    let base_root = match external_worktrees_root {
-        Some(root) => root.to_path_buf(),
-        None => std::env::temp_dir().join(default_subdir),
-    };
-    Ok(base_root.join(scope_segment))
+    external_worktrees_root: &Path,
+    workspace_id: WorkspaceId,
+) -> PathBuf {
+    external_worktrees_root.join(resolve_workspace_scope_segment(workspace_id))
 }
 
 pub(crate) fn ensure_dag_git_store(

@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = []
+test-support = []
+
 [dependencies]
 blake3.workspace = true
 thiserror.workspace = true

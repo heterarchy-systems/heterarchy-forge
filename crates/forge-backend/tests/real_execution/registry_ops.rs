@@ -27,11 +27,11 @@ async fn location_topology_ops_serve_over_real_control() -> Result<(), Box<dyn s
     let registry_path = root.join("registry.sqlite3");
     let now = timestamp_now()?;
     drop(GlobalRegistry::open(&registry_path)?);
-    let (client, mut worker) = ForgeControlWorker::start(ForgeControl::new(
+    let (client, mut worker) = ForgeControlWorker::start(ForgeControl::for_test(
         GlobalRegistry::open_existing(&registry_path)?,
     ))?;
     let (activity_leases, mut lease_worker) = ForgeControlWorker::start_activity_lease(
-        ForgeControl::new(GlobalRegistry::open_existing(&registry_path)?),
+        ForgeControl::for_test(GlobalRegistry::open_existing(&registry_path)?),
     )?;
     let mut execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;
     let mut approval =

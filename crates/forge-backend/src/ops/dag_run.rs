@@ -450,26 +450,15 @@ fn decode_candidate_authority(
 }
 
 fn decode_candidate_admission_revisions(
-    expected_agent_revision: Option<i64>,
-    expected_writer_lease_revision: Option<i64>,
-    current_authority: SourceWriteAuthority,
+    expected_agent_revision: i64,
+    expected_writer_lease_revision: i64,
 ) -> Result<(AgentInstanceRevision, WriterLeaseRevision), ForgeError> {
-    let agent_revision = expected_agent_revision
-        .map(|revision| {
-            AgentInstanceRevision::new(revision).map_err(|_| {
-                ForgeError::invalid_input("candidate admission Agent revision is invalid")
-            })
-        })
-        .transpose()?
-        .unwrap_or(current_authority.expected_agent_revision());
-    let writer_lease_revision = expected_writer_lease_revision
-        .map(|revision| {
-            WriterLeaseRevision::new(revision).map_err(|_| {
-                ForgeError::invalid_input("candidate admission Writer Lease revision is invalid")
-            })
-        })
-        .transpose()?
-        .unwrap_or(current_authority.expected_writer_lease_revision());
+    let agent_revision = AgentInstanceRevision::new(expected_agent_revision)
+        .map_err(|_| ForgeError::invalid_input("candidate admission Agent revision is invalid"))?;
+    let writer_lease_revision =
+        WriterLeaseRevision::new(expected_writer_lease_revision).map_err(|_| {
+            ForgeError::invalid_input("candidate admission Writer Lease revision is invalid")
+        })?;
     Ok((agent_revision, writer_lease_revision))
 }
 
@@ -536,10 +525,8 @@ fn parse_candidate_settle(payload: &Value) -> Result<DagRunCommand, ForgeError> 
         admission_id: Uuid,
         settlement_id: Uuid,
         expected_admission_request_digest: String,
-        #[serde(default)]
-        expected_admission_agent_revision: Option<i64>,
-        #[serde(default)]
-        expected_admission_writer_lease_revision: Option<i64>,
+        expected_admission_agent_revision: i64,
+        expected_admission_writer_lease_revision: i64,
         expected_source_scope_digest: String,
         expected_baseline_tree_blake3: String,
         expected_proposal_digest: String,
@@ -589,13 +576,10 @@ fn parse_candidate_settle(payload: &Value) -> Result<DagRunCommand, ForgeError> 
         AgentSessionId::from_uuid(body.member_authority.actor.session_id),
         decode_principal(&body.member_authority.actor.principal)?,
     )?;
-    // Pre-renewal HTTP callers omitted these proof revisions, when they equal
-    // the live compare-and-swap revisions.
     let (expected_admission_agent_revision, expected_admission_writer_lease_revision) =
         decode_candidate_admission_revisions(
             body.expected_admission_agent_revision,
             body.expected_admission_writer_lease_revision,
-            member_authority,
         )?;
     Ok(DagRunCommand::CandidateSettle(
         DagRunCandidateSettleRequest {
@@ -726,8 +710,8 @@ fn parse_converge(payload: &Value) -> Result<DagRunCommand, ForgeError> {
             Ok(DagRunConvergenceCandidate {
                 member_id: DagRunMemberId::from_uuid(candidate.member_id),
                 expected_output_commit_oid: candidate.expected_output_commit_oid,
-                expected_diff_digest: decode_optional_digest_32(
-                    candidate.expected_diff_digest.as_deref(),
+                expected_diff_digest: decode_required_digest_32(
+                    &candidate.expected_diff_digest,
                     "expected_diff_digest",
                 )?,
             })
@@ -748,30 +732,28 @@ fn parse_settle(payload: &Value) -> Result<DagRunCommand, ForgeError> {
     #[serde(deny_unknown_fields)]
     struct Body {
         scope: ScopeDto,
-        #[serde(default)]
-        activity_id: Option<Uuid>,
+        activity_id: Uuid,
         actor: SessionActorDto,
         coordinator_agent_id: Uuid,
         dag_run_id: Uuid,
         settlement_id: Uuid,
         converged_commit_oid: String,
-        #[serde(default)]
-        expected_diff_digest: Option<String>,
+        expected_diff_digest: String,
         settled_at_ms: i64,
     }
     let body: Body = parse_body(payload, "dag_run.settle payload is invalid")?;
     ensure_actor_matches_scope(&body.actor, &body.scope)?;
     Ok(DagRunCommand::Settle(DagRunSettleRequest {
         scope: decode_scope(&body.scope)?,
-        activity_id: body.activity_id.map(ActivityId::from_uuid),
+        activity_id: ActivityId::from_uuid(body.activity_id),
         session_id: AgentSessionId::from_uuid(body.actor.session_id),
         principal: decode_principal(&body.actor.principal)?,
         coordinator_agent_id: AgentInstanceId::from_uuid(body.coordinator_agent_id),
         dag_run_id: DagRunId::from_uuid(body.dag_run_id),
         settlement_id: body.settlement_id,
         converged_commit_oid: body.converged_commit_oid,
-        expected_diff_digest: decode_optional_digest_32(
-            body.expected_diff_digest.as_deref(),
+        expected_diff_digest: decode_required_digest_32(
+            &body.expected_diff_digest,
             "expected_diff_digest",
         )?,
         settled_at: decode_timestamp(body.settled_at_ms)?,
@@ -817,22 +799,6 @@ fn ensure_actor_matches_scope(actor: &SessionActorDto, scope: &ScopeDto) -> Resu
         ));
     }
     Ok(())
-}
-
-fn decode_optional_digest_32(
-    hex_value: Option<&str>,
-    field: &'static str,
-) -> Result<Option<[u8; 32]>, ForgeError> {
-    let Some(hex_str) = hex_value else {
-        return Ok(None);
-    };
-    let bytes = decode_hex(hex_str)?;
-    let Ok(digest) = <[u8; 32]>::try_from(bytes.as_slice()) else {
-        return Err(ForgeError::invalid_input(format!(
-            "{field} must be 64 hex characters"
-        )));
-    };
-    Ok(Some(digest))
 }
 
 fn serialize_wire<T: Serialize>(value: &T) -> Result<Value, ForgeError> {

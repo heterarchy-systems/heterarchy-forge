@@ -145,7 +145,7 @@ mod tests {
                 env.workspace_root.join("shared.txt"),
                 "line1\nline2\nline3\nline4\nline5\n",
             )?;
-            let control = ForgeControl::new(GlobalRegistry::open(&env.registry_path)?);
+            let control = ForgeControl::for_test(GlobalRegistry::open(&env.registry_path)?);
             let (control_client, control_worker) = ForgeControlWorker::start(control)?;
             let locator = control_client
                 .workspace_discover(env.location_id, LocationRevision::INITIAL)?
@@ -228,6 +228,11 @@ mod tests {
                 config,
                 bridge.clone(),
                 Arc::new(ControlEventQuery::new(control_client.clone())),
+                crate::http::LiveRuntimeHandles {
+                    probe: Arc::new(control_client.clone()),
+                    execution_fast_lane: Arc::new(execution.client()),
+                    runtime_instance: coords.runtime_instance_id.into_uuid(),
+                },
             );
             let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
             let authority = listener.local_addr()?;
@@ -436,13 +441,13 @@ mod tests {
                 candidates: vec![
                     DagRunConvergenceCandidate {
                         member_id: share_id,
-                        expected_output_commit_oid: Some(share_out.output_commit_oid),
-                        expected_diff_digest: None,
+                        expected_output_commit_oid: share_out.output_commit_oid,
+                        expected_diff_digest: decode_hex_32(&share_out.diff_digest)?,
                     },
                     DagRunConvergenceCandidate {
                         member_id: branch_id,
-                        expected_output_commit_oid: Some(branch_out.output_commit_oid),
-                        expected_diff_digest: None,
+                        expected_output_commit_oid: branch_out.output_commit_oid,
+                        expected_diff_digest: decode_hex_32(&branch_out.diff_digest)?,
                     },
                 ],
                 observed_at: h.live_now,
@@ -465,14 +470,14 @@ mod tests {
             .http_client
             .dag_run_settle(&DagRunSettleRequest {
                 scope: h.scope.clone(),
-                activity_id: Some(h.activity_id),
+                activity_id: h.activity_id,
                 session_id: h.session_id,
                 principal: h.principal,
                 coordinator_agent_id: h.agent_id,
                 dag_run_id,
                 settlement_id,
                 converged_commit_oid: converged_commit_oid.clone(),
-                expected_diff_digest: Some(expected_digest),
+                expected_diff_digest: expected_digest,
                 settled_at: h.live_now,
             })
             .await?;
@@ -507,14 +512,14 @@ mod tests {
             .http_client
             .dag_run_settle(&DagRunSettleRequest {
                 scope: h.scope.clone(),
-                activity_id: Some(h.activity_id),
+                activity_id: h.activity_id,
                 session_id: h.session_id,
                 principal: h.principal,
                 coordinator_agent_id: h.agent_id,
                 dag_run_id,
                 settlement_id: Uuid::now_v7(),
                 converged_commit_oid,
-                expected_diff_digest: Some(expected_digest),
+                expected_diff_digest: expected_digest,
                 settled_at: h.live_now,
             })
             .await

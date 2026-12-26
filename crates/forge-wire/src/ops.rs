@@ -310,44 +310,30 @@ pub struct LocatorDto {
 /// OAuth variants contain only their durable identity UUID.
 #[must_use]
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct PrincipalDto {
-    kind: PrincipalKindDto,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    token_id: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    grant_id: Option<Uuid>,
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PrincipalDto {
+    TrustedStdio {},
+    DirectToken {
+        token_id: Uuid,
+    },
+    #[serde(rename = "oauth_grant")]
+    OAuthGrant {
+        grant_id: Uuid,
+    },
 }
 
 impl PrincipalDto {
     pub const fn from_domain(value: AuthenticatedPrincipal) -> Self {
         match value {
-            AuthenticatedPrincipal::TrustedStdio => Self {
-                kind: PrincipalKindDto::TrustedStdio,
-                token_id: None,
-                grant_id: None,
+            AuthenticatedPrincipal::TrustedStdio => Self::TrustedStdio {},
+            AuthenticatedPrincipal::DirectToken(id) => Self::DirectToken {
+                token_id: id.into_uuid(),
             },
-            AuthenticatedPrincipal::DirectToken(id) => Self {
-                kind: PrincipalKindDto::DirectToken,
-                token_id: Some(id.into_uuid()),
-                grant_id: None,
-            },
-            AuthenticatedPrincipal::OAuthGrant(id) => Self {
-                kind: PrincipalKindDto::OAuthGrant,
-                token_id: None,
-                grant_id: Some(id.into_uuid()),
+            AuthenticatedPrincipal::OAuthGrant(id) => Self::OAuthGrant {
+                grant_id: id.into_uuid(),
             },
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum PrincipalKindDto {
-    TrustedStdio,
-    DirectToken,
-    #[serde(rename = "oauth_grant")]
-    OAuthGrant,
 }
 
 /// Session actor identity inside session-bound payloads.
@@ -382,17 +368,17 @@ pub fn encode_principal_json(value: AuthenticatedPrincipal) -> Value {
 pub fn decode_principal(
     principal: &PrincipalDto,
 ) -> Result<AuthenticatedPrincipal, WireDecodeError> {
-    match (principal.kind, principal.token_id, principal.grant_id) {
-        (PrincipalKindDto::TrustedStdio, None, None) => Ok(AuthenticatedPrincipal::TrustedStdio),
-        (PrincipalKindDto::DirectToken, Some(token_id), None) if !token_id.is_nil() => Ok(
+    match *principal {
+        PrincipalDto::TrustedStdio {} => Ok(AuthenticatedPrincipal::TrustedStdio),
+        PrincipalDto::DirectToken { token_id } if !token_id.is_nil() => Ok(
             AuthenticatedPrincipal::DirectToken(DirectTokenId::from_uuid(token_id)),
         ),
-        (PrincipalKindDto::OAuthGrant, None, Some(grant_id)) if !grant_id.is_nil() => Ok(
+        PrincipalDto::OAuthGrant { grant_id } if !grant_id.is_nil() => Ok(
             AuthenticatedPrincipal::OAuthGrant(OAuthGrantId::from_uuid(grant_id)),
         ),
-        _ => Err(WireDecodeError::new(
-            "principal identity fields do not match principal kind",
-        )),
+        PrincipalDto::DirectToken { .. } | PrincipalDto::OAuthGrant { .. } => Err(
+            WireDecodeError::new("principal identity fields do not match principal kind"),
+        ),
     }
 }
 
@@ -742,8 +728,10 @@ mod tests {
             json!({"kind": "direct_token", "token_id": Uuid::from_u128(1), "grant_id": Uuid::from_u128(2)}),
             json!({"kind": "oauth_grant", "grant_id": Uuid::nil()}),
         ] {
-            let dto: PrincipalDto = serde_json::from_value(invalid)?;
-            assert!(decode_principal(&dto).is_err());
+            let rejected = serde_json::from_value::<PrincipalDto>(invalid)
+                .map_err(|_| WireDecodeError::new("invalid principal"))
+                .and_then(|dto| decode_principal(&dto));
+            assert!(rejected.is_err());
         }
         Ok(())
     }

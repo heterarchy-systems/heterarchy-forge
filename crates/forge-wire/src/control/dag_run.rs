@@ -114,8 +114,8 @@ pub struct DagRunCandidateSettlementGetRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DagRunConvergenceCandidate {
     pub member_id: DagRunMemberId,
-    pub expected_output_commit_oid: Option<String>,
-    pub expected_diff_digest: Option<[u8; 32]>,
+    pub expected_output_commit_oid: String,
+    pub expected_diff_digest: [u8; 32],
 }
 
 #[must_use]
@@ -133,14 +133,14 @@ pub struct DagRunConvergeRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DagRunSettleRequest {
     pub scope: ResolvedWorkspaceScope,
-    pub activity_id: Option<ActivityId>,
+    pub activity_id: ActivityId,
     pub session_id: AgentSessionId,
     pub principal: AuthenticatedPrincipal,
     pub coordinator_agent_id: AgentInstanceId,
     pub dag_run_id: DagRunId,
     pub settlement_id: Uuid,
     pub converged_commit_oid: String,
-    pub expected_diff_digest: Option<[u8; 32]>,
+    pub expected_diff_digest: [u8; 32],
     pub settled_at: TimestampMillis,
 }
 

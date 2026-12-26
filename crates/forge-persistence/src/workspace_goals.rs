@@ -105,71 +105,17 @@ impl GoalCompletionReceipt {
 }
 
 pub(crate) fn create_schema(connection: &Connection) -> Result<(), GoalStoreError> {
-    connection.execute_batch(
-        "CREATE TABLE goals (
-            goal_id BLOB PRIMARY KEY NOT NULL CHECK(length(goal_id) = 16),
-            workspace_id BLOB NOT NULL REFERENCES workspace(workspace_id) CHECK(length(workspace_id) = 16),
-            activity_id BLOB NOT NULL REFERENCES activities(activity_id) CHECK(length(activity_id) = 16),
-            objective TEXT NOT NULL CHECK(length(CAST(objective AS BLOB)) BETWEEN 1 AND 4096),
-            state INTEGER NOT NULL CHECK(state IN (0, 1, 2, 3, 4, 5)),
-            reason_kind INTEGER CHECK(reason_kind IS NULL OR reason_kind IN (0, 1, 2, 3, 4, 5)),
-            reason_text TEXT CHECK(reason_text IS NULL OR length(CAST(reason_text AS BLOB)) BETWEEN 1 AND 2048),
-            completion_review_id BLOB REFERENCES goal_completion_reviews(review_id)
-                CHECK(completion_review_id IS NULL OR length(completion_review_id) = 16),
-            created_at_ms INTEGER NOT NULL CHECK(created_at_ms >= 0),
-            updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms >= created_at_ms),
-            revision INTEGER NOT NULL CHECK(revision >= 1),
-            CHECK((state IN (0, 1, 3, 5) AND reason_kind IS NULL AND reason_text IS NULL)
-               OR (state = 2 AND reason_kind IS NOT NULL AND reason_text IS NOT NULL)
-               OR (state = 4 AND reason_kind IS NULL AND reason_text IS NOT NULL)),
-            CHECK((state = 3 AND completion_review_id IS NOT NULL) OR (state != 3 AND completion_review_id IS NULL)),
-            CHECK((revision = 1 AND state = 0 AND updated_at_ms = created_at_ms) OR revision >= 2)
-         );
-         CREATE TABLE goal_statements (
-            goal_id BLOB NOT NULL REFERENCES goals(goal_id) CHECK(length(goal_id) = 16),
-            statement_kind INTEGER NOT NULL CHECK(statement_kind IN (0, 1, 2, 3)),
-            ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 31),
-            statement_text TEXT NOT NULL CHECK(length(CAST(statement_text AS BLOB)) BETWEEN 1 AND 1024),
-            PRIMARY KEY(goal_id, statement_kind, ordinal)
-         );
-         CREATE TABLE goal_verification_requirements (
-            goal_id BLOB NOT NULL REFERENCES goals(goal_id) CHECK(length(goal_id) = 16),
-            ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 31),
-            requirement_kind INTEGER NOT NULL CHECK(requirement_kind IN (0, 1, 2, 3)),
-            execution_digest BLOB CHECK(execution_digest IS NULL OR length(execution_digest) = 32),
-            relative_path BLOB CHECK(relative_path IS NULL OR length(relative_path) BETWEEN 1 AND 4096),
-            expected_hash BLOB CHECK(expected_hash IS NULL OR length(expected_hash) = 32),
-            source_id BLOB CHECK(source_id IS NULL OR length(source_id) = 16),
-            description TEXT NOT NULL CHECK(length(CAST(description AS BLOB)) BETWEEN 1 AND 1024),
-            PRIMARY KEY(goal_id, ordinal),
-            CHECK((requirement_kind = 0 AND execution_digest IS NOT NULL AND relative_path IS NULL AND expected_hash IS NULL AND source_id IS NULL)
-               OR (requirement_kind = 1 AND execution_digest IS NULL AND relative_path IS NOT NULL AND source_id IS NULL)
-               OR (requirement_kind IN (2, 3) AND execution_digest IS NULL AND relative_path IS NULL AND expected_hash IS NULL AND source_id IS NOT NULL))
-         );
-         CREATE TABLE goal_evidence_refs (
-            goal_id BLOB NOT NULL REFERENCES goals(goal_id) CHECK(length(goal_id) = 16),
-            evidence_kind INTEGER NOT NULL CHECK(evidence_kind IN (0, 1, 2, 3)),
-            evidence_id BLOB NOT NULL CHECK(length(evidence_id) = 16),
-            associated_at_ms INTEGER NOT NULL CHECK(associated_at_ms >= 0),
-            PRIMARY KEY(goal_id, evidence_kind, evidence_id),
-            UNIQUE(evidence_kind, evidence_id)
-         );
-         CREATE TABLE goal_completion_reviews (
-            review_id BLOB PRIMARY KEY NOT NULL CHECK(length(review_id) = 16),
-            goal_id BLOB NOT NULL UNIQUE REFERENCES goals(goal_id) CHECK(length(goal_id) = 16),
-            goal_revision INTEGER NOT NULL CHECK(goal_revision >= 1),
-            observed_at_ms INTEGER NOT NULL CHECK(observed_at_ms >= 0),
-            required_check_count INTEGER NOT NULL CHECK(required_check_count BETWEEN 0 AND 32),
-            linked_evidence_count INTEGER NOT NULL CHECK(linked_evidence_count BETWEEN 0 AND 1024),
-            pending_approval_count INTEGER NOT NULL CHECK(pending_approval_count = 0),
-            active_execution_count INTEGER NOT NULL CHECK(active_execution_count = 0),
-            unsealed_evidence_count INTEGER NOT NULL CHECK(unsealed_evidence_count = 0)
-         );
-         CREATE INDEX goals_workspace_activity_state_updated_idx
-            ON goals(workspace_id, activity_id, state, updated_at_ms DESC, goal_id DESC);
-         CREATE INDEX goal_evidence_goal_time_idx
-            ON goal_evidence_refs(goal_id, associated_at_ms DESC, evidence_kind, evidence_id);",
-    )?;
+    for ddl in [
+        EXPECTED_GOALS_TABLE_SQL,
+        EXPECTED_GOAL_STATEMENTS_TABLE_SQL,
+        EXPECTED_GOAL_REQUIREMENTS_TABLE_SQL,
+        EXPECTED_GOAL_EVIDENCE_TABLE_SQL,
+        EXPECTED_GOAL_REVIEWS_TABLE_SQL,
+        EXPECTED_GOALS_LIST_INDEX_SQL,
+        EXPECTED_GOAL_EVIDENCE_INDEX_SQL,
+    ] {
+        connection.execute_batch(ddl)?;
+    }
     Ok(())
 }
 

@@ -139,27 +139,12 @@ impl BackendConfig {
         self.sse_poll_interval
     }
 
-    pub fn with_max_inflight_commands(mut self, limit: usize) -> Self {
-        self.max_inflight_commands = limit.max(1);
-        self
-    }
-
     pub(crate) const fn max_inflight_commands(&self) -> usize {
         self.max_inflight_commands
     }
 
-    pub fn with_max_sse_subscribers(mut self, limit: usize) -> Self {
-        self.max_sse_subscribers = limit.max(1);
-        self
-    }
-
     pub(crate) const fn max_sse_subscribers(&self) -> usize {
         self.max_sse_subscribers
-    }
-
-    pub fn with_bridge_workers(mut self, workers: usize) -> Self {
-        self.bridge_workers = workers.max(1);
-        self
     }
 
     pub(crate) const fn bridge_workers(&self) -> usize {

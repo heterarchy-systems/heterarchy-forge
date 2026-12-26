@@ -27,7 +27,7 @@ use thiserror::Error;
 
 use crate::package_v::{PackageVExecutableCapability, is_exact_package_request};
 use crate::rust_ci::VerificationExecutionSource;
-use crate::sandbox::{SANDBOX_EXEC_PATH, SandboxBackendError};
+use crate::sandbox::{SANDBOX_EXEC_PATH, SandboxBackendError, SandboxLaunchSpec};
 use crate::sandbox_linux::SandboxProfile;
 use crate::{
     ExecutionLaunchKind, MAX_GENERATED_PACKAGE_BYTES, RUST_CI_DISK_MONITOR_INTERVAL,
@@ -817,22 +817,95 @@ impl Drop for RunningExecution {
     }
 }
 
+struct PreparedVerification {
+    input: PublishedVerificationInput,
+    source: VerificationExecutionSource,
+}
+
+enum PreparedLaunchMode {
+    Baseline,
+    PackageVerification {
+        capability: PackageVExecutableCapability,
+        input: PublishedVerificationInput,
+    },
+    RustCi {
+        capability: RustCiToolchainCapability,
+        runtime: RustCiRuntimePaths,
+        verification: Option<PreparedVerification>,
+    },
+    RustCiGeneratedPackage {
+        capability: RustCiToolchainCapability,
+        runtime: RustCiRuntimePaths,
+        output: RustCiGeneratedPackageOutput,
+        cloudflared: PathBuf,
+        verification: Option<PreparedVerification>,
+    },
+}
+
+impl PreparedLaunchMode {
+    const fn rust_ci_runtime(&self) -> Option<&RustCiRuntimePaths> {
+        match self {
+            Self::RustCi { runtime, .. } | Self::RustCiGeneratedPackage { runtime, .. } => {
+                Some(runtime)
+            }
+            Self::Baseline | Self::PackageVerification { .. } => None,
+        }
+    }
+
+    const fn generated_package_output(&self) -> Option<&RustCiGeneratedPackageOutput> {
+        match self {
+            Self::RustCiGeneratedPackage { output, .. } => Some(output),
+            Self::Baseline | Self::PackageVerification { .. } | Self::RustCi { .. } => None,
+        }
+    }
+
+    fn sandbox_spec(
+        &self,
+        permissions: forge_domain::ExecutionPermissions,
+    ) -> SandboxLaunchSpec<'_> {
+        match self {
+            Self::Baseline => SandboxLaunchSpec::Baseline { permissions },
+            Self::PackageVerification { capability, input } => {
+                SandboxLaunchSpec::PackageVerification {
+                    source: input.source_root(),
+                    capability,
+                }
+            }
+            Self::RustCi {
+                capability,
+                runtime,
+                verification,
+            } => SandboxLaunchSpec::RustCi {
+                capability,
+                runtime,
+                verification_source: verification.as_ref().map(|item| item.source.root()),
+            },
+            Self::RustCiGeneratedPackage {
+                capability,
+                runtime,
+                output,
+                cloudflared,
+                verification,
+            } => SandboxLaunchSpec::RustCiGeneratedPackage {
+                capability,
+                runtime,
+                output,
+                cloudflared: cloudflared.as_path(),
+                verification_source: verification.as_ref().map(|item| item.source.root()),
+            },
+        }
+    }
+}
+
 struct PreparedExecution {
     request: ExecutionRequest,
     profile: SandboxProfile,
     workspace_root: PathBuf,
     cwd: PathBuf,
-    launch_kind: ExecutionLaunchKind,
-    rust_ci_capability: Option<RustCiToolchainCapability>,
-    rust_ci_runtime: Option<RustCiRuntimePaths>,
-    package_v_capability: Option<PackageVExecutableCapability>,
-    generated_package_output: Option<RustCiGeneratedPackageOutput>,
-    package_cloudflared: Option<PathBuf>,
+    mode: PreparedLaunchMode,
     process_finalization: ProcessFinalization,
     rust_ci_runtime_finalization: RustCiRuntimeFinalization,
     runtime_cleanup_finalized: bool,
-    verification_input: Option<PublishedVerificationInput>,
-    verification_source: Option<VerificationExecutionSource>,
 }
 
 impl PreparedExecution {
@@ -845,124 +918,144 @@ impl PreparedExecution {
         verification_input: Option<PublishedVerificationInput>,
     ) -> Result<Self, ExecutionError> {
         let workspace_root = layout.workspace_root().to_path_buf();
-        let package_v_capability = match (launch_kind, verification_input.as_ref()) {
-            (ExecutionLaunchKind::Baseline, Some(_)) => {
-                let capability = PackageVExecutableCapability::prepare_current()
-                    .map_err(ExecutionError::PackageVExecutable)?;
-                if !is_exact_package_request(&request, &capability) {
-                    return Err(ExecutionError::VerificationInputMismatch);
+        let (mode, cwd) = match launch_kind {
+            ExecutionLaunchKind::Baseline => match verification_input {
+                None => {
+                    let cwd = resolve_source_cwd(layout, &request, launch_kind, None, None)?;
+                    (PreparedLaunchMode::Baseline, cwd)
                 }
-                Some(capability)
-            }
-            _ => None,
-        };
-        let cwd = resolve_source_cwd(
-            layout,
-            &request,
-            launch_kind,
-            verification_input.as_ref(),
-            package_v_capability.as_ref(),
-        )?;
-        let rust_ci_capability = match launch_kind {
-            ExecutionLaunchKind::Baseline => None,
-            ExecutionLaunchKind::RustCi | ExecutionLaunchKind::RustCiGeneratedPackage => Some(
-                capability
-                    .ok_or(ExecutionError::RustCiCapabilityRequired)?
-                    .clone(),
-            ),
-        };
-        let package_cloudflared = match launch_kind {
-            ExecutionLaunchKind::RustCiGeneratedPackage => Some(resolve_bundled_cloudflared()?),
-            _ => None,
-        };
-        let rust_ci_runtime =
-            prepare_rust_ci_runtime(rust_ci_capability.as_ref(), layout, &request)?;
-        let generated_package_output = match prepare_generated_package_output(
-            launch_kind,
-            rust_ci_capability.as_ref(),
-            layout,
-            &request,
-        ) {
-            Ok(output) => output,
-            Err(error) => {
-                cleanup_unstarted_runtime(rust_ci_runtime.as_ref())?;
-                return Err(error);
-            }
-        };
-        let launch_result = (|| {
-            let (verification_source, cwd) = prepare_execution_source(
-                &request,
-                verification_input.as_ref(),
-                rust_ci_runtime.as_ref(),
-                package_v_capability.as_ref(),
-                cwd,
-            )?;
-            let profile = match (
-                verification_input.as_ref(),
-                rust_ci_capability.as_ref(),
-                rust_ci_runtime.as_ref(),
-                package_v_capability.as_ref(),
-            ) {
-                (Some(_), Some(capability), Some(runtime), None) => {
-                    SandboxProfile::for_verification_launch(
+                Some(input) => {
+                    let package_v_capability = PackageVExecutableCapability::prepare_current()
+                        .map_err(ExecutionError::PackageVExecutable)?;
+                    if !is_exact_package_request(&request, &package_v_capability) {
+                        return Err(ExecutionError::VerificationInputMismatch);
+                    }
+                    let checked_cwd = resolve_source_cwd(
                         layout,
-                        verification_source
-                            .as_ref()
-                            .ok_or(ExecutionError::VerificationInputMismatch)?
-                            .root(),
+                        &request,
                         launch_kind,
+                        Some(&input),
+                        Some(&package_v_capability),
+                    )?;
+                    let (_, cwd) = prepare_execution_source(
+                        &request,
+                        Some(&input),
+                        None,
+                        Some(&package_v_capability),
+                        checked_cwd,
+                    )?;
+                    (
+                        PreparedLaunchMode::PackageVerification {
+                            capability: package_v_capability,
+                            input,
+                        },
+                        cwd,
+                    )
+                }
+            },
+            ExecutionLaunchKind::RustCi | ExecutionLaunchKind::RustCiGeneratedPackage => {
+                let cwd = resolve_source_cwd(
+                    layout,
+                    &request,
+                    launch_kind,
+                    verification_input.as_ref(),
+                    None,
+                )?;
+                let capability = capability
+                    .ok_or(ExecutionError::RustCiCapabilityRequired)?
+                    .clone();
+                let cloudflared = match launch_kind {
+                    ExecutionLaunchKind::RustCiGeneratedPackage => {
+                        Some(resolve_bundled_cloudflared()?)
+                    }
+                    ExecutionLaunchKind::Baseline | ExecutionLaunchKind::RustCi => None,
+                };
+                let runtime = prepare_rust_ci_runtime(Some(&capability), layout, &request)?
+                    .ok_or(ExecutionError::RustCiCapabilityRequired)?;
+                let generated_package_output = match prepare_generated_package_output(
+                    launch_kind,
+                    Some(&capability),
+                    layout,
+                    &request,
+                ) {
+                    Ok(output) => output,
+                    Err(error) => {
+                        cleanup_unstarted_runtime(Some(&runtime))?;
+                        return Err(error);
+                    }
+                };
+                let (verification_source, cwd) = match prepare_execution_source(
+                    &request,
+                    verification_input.as_ref(),
+                    Some(&runtime),
+                    None,
+                    cwd,
+                ) {
+                    Ok(prepared) => prepared,
+                    Err(error) => {
+                        cleanup_unstarted_runtime(Some(&runtime))?;
+                        if let Some(output) = generated_package_output.as_ref() {
+                            output.cleanup().map_err(ExecutionError::RustCiCleanup)?;
+                        }
+                        return Err(error);
+                    }
+                };
+                let verification = match (verification_input, verification_source) {
+                    (Some(input), Some(source)) => Some(PreparedVerification { input, source }),
+                    (None, None) => None,
+                    _ => {
+                        cleanup_unstarted_runtime(Some(&runtime))?;
+                        if let Some(output) = generated_package_output.as_ref() {
+                            output.cleanup().map_err(ExecutionError::RustCiCleanup)?;
+                        }
+                        return Err(ExecutionError::VerificationInputMismatch);
+                    }
+                };
+                let mode = match (launch_kind, generated_package_output, cloudflared) {
+                    (ExecutionLaunchKind::RustCi, None, None) => PreparedLaunchMode::RustCi {
                         capability,
                         runtime,
-                        generated_package_output.as_ref(),
-                        package_cloudflared.as_deref(),
-                    )
-                }
-                (Some(_), None, None, Some(capability)) => {
-                    SandboxProfile::for_package_verification_launch(
-                        layout,
-                        verification_input
-                            .as_ref()
-                            .ok_or(ExecutionError::VerificationInputMismatch)?
-                            .source_root(),
+                        verification,
+                    },
+                    (
+                        ExecutionLaunchKind::RustCiGeneratedPackage,
+                        Some(output),
+                        Some(cloudflared),
+                    ) => PreparedLaunchMode::RustCiGeneratedPackage {
                         capability,
-                    )
-                }
-                (Some(_), _, _, _) => return Err(ExecutionError::VerificationInputMismatch),
-                (None, _, _, _) => SandboxProfile::for_launch(
-                    layout,
-                    request.permissions(),
-                    launch_kind,
-                    rust_ci_capability.as_ref(),
-                    rust_ci_runtime.as_ref(),
-                    generated_package_output.as_ref(),
-                    package_cloudflared.as_deref(),
-                ),
-            }
-            .map_err(ExecutionError::Sandbox)?;
-            Ok((profile, cwd, verification_source))
-        })();
-        let (profile, cwd, verification_source) = match launch_result {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                cleanup_unstarted_runtime(rust_ci_runtime.as_ref())?;
-                if let Some(output) = generated_package_output.as_ref() {
-                    output.cleanup().map_err(ExecutionError::RustCiCleanup)?;
-                }
-                return Err(error);
+                        runtime,
+                        output,
+                        cloudflared,
+                        verification,
+                    },
+                    _ => {
+                        cleanup_unstarted_runtime(Some(&runtime))?;
+                        return Err(ExecutionError::RustCiCapabilityRequired);
+                    }
+                };
+                (mode, cwd)
             }
         };
-        let has_rust_ci_runtime = rust_ci_runtime.is_some();
+        let profile =
+            match SandboxProfile::for_spec(layout, mode.sandbox_spec(request.permissions()))
+                .map_err(ExecutionError::Sandbox)
+            {
+                Ok(profile) => profile,
+                Err(error) => {
+                    cleanup_unstarted_runtime(mode.rust_ci_runtime())?;
+                    if let Some(output) = mode.generated_package_output() {
+                        output.cleanup().map_err(ExecutionError::RustCiCleanup)?;
+                    }
+                    return Err(error);
+                }
+            };
+        let has_rust_ci_runtime = mode.rust_ci_runtime().is_some();
         Ok(Self {
             request,
             profile,
             workspace_root,
             cwd,
-            launch_kind,
-            rust_ci_capability,
-            rust_ci_runtime,
-            package_v_capability,
-            generated_package_output,
-            package_cloudflared,
+            mode,
             process_finalization: ProcessFinalization::NoChildSpawned,
             rust_ci_runtime_finalization: if has_rust_ci_runtime {
                 RustCiRuntimeFinalization::Preserved
@@ -970,8 +1063,6 @@ impl PreparedExecution {
                 RustCiRuntimeFinalization::NotApplicable
             },
             runtime_cleanup_finalized: false,
-            verification_input,
-            verification_source,
         })
     }
 }
@@ -1141,8 +1232,8 @@ fn supervise(
         Ok(())
     } else {
         prepared
-            .generated_package_output
-            .as_ref()
+            .mode
+            .generated_package_output()
             .map_or(Ok(()), RustCiGeneratedPackageOutput::cleanup)
             .map_err(ExecutionError::RustCiCleanup)
     };
@@ -1180,26 +1271,56 @@ fn supervise(
 
 impl PreparedExecution {
     fn validate_verification_source(&self) -> Result<(), ExecutionError> {
-        let Some(input) = self.verification_input.as_ref() else {
-            return Ok(());
-        };
-        if self.package_v_capability.is_some() {
-            input
-                .validate()
-                .map_err(ExecutionError::VerificationInput)?;
-            return Ok(());
+        match &self.mode {
+            PreparedLaunchMode::Baseline => Ok(()),
+            PreparedLaunchMode::PackageVerification { input, .. } => {
+                input.validate().map_err(ExecutionError::VerificationInput)
+            }
+            PreparedLaunchMode::RustCi {
+                runtime,
+                verification,
+                ..
+            }
+            | PreparedLaunchMode::RustCiGeneratedPackage {
+                runtime,
+                verification,
+                ..
+            } => {
+                if let Some(verification) = verification {
+                    verification
+                        .source
+                        .validate(runtime, &verification.input)
+                        .map_err(ExecutionError::VerificationSource)?;
+                }
+                Ok(())
+            }
         }
-        let source = self
-            .verification_source
-            .as_ref()
-            .ok_or(ExecutionError::VerificationInputMismatch)?;
-        let runtime = self
-            .rust_ci_runtime
-            .as_ref()
-            .ok_or(ExecutionError::VerificationInputMismatch)?;
-        source
-            .validate(runtime, input)
-            .map_err(ExecutionError::VerificationSource)
+    }
+
+    fn revalidate_mode(&self) -> Result<(), ExecutionError> {
+        match &self.mode {
+            PreparedLaunchMode::Baseline => Ok(()),
+            PreparedLaunchMode::PackageVerification { capability, .. } => capability
+                .revalidate()
+                .map_err(ExecutionError::PackageVExecutable),
+            PreparedLaunchMode::RustCi {
+                capability,
+                runtime,
+                ..
+            }
+            | PreparedLaunchMode::RustCiGeneratedPackage {
+                capability,
+                runtime,
+                ..
+            } => {
+                capability
+                    .revalidate_current()
+                    .map_err(ExecutionError::RustCiUnavailable)?;
+                runtime
+                    .revalidate()
+                    .map_err(ExecutionError::RustCiUnavailable)
+            }
+        }
     }
 
     fn cleanup_runtime(&mut self) -> Result<(), ExecutionError> {
@@ -1207,7 +1328,7 @@ impl PreparedExecution {
             return Ok(());
         }
         self.runtime_cleanup_finalized = true;
-        let Some(runtime) = self.rust_ci_runtime.as_ref() else {
+        let Some(runtime) = self.mode.rust_ci_runtime() else {
             self.rust_ci_runtime_finalization = RustCiRuntimeFinalization::NotApplicable;
             return Ok(());
         };
@@ -1239,24 +1360,9 @@ fn supervise_process(
     output_sink: &Arc<OutputEventSink>,
 ) -> Result<ProcessExecutionResult, ExecutionError> {
     prepared.validate_verification_source()?;
-    if let (Some(capability), Some(runtime)) = (
-        prepared.rust_ci_capability.as_ref(),
-        prepared.rust_ci_runtime.as_ref(),
-    ) {
-        capability
-            .revalidate_current()
-            .map_err(ExecutionError::RustCiUnavailable)?;
-        runtime
-            .revalidate()
-            .map_err(ExecutionError::RustCiUnavailable)?;
-    }
-    if let Some(capability) = prepared.package_v_capability.as_ref() {
-        capability
-            .revalidate()
-            .map_err(ExecutionError::PackageVExecutable)?;
-    }
+    prepared.revalidate_mode()?;
     let start = Instant::now();
-    let mut command = sandboxed_command(prepared)?;
+    let mut command = sandboxed_command(prepared);
     let shell_script = match prepared.request.kind() {
         ExecutionKind::Shell { script } => Some(script.as_str().as_bytes().to_vec()),
         ExecutionKind::Structured { .. } => None,
@@ -1285,8 +1391,8 @@ fn supervise_process(
         pid,
         cancellation,
         prepared.request.timeout().get(),
-        prepared.rust_ci_runtime.as_ref(),
-        prepared.generated_package_output.as_ref(),
+        prepared.mode.rust_ci_runtime(),
+        prepared.mode.generated_package_output(),
     ) {
         Ok(result) => result,
         Err(error) => {
@@ -1323,7 +1429,7 @@ fn supervise_process(
         stdout,
         stderr,
     );
-    let generated_package = match prepared.generated_package_output.as_ref() {
+    let generated_package = match prepared.mode.generated_package_output() {
         Some(output)
             if status.success() && matches!(completion, ExecutionCompletionStatus::Exited) =>
         {
@@ -1599,7 +1705,7 @@ fn emergency_cleanup(child: &mut Child, pid: Pid) -> Result<(), ExecutionError> 
     cleanup_process_group(pid)
 }
 
-fn sandboxed_command(prepared: &PreparedExecution) -> Result<Command, ExecutionError> {
+fn sandboxed_command(prepared: &PreparedExecution) -> Command {
     let mut command = Command::new(sandbox_program());
     prepared.profile.apply_to(&mut command);
     match prepared.request.kind() {
@@ -1622,30 +1728,32 @@ fn sandboxed_command(prepared: &PreparedExecution) -> Result<Command, ExecutionE
         }
     }
     command.current_dir(&prepared.cwd).env_clear();
-    match prepared.launch_kind {
-        ExecutionLaunchKind::Baseline => {
+    match &prepared.mode {
+        PreparedLaunchMode::Baseline | PreparedLaunchMode::PackageVerification { .. } => {
+            let home = if matches!(
+                &prepared.mode,
+                PreparedLaunchMode::PackageVerification { .. }
+            ) {
+                Path::new("/tmp")
+            } else {
+                prepared.workspace_root.as_path()
+            };
             command
                 .env("PATH", SAFE_PATH)
-                .env(
-                    "HOME",
-                    if prepared.package_v_capability.is_some() {
-                        Path::new("/tmp")
-                    } else {
-                        prepared.workspace_root.as_path()
-                    },
-                )
+                .env("HOME", home)
                 .env("LANG", "C")
                 .env("LC_ALL", "C");
         }
-        ExecutionLaunchKind::RustCi | ExecutionLaunchKind::RustCiGeneratedPackage => {
-            let Some(capability) = prepared.rust_ci_capability.as_ref() else {
-                return Err(ExecutionError::RustCiCapabilityRequired);
-            };
-            let Some(runtime) = prepared.rust_ci_runtime.as_ref() else {
-                return Err(ExecutionError::RustCiUnavailable(
-                    RustCiDiscoveryError::ProductRuntimeMismatch,
-                ));
-            };
+        PreparedLaunchMode::RustCi {
+            capability,
+            runtime,
+            ..
+        }
+        | PreparedLaunchMode::RustCiGeneratedPackage {
+            capability,
+            runtime,
+            ..
+        } => {
             let mut path = OsString::from(capability.view().bin_dir().as_os_str());
             path.push(":");
             path.push(capability.view().toolchain_path().join("bin"));
@@ -1679,11 +1787,15 @@ fn sandboxed_command(prepared: &PreparedExecution) -> Result<Command, ExecutionE
                     .env("DEVELOPER_DIR", APPLE_DEVELOPER_DIR)
                     .env("SDKROOT", APPLE_SDK_ROOT);
             }
-            if let Some(output) = prepared.generated_package_output.as_ref() {
-                command.env("FORGE_PACKAGE_OUTPUT_ROOT", output.root());
-            }
-            if let Some(cloudflared) = prepared.package_cloudflared.as_ref() {
-                command.env(PACKAGE_CLOUDFLARED_ENV, cloudflared);
+            if let PreparedLaunchMode::RustCiGeneratedPackage {
+                output,
+                cloudflared,
+                ..
+            } = &prepared.mode
+            {
+                command
+                    .env("FORGE_PACKAGE_OUTPUT_ROOT", output.root())
+                    .env(PACKAGE_CLOUDFLARED_ENV, cloudflared);
             }
         }
     }
@@ -1691,7 +1803,7 @@ fn sandboxed_command(prepared: &PreparedExecution) -> Result<Command, ExecutionE
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    Ok(command)
+    command
 }
 
 fn spawn_reader<R>(

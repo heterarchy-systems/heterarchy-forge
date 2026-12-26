@@ -29,20 +29,6 @@ impl ForgeControl {
         Ok(record)
     }
 
-    /// Commit a fixed-name generated package manifest with the successful
-    /// terminal execution record. The store rejects every other outcome or
-    /// non-generated provenance before the transaction can commit.
-    pub fn execution_complete_with_generated_package(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        command: &CompleteExecution,
-        manifest: GeneratedPackageManifest,
-    ) -> Result<RegisteredExecution, ControlError> {
-        self.update_execution(scope, |store| {
-            store.complete_execution_with_generated_package(command, manifest)
-        })
-    }
-
     pub fn execution_fail(
         &self,
         scope: &ResolvedWorkspaceScope,

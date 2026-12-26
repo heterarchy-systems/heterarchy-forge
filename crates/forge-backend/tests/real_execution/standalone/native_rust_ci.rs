@@ -273,6 +273,7 @@ async fn start_backend(
             .into());
         }
     };
+    let worktree_ns = PathBuf::from(format!("/var/tmp/forge-native-wt-{}", Uuid::now_v7()));
     let mut config = json!({
         "listen": "127.0.0.1:0",
         "registry_path": fixture.root.join("registry.sqlite3"),
@@ -281,13 +282,18 @@ async fn start_backend(
         "destination_id": destination_id,
         "api_bearer_file": api_secret_path,
         "product_cache_root": product_cache_root.clone(),
+        "node_worktrees_root": worktree_ns.join("node-worktrees"),
+        "dag_run_worktrees_root": worktree_ns.join("dag-run-worktrees"),
         "session_authority": session_address,
         "session_bearer_file": session_secret_path,
+        "rust_ci": { "mode": "disabled" },
     });
     if let Some((host_home, local_cache_root, _selected_cache_root)) = rust_ci {
         config["rust_ci"] = json!({
+            "mode": "enabled",
             "host_home": host_home,
             "local_cache_root": local_cache_root,
+            "storage_policy": { "kind": "local_only" },
         });
     }
     write_private_file(&config_path, serde_json::to_string(&config)?.as_bytes())?;
@@ -487,9 +493,9 @@ fn prepare_native_project_approval_for(
             fixture.runtime_instance_id,
             resolved.request().clone(),
             evidence,
+            authority_request.clone(),
         )?
-        .with_goal_node(fixture.attribution)
-        .with_agent_authority(authority_request.clone()),
+        .with_goal_node(fixture.attribution),
     )?;
     assert_eq!(
         submission.status(),

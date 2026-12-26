@@ -59,6 +59,14 @@ pub enum ShutdownPhase {
     Join,
 }
 
+/// Required live runtime collaborators injected into [`AppState::new`].
+#[derive(Debug, Clone)]
+pub struct LiveRuntimeHandles {
+    pub probe: Arc<forge_control::ForgeControlClient>,
+    pub execution_fast_lane: Arc<forge_control::ForgeExecutionCoordinatorClient>,
+    pub runtime_instance: Uuid,
+}
+
 /// Application state: composition projection only.
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -66,18 +74,8 @@ pub struct AppState {
     issuer: Arc<IssuerAuth>,
     executor: Arc<dyn CommandExecutor>,
     events: Arc<dyn EventQuery>,
-    /// Production-only readiness probe over the control worker. Tests that
-    /// substitute a fake executor leave this unset; `/readyz` then reports
-    /// not-ready with an explicit reason instead of guessing.
-    probe: std::sync::OnceLock<Arc<forge_control::ForgeControlClient>>,
-    /// Production-only fast lane to the execution coordinator. Cancellation
-    /// must not queue behind a saturated command bridge while the child
-    /// process keeps running. Unset in fake-executor tests.
-    execution_fast_lane: std::sync::OnceLock<Arc<forge_control::ForgeExecutionCoordinatorClient>>,
+    runtime: LiveRuntimeHandles,
     cancel_permits: Arc<tokio::sync::Semaphore>,
-    /// Per-process boot identity distinguishing restarts of the same
-    /// configured backend. Unset in fake-executor tests.
-    runtime_instance: std::sync::OnceLock<Uuid>,
     ready_probe: Arc<tokio::sync::Semaphore>,
     ready_cache: Arc<std::sync::Mutex<Option<(std::time::Instant, bool, String)>>>,
     event_reads: Arc<tokio::sync::Semaphore>,
@@ -96,6 +94,7 @@ impl AppState {
         config: BackendConfig,
         executor: Arc<dyn CommandExecutor>,
         events: Arc<dyn EventQuery>,
+        runtime: LiveRuntimeHandles,
     ) -> Self {
         Self {
             execution_waits: Arc::new(tokio::sync::Semaphore::new(
@@ -112,12 +111,10 @@ impl AppState {
             config: Arc::new(config),
             executor,
             events,
-            probe: std::sync::OnceLock::new(),
-            execution_fast_lane: std::sync::OnceLock::new(),
+            runtime,
             cancel_permits: Arc::new(tokio::sync::Semaphore::new(
                 execution_cancel::CANCEL_FAST_LANE_PERMITS,
             )),
-            runtime_instance: std::sync::OnceLock::new(),
             ready_probe: Arc::new(tokio::sync::Semaphore::new(1)),
             ready_cache: Arc::new(std::sync::Mutex::new(None)),
             event_reads: Arc::new(tokio::sync::Semaphore::new(crate::events::MAX_EVENT_READS)),
@@ -163,29 +160,10 @@ impl AppState {
         }
     }
 
-    pub fn shutdown_token(&self) -> CancellationToken {
-        self.shutdown.clone()
-    }
-
     /// Phase 1 alone: stop admission without tearing down the listener.
     pub fn stop_admission(&self) {
         self.set_phase(ShutdownPhase::StopAdmission);
         self.executor.stop_admission();
-    }
-
-    pub fn set_probe(&self, probe: Arc<forge_control::ForgeControlClient>) {
-        let _set_once = self.probe.set(probe);
-    }
-
-    pub fn set_execution_fast_lane(
-        &self,
-        execution: Arc<forge_control::ForgeExecutionCoordinatorClient>,
-    ) {
-        let _set_once = self.execution_fast_lane.set(execution);
-    }
-
-    pub fn set_runtime_instance(&self, runtime_instance: Uuid) {
-        let _set_once = self.runtime_instance.set(runtime_instance);
     }
 }
 
@@ -282,10 +260,16 @@ pub fn assemble(
     let events = Arc::new(crate::events::ControlEventQuery::new(client.clone()));
     let executor =
         crate::lease_bridge::RoutingExecutor::new(Arc::new(bridge), Arc::new(lease_bridge));
-    let state = AppState::new(config, Arc::new(executor), events);
-    state.set_probe(Arc::new(client.clone()));
-    state.set_execution_fast_lane(Arc::new(execution.clone()));
-    state.set_runtime_instance(runtime_instance_id);
+    let state = AppState::new(
+        config,
+        Arc::new(executor),
+        events,
+        LiveRuntimeHandles {
+            probe: Arc::new(client.clone()),
+            execution_fast_lane: Arc::new(execution.clone()),
+            runtime_instance: runtime_instance_id,
+        },
+    );
     Ok(state)
 }
 
@@ -353,23 +337,28 @@ const READY_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 /// stays true, so Orchestration outage never removes the process from
 /// supervision — only from traffic.
 async fn readyz(State(state): State<AppState>) -> Response {
+    let rust_ci_available = state.runtime.execution_fast_lane.rust_ci_available();
     if state.phase() != ShutdownPhase::Admitting {
-        return readyz_body(false, "the backend is shutting down", None);
-    }
-    let Some(probe) = state.probe.get() else {
         return readyz_body(
             false,
-            "the readiness probe is not configured for this instance",
+            "the backend is shutting down",
             None,
+            rust_ci_available,
         );
-    };
+    }
+    let probe = &state.runtime.probe;
     // One probe at a time; concurrent callers fall back to a fresh cached
     // answer so the control worker cannot be probed into saturation.
     let probe_admission = {
         // Serialize admission with shutdown so a late probe cannot appear
         // after the root owner has closed and drained its task tracker.
         let Ok(_admission) = state.admission_read() else {
-            return readyz_body(false, "the backend is shutting down", None);
+            return readyz_body(
+                false,
+                "the backend is shutting down",
+                None,
+                rust_ci_available,
+            );
         };
         state
             .ready_probe
@@ -385,9 +374,9 @@ async fn readyz(State(state): State<AppState>) -> Response {
         });
         return match cached {
             Some((at, ready, detail)) if at.elapsed() < READY_CACHE_TTL => {
-                readyz_body(ready, &detail, Some(at))
+                readyz_body(ready, &detail, Some(at), rust_ci_available)
             }
-            _ => readyz_body(false, "readiness probe is busy", None),
+            _ => readyz_body(false, "readiness probe is busy", None, rust_ci_available),
         };
     };
     let probe = Arc::clone(probe);
@@ -420,10 +409,15 @@ async fn readyz(State(state): State<AppState>) -> Response {
     if let Ok(mut cache) = state.ready_cache.lock() {
         *cache = Some((started, ready, detail.clone()));
     }
-    readyz_body(ready, &detail, Some(started))
+    readyz_body(ready, &detail, Some(started), rust_ci_available)
 }
 
-fn readyz_body(ready: bool, detail: &str, observed_at: Option<std::time::Instant>) -> Response {
+fn readyz_body(
+    ready: bool,
+    detail: &str,
+    observed_at: Option<std::time::Instant>,
+    rust_ci_available: bool,
+) -> Response {
     let body = json!({
         "ready": ready,
         "checks": {
@@ -432,6 +426,9 @@ fn readyz_body(ready: bool, detail: &str, observed_at: Option<std::time::Instant
                 "detail": detail,
                 "observed_age_ms": observed_at
                     .map(|at| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX)),
+            },
+            "rust_ci": {
+                "enabled": rust_ci_available,
             },
         },
     });
@@ -457,8 +454,8 @@ async fn capability(State(state): State<AppState>) -> Response {
             "write_idle_deadline_ms": listener::WRITE_IDLE_DEADLINE.as_millis(),
             "overload": "close excess connection before request admission",
         },
-        "runtime_instance": state.runtime_instance.get(),
-        "execution": {"rust_ci_available":state.execution_fast_lane.get().map(|execution|execution.rust_ci_available())},
+        "runtime_instance": state.runtime.runtime_instance,
+        "execution": {"rust_ci_available": state.runtime.execution_fast_lane.rust_ci_available()},
         "supported_ops": CommandOp::ALL
             .iter()
             .map(|op| json!({

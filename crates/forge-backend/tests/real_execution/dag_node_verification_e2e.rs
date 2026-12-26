@@ -85,7 +85,7 @@ fn install_rust_ci_capability(fixture: &mut Fixture) -> Result<(), Box<dyn std::
     fixture.execution = ForgeExecutionCoordinator::start_with_rust_ci_capability(
         fixture.client.clone(),
         2,
-        Some(capability),
+        forge_control::RustCiRuntimeMode::enabled(capability),
     )?;
     fixture.approval =
         ForgeApprovalCoordinator::start(fixture.client.clone(), fixture.execution.client())?;
@@ -345,9 +345,9 @@ async fn run_isolated_gate(
             fixture.runtime_instance_id,
             resolved.request().clone(),
             project_evidence,
+            authority,
         )?
-        .with_goal_node(attribution)
-        .with_agent_authority(authority),
+        .with_goal_node(attribution),
     )?;
     let started = approval.approve_once(submitted.approval_id())?;
     assert_eq!(started, execution_id);

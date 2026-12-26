@@ -54,10 +54,8 @@ impl DagRunScopedSourceWire {
 #[serde(deny_unknown_fields)]
 pub struct DagRunConvergenceCandidateDto {
     pub member_id: Uuid,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_output_commit_oid: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_diff_digest: Option<String>,
+    pub expected_output_commit_oid: String,
+    pub expected_diff_digest: String,
 }
 
 #[must_use]

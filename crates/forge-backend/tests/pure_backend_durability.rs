@@ -1,23 +1,6 @@
-//! Durable-outcome proof for the pure backend (GLM pure-backend lane,
-//! G3 산출물 3).
-//!
-//! One real composition (registry + control worker + coordinators) serves two
-//! loopback listeners: a deadline-constrained writer server and a normal
-//! readback server over the same durable state. Proven here:
-//!
-//! 1. A real admitted write whose command deadline expires answers HTTP 202
-//!    `UNKNOWN_OUTCOME` with the typed readback hint (original
-//!    `writer_lease_id` / `goal_id` / server-side `request_digest`), and the
-//!    bridge worker still completes the durable effect: the exact original
-//!    identity read back as active/found afterwards.
-//! 2. A client that disconnects right after submit (reply never read) cannot
-//!    prevent the durable effect: the same identity reads back later.
-//! 3. With a remote session authority, killing the authority makes
-//!    session-bound writes fail closed (503 `DEPENDENCY_UNAVAILABLE`,
-//!    retryable, no local fallback, `readback` null) while non-session reads
-//!    keep working; restarting the authority restores successful writes. The
-//!    authority here is a real TCP listener speaking the versioned resolve
-//!    protocol, stopped and restarted for the outage/recovery cycle.
+//! Durable-outcome integration suite: verifies HTTP 202 `UNKNOWN_OUTCOME`
+//! readback on command deadline expiry, post-disconnect write durability, and
+//! fail-closed 503 behavior during remote session-authority outages/recovery.
 
 use std::fs;
 use std::net::SocketAddr;
@@ -153,7 +136,7 @@ fn prepare_workspace(
     );
     drop(WorkspaceStore::open(&layout, &establish)?);
     drop(locations);
-    let control = ForgeControl::new(GlobalRegistry::open(registry_path)?);
+    let control = ForgeControl::for_test(GlobalRegistry::open(registry_path)?);
     let located = control
         .workspace_discover(location_id, forge_domain::LocationRevision::INITIAL)?
         .into_iter()
@@ -414,8 +397,9 @@ async fn build_fixture(
             AgentSessionId::from_uuid(Uuid::nil()),
         ),
     };
-    let (client, worker) =
-        ForgeControlWorker::start(ForgeControl::new(GlobalRegistry::open(&registry_path)?))?;
+    let (client, worker) = ForgeControlWorker::start(ForgeControl::for_test(
+        GlobalRegistry::open(&registry_path)?,
+    ))?;
     let runtime_instance_id = RuntimeInstanceId::from_uuid(Uuid::now_v7());
     activate_agent(
         &client,
@@ -427,7 +411,7 @@ async fn build_fixture(
     let execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;
     let approval = ForgeApprovalCoordinator::start(client.clone(), execution.client())?;
     let (activity_leases, lease_worker) = ForgeControlWorker::start_activity_lease(
-        ForgeControl::new(GlobalRegistry::open_existing(&registry_path)?),
+        ForgeControl::for_test(GlobalRegistry::open_existing(&registry_path)?),
     )?;
     let execution_client = execution.client();
     let approval_client = approval.client();
@@ -817,9 +801,19 @@ async fn build_outage_fixture()
             Duration::from_secs(2),
         )
         .map_err(|error| format!("remote authority config: {error:?}"))?;
-        Ok::<_, Box<dyn std::error::Error>>(ForgeControl::with_session_authority(
+        Ok::<_, Box<dyn std::error::Error>>(ForgeControl::new(
             locations,
             Box::new(client) as Box<dyn forge_control::AgentSessionAuthority>,
+            forge_control::WorktreesConfig {
+                node_worktrees_root: registry_path
+                    .parent()
+                    .ok_or("registry path missing parent")?
+                    .join("node-worktrees"),
+                dag_run_worktrees_root: registry_path
+                    .parent()
+                    .ok_or("registry path missing parent")?
+                    .join("dag-run-worktrees"),
+            },
         ))
     };
     let (client, worker) = ForgeControlWorker::start(remote(LocationService::new(

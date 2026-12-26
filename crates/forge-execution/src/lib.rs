@@ -31,9 +31,9 @@ pub use rust_ci::{
     RUST_CI_SANDBOX_MARKER_ENV, RUST_CI_SANDBOX_MARKER_VALUE, RustCiDiscoveryError,
     RustCiDiscoveryInput, RustCiDiscoveryInputError, RustCiDiskError, RustCiDiskUsage,
     RustCiGeneratedPackageOutput, RustCiHostArchitecture, RustCiInputPath, RustCiPreparedStorage,
-    RustCiRuntimePaths, RustCiSourceComponent, RustCiStorageError, RustCiStorageSelection,
-    RustCiToolchainAvailability, RustCiToolchainCapability, RustCiToolchainView,
-    VerificationExecutionSourceError, inspect_rust_ci_disk,
+    RustCiRuntimePaths, RustCiSourceComponent, RustCiStorageError, RustCiStoragePolicy,
+    RustCiStorageSelection, RustCiToolchainAvailability, RustCiToolchainCapability,
+    RustCiToolchainView, VerificationExecutionSourceError, inspect_rust_ci_disk,
     inspect_rust_ci_disk_with_generated_output,
 };
 pub use sandbox::{MacOsSandboxProfile, SandboxBackendError, SandboxBackendStatus};

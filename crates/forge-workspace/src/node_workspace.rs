@@ -1,26 +1,11 @@
 //! Isolated per-DAG-node working tree provisioning, 3-way merge handoff, and
 //! explicit canonical workspace settlement (`dag.settle`).
 //!
-//! Architecture & Storage Boundaries:
-//! - **Forge-Owned Bare Git Store (`dag-store.git`)**:
-//!   Stored inside `<workspace_root>/.heterarchy-forge/artifacts/node-workspaces/dag-store.git`.
-//!   Provides real Git commit ancestry (`refs/forge/dag/<goal_id>/<dag_rev>/base` and
-//!   `refs/forge/dag/<goal_id>/<dag_rev>/node/<node_id>`) and true 3-way merge via
-//!   `git merge-base` and `git merge-tree --write-tree` without ever mutating the user's
-//!   `<workspace_root>/.git` metadata.
-//! - **External Runtime Node Worktrees**:
-//!   Materialized outside `<workspace_root>` and outside `<location_root>` under the host
-//!   state root (`<external_worktrees_root>/<workspace_scope>/<goal_id>/<dag_rev>/<node_id>/worktree`),
-//!   eliminating nested-worktree collisions with `rg`, `git`, `cargo`, and `WorkspaceDiscovery`.
-//! - **Pinned Baseline (`baseline.manifest`)**:
-//!   Pinned once on the first root node provisioning of `(goal_id, dag_revision)` so later
-//!   root nodes and `dag.settle` preimage CAS always reference the exact initial snapshot.
-//! - **Explicit Settlement (`settle_dag_revision_workspace`)**:
-//!   Merges all terminal sink nodes (`out-degree == 0`) in `dag-store.git`, verifies that
-//!   `<workspace_root>` still matches the pinned baseline (`Preimage CAS`), records a
-//!   crash-safe `Prepared -> Applied` journal under
-//!   `<workspace_root>/.heterarchy-forge/recovery/dag-settlements/<goal_id>/<dag_rev>/settlement.journal`,
-//!   and atomically applies the changes to `<workspace_root>`.
+//! - Uses Forge-owned `dag-store.git` (`refs/forge/dag/<goal_id>/<dag_rev>/{base,node/<node_id>}`)
+//!   for real 3-way merges without mutating `<workspace_root>/.git`.
+//! - Materializes node worktrees outside `<workspace_root>` and `<location_root>`.
+//! - Pins `baseline.manifest` on first root node provisioning and enforces preimage CAS
+//!   plus a crash-safe `Prepared -> Applied` settlement journal on `dag.settle`.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -513,33 +498,12 @@ impl From<GitTreeStoreError> for NodeWorkspaceError {
     }
 }
 
-/// Provision an isolated working tree for `node_id` using the default external host worktree root.
-pub fn provision_node_workspace(
-    layout: &ExistingWorkspaceStateLayout,
-    goal_id: GoalId,
-    dag_revision: DagRevisionNumber,
-    node_id: DagNodeId,
-    upstream_node_ids: &[DagNodeId],
-    observed_at: TimestampMillis,
-) -> Result<NodeWorkspaceReceipt, NodeWorkspaceError> {
-    provision_node_workspace_in(
-        layout,
-        None,
-        None,
-        goal_id,
-        dag_revision,
-        node_id,
-        upstream_node_ids,
-        observed_at,
-    )
-}
-
 /// Provision an isolated working tree for `node_id` under an explicit external worktrees root.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn provision_node_workspace_in(
     layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: Option<&Path>,
-    workspace_id: Option<WorkspaceId>,
+    external_worktrees_root: &Path,
+    workspace_id: WorkspaceId,
     goal_id: GoalId,
     dag_revision: DagRevisionNumber,
     node_id: DagNodeId,
@@ -577,13 +541,12 @@ pub fn provision_node_workspace_in(
     };
 
     let worktree_dir = resolve_external_worktree_path(
-        layout,
         external_worktrees_root,
         workspace_id,
         goal_id,
         dag_revision,
         node_id,
-    )?;
+    );
     let worktree_parent =
         worktree_dir
             .parent()
@@ -658,36 +621,12 @@ pub fn provision_node_workspace_in(
     Ok(receipt)
 }
 
-/// Complete `completed_node_id`, seal its post-state commit in `dag-store.git`,
-/// and eagerly provision every newly ready downstream node.
-pub fn complete_and_handoff_node_workspace(
-    layout: &ExistingWorkspaceStateLayout,
-    goal_id: GoalId,
-    dag_revision: DagRevisionNumber,
-    completed_node_id: DagNodeId,
-    completed_upstream_ids: &[DagNodeId],
-    ready_downstream_nodes: &[(DagNodeId, Vec<DagNodeId>)],
-    observed_at: TimestampMillis,
-) -> Result<NodeWorkspaceCompletionReceipt, NodeWorkspaceError> {
-    complete_and_handoff_node_workspace_in(
-        layout,
-        None,
-        None,
-        goal_id,
-        dag_revision,
-        completed_node_id,
-        completed_upstream_ids,
-        ready_downstream_nodes,
-        observed_at,
-    )
-}
-
 /// Complete `completed_node_id` and provision ready downstreams under an explicit external worktrees root.
 #[allow(clippy::too_many_arguments)]
 pub fn complete_and_handoff_node_workspace_in(
     layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: Option<&Path>,
-    workspace_id: Option<WorkspaceId>,
+    external_worktrees_root: &Path,
+    workspace_id: WorkspaceId,
     goal_id: GoalId,
     dag_revision: DagRevisionNumber,
     completed_node_id: DagNodeId,
@@ -1048,8 +987,8 @@ pub fn promote_verified_candidate_manifest_in(
 #[allow(clippy::too_many_arguments)]
 pub fn handoff_verified_node_downstreams_in(
     layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: Option<&Path>,
-    workspace_id: Option<WorkspaceId>,
+    external_worktrees_root: &Path,
+    workspace_id: WorkspaceId,
     goal_id: GoalId,
     dag_revision: DagRevisionNumber,
     ready_downstream_nodes: &[(DagNodeId, Vec<DagNodeId>)],
@@ -1539,8 +1478,8 @@ pub fn verify_dag_revision_settled(
 /// worktrees for `goal_id` when a Goal or its DAG history is permanently deleted.
 pub fn purge_goal_node_workspaces(
     layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: Option<&Path>,
-    workspace_id: Option<WorkspaceId>,
+    external_worktrees_root: &Path,
+    workspace_id: WorkspaceId,
     goal_id: GoalId,
 ) -> Result<(), NodeWorkspaceError> {
     let artifacts_goal_dir = layout
@@ -1574,12 +1513,16 @@ pub fn purge_goal_node_workspaces(
             source,
         })?;
     }
-    if let Ok(scope_root) =
-        resolve_external_workspace_scope_dir(layout, external_worktrees_root, workspace_id)
-    {
-        let external_goal_dir = scope_root.join(goal_id.to_string());
-        if external_goal_dir.exists() {
-            let _ = fs::remove_dir_all(&external_goal_dir);
+    let scope_root = resolve_external_workspace_scope_dir(external_worktrees_root, workspace_id);
+    let external_goal_dir = scope_root.join(goal_id.to_string());
+    match fs::remove_dir_all(&external_goal_dir) {
+        Ok(()) => {}
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(NodeWorkspaceError::Io {
+                context: "removing external goal node worktrees",
+                source,
+            });
         }
     }
     Ok(())
@@ -1633,34 +1576,25 @@ fn dag_settlement_dir(
 }
 
 fn resolve_external_workspace_scope_dir(
-    layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: Option<&Path>,
-    workspace_id: Option<WorkspaceId>,
-) -> Result<PathBuf, NodeWorkspaceError> {
-    dag_git_store::resolve_external_workspace_scope_dir(
-        layout,
-        external_worktrees_root,
-        workspace_id,
-        "heterarchy-forge-node-worktrees",
-    )
-    .map_err(Into::into)
+    external_worktrees_root: &Path,
+    workspace_id: WorkspaceId,
+) -> PathBuf {
+    dag_git_store::resolve_external_workspace_scope_dir(external_worktrees_root, workspace_id)
 }
 
 fn resolve_external_worktree_path(
-    layout: &ExistingWorkspaceStateLayout,
-    external_worktrees_root: Option<&Path>,
-    workspace_id: Option<WorkspaceId>,
+    external_worktrees_root: &Path,
+    workspace_id: WorkspaceId,
     goal_id: GoalId,
     dag_revision: DagRevisionNumber,
     node_id: DagNodeId,
-) -> Result<PathBuf, NodeWorkspaceError> {
-    let scope_dir =
-        resolve_external_workspace_scope_dir(layout, external_worktrees_root, workspace_id)?;
-    Ok(scope_dir
+) -> PathBuf {
+    let scope_dir = resolve_external_workspace_scope_dir(external_worktrees_root, workspace_id);
+    scope_dir
         .join(goal_id.to_string())
         .join(dag_revision.get().to_string())
         .join(node_id.to_string())
-        .join(WORKTREE_DIR_NAME))
+        .join(WORKTREE_DIR_NAME)
 }
 
 fn pin_or_load_dag_baseline(
@@ -2160,8 +2094,8 @@ mod tests {
         ) -> Result<NodeWorkspaceReceipt, NodeWorkspaceError> {
             provision_node_workspace_in(
                 &self.layout,
-                Some(&self.external_worktrees_root),
-                Some(self.workspace_id),
+                &self.external_worktrees_root,
+                self.workspace_id,
                 self.goal_id,
                 self.dag_revision,
                 node_id,
@@ -2182,8 +2116,8 @@ mod tests {
         ) -> Result<NodeWorkspaceCompletionReceipt, NodeWorkspaceError> {
             complete_and_handoff_node_workspace_in(
                 &self.layout,
-                Some(&self.external_worktrees_root),
-                Some(self.workspace_id),
+                &self.external_worktrees_root,
+                self.workspace_id,
                 self.goal_id,
                 self.dag_revision,
                 node_id,

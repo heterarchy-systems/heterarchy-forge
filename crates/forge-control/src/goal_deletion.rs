@@ -186,17 +186,31 @@ pub enum GoalDeleteIssue {
     ProductCacheUnavailable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GoalDeleteState {
+    SqlOnly,
+    InProgress {
+        cleanup_id: Uuid,
+        remaining_count: u16,
+    },
+    Complete {
+        cleanup_id: Uuid,
+    },
+    Blocked {
+        cleanup_id: Uuid,
+        remaining_count: u16,
+        issue: GoalDeleteIssue,
+    },
+}
+
 /// Result of one bounded deletion step.
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GoalDeleteOutcome {
     target: GoalDeletionTarget,
     goal_id: GoalId,
-    cleanup_id: Option<Uuid>,
-    phase: GoalDeletePhase,
-    remaining_count: u16,
     next_goal_revision: Option<GoalRevision>,
-    issue: Option<GoalDeleteIssue>,
+    state: GoalDeleteState,
 }
 
 impl GoalDeleteOutcome {
@@ -209,15 +223,34 @@ impl GoalDeleteOutcome {
     }
 
     pub const fn cleanup_id(self) -> Option<Uuid> {
-        self.cleanup_id
+        match self.state {
+            GoalDeleteState::SqlOnly => None,
+            GoalDeleteState::InProgress { cleanup_id, .. }
+            | GoalDeleteState::Complete { cleanup_id }
+            | GoalDeleteState::Blocked { cleanup_id, .. } => Some(cleanup_id),
+        }
     }
 
     pub const fn phase(self) -> GoalDeletePhase {
-        self.phase
+        match self.state {
+            GoalDeleteState::SqlOnly | GoalDeleteState::Complete { .. } => {
+                GoalDeletePhase::Complete
+            }
+            GoalDeleteState::InProgress { .. } => GoalDeletePhase::Pending,
+            GoalDeleteState::Blocked { .. } => GoalDeletePhase::Blocked,
+        }
     }
 
     pub const fn remaining_count(self) -> u16 {
-        self.remaining_count
+        match self.state {
+            GoalDeleteState::SqlOnly | GoalDeleteState::Complete { .. } => 0,
+            GoalDeleteState::InProgress {
+                remaining_count, ..
+            }
+            | GoalDeleteState::Blocked {
+                remaining_count, ..
+            } => remaining_count,
+        }
     }
 
     pub const fn next_goal_revision(self) -> Option<GoalRevision> {
@@ -225,7 +258,12 @@ impl GoalDeleteOutcome {
     }
 
     pub const fn issue(self) -> Option<GoalDeleteIssue> {
-        self.issue
+        match self.state {
+            GoalDeleteState::Blocked { issue, .. } => Some(issue),
+            GoalDeleteState::SqlOnly
+            | GoalDeleteState::InProgress { .. }
+            | GoalDeleteState::Complete { .. } => None,
+        }
     }
 
     const fn sql_only(
@@ -235,29 +273,38 @@ impl GoalDeleteOutcome {
         Self {
             target: request.target(),
             goal_id: request.goal_id(),
-            cleanup_id: None,
-            phase: GoalDeletePhase::Complete,
-            remaining_count: 0,
             next_goal_revision,
-            issue: None,
+            state: GoalDeleteState::SqlOnly,
         }
     }
 
-    const fn with_progress(
+    const fn completed(
         request: GoalDeletionRequest,
         cleanup_id: Uuid,
-        status: GoalDeletePhase,
+        next_goal_revision: Option<GoalRevision>,
+    ) -> Self {
+        Self {
+            target: request.target(),
+            goal_id: request.goal_id(),
+            next_goal_revision,
+            state: GoalDeleteState::Complete { cleanup_id },
+        }
+    }
+
+    const fn in_progress(
+        request: GoalDeletionRequest,
+        cleanup_id: Uuid,
         remaining_count: u16,
         next_goal_revision: Option<GoalRevision>,
     ) -> Self {
         Self {
             target: request.target(),
             goal_id: request.goal_id(),
-            cleanup_id: Some(cleanup_id),
-            phase: status,
-            remaining_count,
             next_goal_revision,
-            issue: None,
+            state: GoalDeleteState::InProgress {
+                cleanup_id,
+                remaining_count,
+            },
         }
     }
 
@@ -271,11 +318,12 @@ impl GoalDeleteOutcome {
         Self {
             target: request.target(),
             goal_id: request.goal_id(),
-            cleanup_id: Some(cleanup_id),
-            phase: GoalDeletePhase::Blocked,
-            remaining_count,
             next_goal_revision,
-            issue: Some(issue),
+            state: GoalDeleteState::Blocked {
+                cleanup_id,
+                remaining_count,
+                issue,
+            },
         }
     }
 }
@@ -440,13 +488,24 @@ impl ForgeControl {
                 process_pending_cleanup(request.target, &plan, &mut deletion_store, &context)?
             }
         };
-        if outcome.phase() == GoalDeletePhase::Complete {
-            let _ignored = forge_workspace::purge_goal_node_workspaces(
+        if outcome.phase() == GoalDeletePhase::Complete
+            && let Err(_error) = forge_workspace::purge_goal_node_workspaces(
                 &layout,
-                Some(&self.node_worktrees_root),
-                Some(fresh_scope.workspace_id()),
+                &self.node_worktrees_root,
+                fresh_scope.workspace_id(),
                 request.target.goal_id(),
-            );
+            )
+        {
+            if let Some(cleanup_id) = outcome.cleanup_id() {
+                return Ok(GoalDeleteOutcome::blocked(
+                    request.target,
+                    cleanup_id,
+                    outcome.remaining_count(),
+                    outcome.next_goal_revision(),
+                    GoalDeleteIssue::Filesystem,
+                ));
+            }
+            return Err(ControlError::new(ControlErrorCode::PersistenceFailure));
         }
         Ok(outcome)
     }
@@ -691,17 +750,14 @@ fn process_pending_cleanup(
     let status = record_progress_checked(deletion_store, request, plan.cleanup_id, &proofs)?;
     ensure_root_fence_control(context)?;
     match status {
-        GoalDeletionCleanupStatus::Complete => Ok(GoalDeleteOutcome::with_progress(
+        GoalDeletionCleanupStatus::Complete => Ok(GoalDeleteOutcome::completed(
             request,
             plan.cleanup_id,
-            GoalDeletePhase::Complete,
-            0,
             plan.next_goal_revision,
         )),
-        GoalDeletionCleanupStatus::Pending { remaining } => Ok(GoalDeleteOutcome::with_progress(
+        GoalDeletionCleanupStatus::Pending { remaining } => Ok(GoalDeleteOutcome::in_progress(
             request,
             plan.cleanup_id,
-            GoalDeletePhase::Pending,
             remaining,
             plan.next_goal_revision,
         )),

@@ -191,9 +191,12 @@ impl HttpBindingFixture {
             Arc::new(forge_backend::events::ControlEventQuery::new(
                 fixture.client.clone(),
             )),
+            forge_backend::http::LiveRuntimeHandles {
+                probe: Arc::new(fixture.client.clone()),
+                execution_fast_lane: Arc::new(fixture.execution.client()),
+                runtime_instance: fixture.runtime_instance_id.into_uuid(),
+            },
         );
-        state.set_probe(Arc::new(fixture.client.clone()));
-        state.set_execution_fast_lane(Arc::new(fixture.execution.client()));
         let address = serve(state.clone()).await?;
         Ok((
             Self {
@@ -900,7 +903,6 @@ async fn binding_rejection_http_projects_plain_scope_for_reject_and_get()
         let principal_wire = json!({
             "kind": "direct_token",
             "token_id": token_id.into_uuid(),
-            "grant_id": null,
         });
         let request_id = Uuid::now_v7();
         let agent_id = AgentInstanceId::from_uuid(Uuid::now_v7());

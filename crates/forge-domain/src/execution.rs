@@ -1075,15 +1075,6 @@ impl ExecutionPermissions {
         self.network
     }
 
-    #[must_use]
-    pub const fn intersect(self, other: Self) -> Self {
-        Self::new(
-            self.workspace_read && other.workspace_read,
-            self.workspace_write && other.workspace_write,
-            self.network && other.network,
-        )
-    }
-
     pub const fn contains(self, requested: Self) -> bool {
         (!requested.workspace_read || self.workspace_read)
             && (!requested.workspace_write || self.workspace_write)

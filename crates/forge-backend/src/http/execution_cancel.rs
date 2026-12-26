@@ -23,15 +23,7 @@ pub(super) async fn handle(
     request_id: Uuid,
     request: Box<ExecutionCancelCommand>,
 ) -> Response {
-    let execution = match state.execution_fast_lane.get() {
-        Some(execution) => Arc::clone(execution),
-        None => {
-            return reject(
-                Some(request_id),
-                &ForgeError::capacity_exceeded("execution cancel fast lane"),
-            );
-        }
-    };
+    let execution = Arc::clone(&state.runtime.execution_fast_lane);
     let admitted = (|| {
         let _admission = state.admission_read()?;
         let permit = state

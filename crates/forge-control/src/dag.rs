@@ -797,8 +797,8 @@ impl ForgeControl {
             let upstreams = upstream_node_ids(&stored, request.node_id);
             let _receipt = provision_node_workspace_in(
                 &layout,
-                Some(&self.node_worktrees_root),
-                Some(scope.workspace_id()),
+                &self.node_worktrees_root,
+                scope.workspace_id(),
                 request.goal_id,
                 request.expected_dag_revision,
                 request.node_id,
@@ -995,8 +995,8 @@ impl ForgeControl {
         let ready_downstreams = ready_downstream_nodes(&stored, request.node_id);
         let completion = complete_and_handoff_node_workspace_in(
             &layout,
-            Some(&self.node_worktrees_root),
-            Some(scope.workspace_id()),
+            &self.node_worktrees_root,
+            scope.workspace_id(),
             request.goal_id,
             request.expected_dag_revision,
             request.node_id,
@@ -1068,8 +1068,8 @@ impl ForgeControl {
             let ready_downstreams = ready_downstream_nodes(&stored, request.node.id());
             let _completion = complete_and_handoff_node_workspace_in(
                 &layout,
-                Some(&self.node_worktrees_root),
-                Some(scope.workspace_id()),
+                &self.node_worktrees_root,
+                scope.workspace_id(),
                 request.node.goal_id(),
                 request.node.dag_revision(),
                 request.node.id(),
@@ -1096,8 +1096,8 @@ impl ForgeControl {
                     let ready_downstreams = ready_downstream_nodes(&stored, node.id());
                     let _completion = complete_and_handoff_node_workspace_in(
                         &layout,
-                        Some(&self.node_worktrees_root),
-                        Some(scope.workspace_id()),
+                        &self.node_worktrees_root,
+                        scope.workspace_id(),
                         node.goal_id(),
                         node.dag_revision(),
                         node.id(),
@@ -1110,8 +1110,8 @@ impl ForgeControl {
             } else {
                 let _receipt = provision_node_workspace_in(
                     &layout,
-                    Some(&self.node_worktrees_root),
-                    Some(scope.workspace_id()),
+                    &self.node_worktrees_root,
+                    scope.workspace_id(),
                     node.goal_id(),
                     node.dag_revision(),
                     node.id(),
@@ -1465,8 +1465,8 @@ impl ForgeControl {
             .map_err(map_dag_store_error)?;
         let _downstreams = handoff_verified_node_downstreams_in(
             layout,
-            Some(&self.node_worktrees_root),
-            Some(scope.workspace_id()),
+            &self.node_worktrees_root,
+            scope.workspace_id(),
             request.goal_id,
             request.expected_dag_revision,
             &ready_downstreams,
