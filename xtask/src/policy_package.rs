@@ -83,6 +83,7 @@ fn verify_workspace_policy_binding(root: &Path) -> Result<(), String> {
 
 fn verify_directory(directory: &Path) -> Result<(), String> {
     let inventory = verify_preserved_files(directory)?;
+    validate_manifest(directory)?;
     let manifest = super::read_toml_file(&directory.join("Cargo.toml"), "packaged manifest")?;
     let vcs = read_json(&directory.join(".cargo_vcs_info.json"))?;
     if inventory["version"].as_str()
@@ -106,8 +107,8 @@ fn read_json(path: &Path) -> Result<Value, String> {
         .map_err(|error| format!("invalid policy package JSON: {error}"))
 }
 
-// Preservation checks also accept an older inventory without provenance
-// fields, so an intentional re-import can upgrade the audit record. Canonical
+// Preservation checks also accept an older inventory without provenance fields
+// or an older manifest contract, so an intentional re-import can upgrade it. Canonical
 // verification above always requires the complete current evidence.
 fn verify_preserved_files(directory: &Path) -> Result<Value, String> {
     let body = read_file(&directory.join(INVENTORY))?;
@@ -129,7 +130,6 @@ fn verify_preserved_files(directory: &Path) -> Result<Value, String> {
     if expected != actual_hashes {
         return Err("policy package differs from its imported inventory; preserve edits and re-import from canonical Orchestration source intentionally".to_owned());
     }
-    validate_manifest(directory)?;
     Ok(inventory)
 }
 
@@ -165,10 +165,15 @@ fn import(root: &Path, source: &Path) -> Result<(), String> {
     let before = source_inventory(&source)?;
     // Cargo normalizes workspace inheritance and verifies its own generated
     // archive. The resulting unpacked package is the sole import input.
-    let generated = ensure_directory(&source, ".omx")?;
+    let generated = match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(directory) => fs::canonicalize(directory)
+            .map_err(|error| format!("cannot resolve CARGO_TARGET_DIR: {error}"))?,
+        None => ensure_directory(&source, ".omx")?,
+    };
     let cache = ensure_directory(&generated, "policy-package")?;
     let target = cache.join(unique_suffix()?);
     fs::create_dir(&target).map_err(|error| error.to_string())?;
+    let _cleanup = PackageCache(target.clone());
     let rustc = super::capture_process(
         Path::new("rustup"),
         &["which", "--toolchain", "1.98.0", "rustc"],
@@ -283,6 +288,14 @@ fn activate_package(
     Ok(())
 }
 
+struct PackageCache(std::path::PathBuf);
+
+impl Drop for PackageCache {
+    fn drop(&mut self) {
+        let _cleanup = fs::remove_dir_all(&self.0);
+    }
+}
+
 struct ImportLock(std::path::PathBuf);
 
 impl ImportLock {
@@ -377,7 +390,7 @@ fn validate_manifest(directory: &Path) -> Result<(), String> {
         super::read_toml_file(&directory.join("Cargo.toml"), "packaged policy manifest")?;
     if super::toml_at(&manifest, &["package", "name"]).and_then(toml::Value::as_str) != Some(NAME)
         || super::toml_at(&manifest, &["package", "rust-version"]).and_then(toml::Value::as_str)
-            != Some("1.92")
+            != Some("1.98")
         || super::toml_at(&manifest, &["package", "edition"]).and_then(toml::Value::as_str)
             != Some("2024")
         || manifest.get("workspace").is_some()
@@ -389,19 +402,24 @@ fn validate_manifest(directory: &Path) -> Result<(), String> {
             .is_some_and(|value| value.as_bool() != Some(false))
         || directory.join("build.rs").exists()
     {
-        return Err("policy package must be a standalone Rust1.92 pure library without workspace inheritance or build effects".to_owned());
+        return Err("policy package must be a standalone Rust 1.98 pure library without workspace inheritance or build effects".to_owned());
     }
     let dependencies = manifest
         .get("dependencies")
         .and_then(toml::Value::as_table)
         .ok_or("policy package dependency table is missing")?;
-    if dependencies.len() != 1 || !dependencies.contains_key("serde") {
-        return Err("policy runtime dependencies must contain only serde".to_owned());
+    if !dependencies.contains_key("serde")
+        || dependencies
+            .keys()
+            .any(|name| !matches!(name.as_str(), "serde" | "serde_json"))
+    {
+        return Err(
+            "policy runtime dependencies must be serde and optionally serde_json".to_owned(),
+        );
     }
-    let serde = dependencies
-        .get("serde")
-        .ok_or("policy serde dependency is missing")?;
-    validate_registry_dependency("serde", serde)?;
+    for (name, dependency) in dependencies {
+        validate_registry_dependency(name, dependency)?;
+    }
     if let Some(dependencies) = manifest.get("dev-dependencies") {
         let dependencies = dependencies
             .as_table()
@@ -547,7 +565,7 @@ mod tests {
     }
 
     fn package() -> (BTreeMap<String, Vec<u8>>, Value) {
-        let manifest = b"[package]\nname='heterarchy-orchestration-policy'\nversion='0.1.0'\nrust-version='1.92'\nedition='2024'\n[dependencies.serde]\nversion='1.0'\n";
+        let manifest = b"[package]\nname='heterarchy-orchestration-policy'\nversion='0.1.0'\nrust-version='1.98'\nedition='2024'\n[dependencies]\nserde_json='1.0'\n[dependencies.serde]\nversion='1.0'\n";
         let vcs = json!({"git":{"sha1":"1234567890123456789012345678901234567890"}});
         let files = BTreeMap::from([
             ("Cargo.toml".to_owned(), manifest.to_vec()),
@@ -691,6 +709,7 @@ mod tests {
         for extra in [
             "registry='other'\n",
             "package='other'\n",
+            "[dependencies.other]\nversion='1'\n",
             "[patch.crates-io]\nserde={path='../other'}\n",
             "[dev-dependencies]\nother='1'\n",
         ] {
