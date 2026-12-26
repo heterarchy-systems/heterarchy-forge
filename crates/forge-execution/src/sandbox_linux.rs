@@ -432,5 +432,4 @@ fn append_rust_ci_mounts(
 }
 
 #[cfg(all(test, target_os = "linux"))]
-#[path = "sandbox_linux/tests.rs"]
 mod tests;

@@ -1,10 +1,5 @@
-//! Read-only semantic event stream and Workspace snapshot projections for
-//! transport adapters.
-//!
-//! These queries expose the durable Workspace semantic event stream and one
-//! consistent current-state summary through the single-owner control worker.
-//! They are bounded reads only; they never mutate durable state, never invent
-//! events, and never become a second durable authority.
+//! Bounded read-only semantic event stream and Workspace snapshot projections
+//! for transport adapters.
 
 use forge_persistence::{SemanticEventPage, WorkspaceSemanticSnapshot};
 

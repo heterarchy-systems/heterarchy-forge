@@ -11,7 +11,6 @@ pub use forge_wire::client::{
 };
 
 #[cfg(test)]
-#[path = "client/dag_run.rs"]
 mod dag_run;
 #[cfg(test)]
 mod home_transfer;

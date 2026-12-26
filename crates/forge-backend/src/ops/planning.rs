@@ -41,11 +41,11 @@ pub(super) struct CoordinatorActorDto {
 pub(super) fn decode_authority(
     value: &PlanningAuthorityDto,
 ) -> Result<(ResolvedWorkspaceScope, ActivityCoordinatorActor), ForgeError> {
-    let workspace_id = require_id(value.scope.workspace_id, "planning workspace id")?;
-    require_id(value.scope.locator.location_id, "planning location id")?;
-    let activity_id = require_id(value.activity_id, "planning activity id")?;
-    let session_id = require_id(value.actor.session_id, "planning session id")?;
-    let agent_id = require_id(value.actor.agent_id, "planning agent id")?;
+    let workspace_id = super::require_id(value.scope.workspace_id, "planning workspace id")?;
+    super::require_id(value.scope.locator.location_id, "planning location id")?;
+    let activity_id = super::require_id(value.activity_id, "planning activity id")?;
+    let session_id = super::require_id(value.actor.session_id, "planning session id")?;
+    let agent_id = super::require_id(value.actor.agent_id, "planning agent id")?;
     let scope = decode_scope(&value.scope)?;
     let actor = ActivityCoordinatorActor::new(
         WorkspaceId::from_uuid(workspace_id),
@@ -57,13 +57,4 @@ pub(super) fn decode_authority(
         AgentSessionId::from_uuid(session_id),
     );
     Ok((scope, actor))
-}
-
-fn require_id(value: Uuid, label: &str) -> Result<Uuid, ForgeError> {
-    if value.is_nil() {
-        return Err(ForgeError::invalid_input(format!(
-            "{label} must not be nil"
-        )));
-    }
-    Ok(value)
 }

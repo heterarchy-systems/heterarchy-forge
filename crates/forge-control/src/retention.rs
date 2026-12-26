@@ -32,10 +32,6 @@ pub struct DiffRetentionPlanResult {
 }
 
 impl DiffRetentionPlanResult {
-    pub const fn scope(&self) -> &ResolvedWorkspaceScope {
-        &self.scope
-    }
-
     pub const fn plan(&self) -> &DiffRetentionPlan {
         &self.plan
     }
@@ -59,10 +55,6 @@ pub struct DiffPurgeResult {
 }
 
 impl DiffPurgeResult {
-    pub const fn scope(&self) -> &ResolvedWorkspaceScope {
-        &self.scope
-    }
-
     pub const fn record(&self) -> &DiffPurgeRecord {
         &self.record
     }
@@ -118,10 +110,6 @@ pub struct DiffArtifactDoctorResult {
 }
 
 impl DiffArtifactDoctorResult {
-    pub const fn scope(&self) -> &ResolvedWorkspaceScope {
-        &self.scope
-    }
-
     pub fn entries(&self) -> &[DiffArtifactDiagnosticEntry] {
         &self.entries
     }
@@ -150,10 +138,6 @@ pub struct DeleteOrphanDiffArtifactResult {
 }
 
 impl DeleteOrphanDiffArtifactResult {
-    pub const fn scope(&self) -> &ResolvedWorkspaceScope {
-        &self.scope
-    }
-
     pub const fn status(&self) -> DiffArtifactDeleteStatus {
         self.status
     }
@@ -439,9 +423,8 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use forge_domain::{
-        ActivityId, BootstrapActivity, ChangeSetId, ChangeSetState, FileMutationId,
-        FileMutationRecord, LocationId, LocationRevision, RuntimeInstanceId, WorkspaceId,
-        WorkspaceRelativePath, WorkspaceRevision, WorkspaceRoot,
+        ActivityId, BootstrapActivity, ChangeSetId, FileMutationId, LocationId, LocationRevision,
+        RuntimeInstanceId, WorkspaceId, WorkspaceRelativePath, WorkspaceRevision, WorkspaceRoot,
     };
     use forge_persistence::{GlobalRegistry, WorkspaceStore};
     use forge_workspace::{LocationService, WorkspaceLocator, WorkspaceStateLayout};
@@ -462,7 +445,6 @@ mod tests {
         control: ForgeControl,
         scope: ResolvedWorkspaceScope,
         activity: FileActivityScope,
-        write_authority: forge_domain::SourceWriteAuthority,
     }
 
     fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
@@ -517,17 +499,6 @@ mod tests {
         )?;
         let scope = control.resolve_workspace(location_id, LocationRevision::INITIAL, &locator)?;
         let observed_at = TimestampMillis::new(30)?;
-        let write_authority =
-            crate::filesystem::source_write_test_support::seed_source_write_authority(
-                &control,
-                &scope,
-                &crate::filesystem::source_write_test_support::SourceWriteTestRequest::new(
-                    activity_id,
-                    observed_at,
-                    0xE1_F000,
-                    &["retained.txt"],
-                ),
-            )?;
         Ok(Fixture {
             root,
             control,
@@ -537,23 +508,21 @@ mod tests {
                 runtime_instance_id: runtime_id,
                 observed_at,
             },
-            write_authority,
         })
     }
 
     fn apply_retained_diff(
         fixture: &Fixture,
         change_set_id: ChangeSetId,
-    ) -> Result<FileMutationRecord, Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         crate::filesystem::source_write_test_support::seed_applied_file_diff(
             &fixture.control,
             &fixture.scope,
             fixture.activity,
             None,
-            fixture.write_authority,
             change_set_id,
             FileMutationId::from_uuid(Uuid::from_u128(0xE111)),
-            WorkspaceRelativePath::new(PathBuf::from("retained.txt"))?,
+            &WorkspaceRelativePath::new(PathBuf::from("retained.txt"))?,
             b"retention evidence\n",
         )
     }
@@ -611,8 +580,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let fixture = fixture()?;
         let change_set_id = ChangeSetId::from_uuid(Uuid::from_u128(0xE110));
-        let mutation = apply_retained_diff(&fixture, change_set_id)?;
-        assert_eq!(mutation.change_set().state(), ChangeSetState::Applied);
+        apply_retained_diff(&fixture, change_set_id)?;
         let plan = fixture
             .control
             .plan_diff_retention(&DiffRetentionPlanRequest {

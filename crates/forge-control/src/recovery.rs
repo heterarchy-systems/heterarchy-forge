@@ -215,10 +215,6 @@ pub struct RecoveryMaintenanceReport {
 }
 
 impl RecoveryMaintenanceReport {
-    pub const fn scope(&self) -> &ResolvedWorkspaceScope {
-        &self.scope
-    }
-
     pub const fn receipt(&self) -> Option<&forge_persistence::RecoveryRunReceipt> {
         match &self.evidence {
             RecoveryMaintenanceEvidence::Recorded { receipt, .. }
@@ -306,7 +302,7 @@ impl ForgeControl {
         if request_id.is_nil() {
             return Err(ControlError::new(ControlErrorCode::InvalidInput));
         }
-        let (_fresh, store) = self.open_recovery_workspace(scope)?;
+        let (_fresh, store) = self.open_exact_workspace(scope)?;
         let binding = store.journal_binding().map_err(map_recovery_store_error)?;
         let receipt = store
             .recovery_run_for_request(&binding, request_id, request_digest)
@@ -375,7 +371,7 @@ impl ForgeControl {
         if request.classify_at.get() < request.claimed_at.get() {
             return Err(ControlError::new(ControlErrorCode::InvalidInput));
         }
-        let (_fresh_scope, mut store) = self.open_recovery_workspace(&request.scope)?;
+        let (_fresh_scope, mut store) = self.open_exact_workspace(&request.scope)?;
         let binding = store.journal_binding().map_err(map_recovery_store_error)?;
         if binding.workspace_id() != request.scope.workspace_id()
             || binding.workspace_revision() != request.scope.workspace_revision()
@@ -451,7 +447,7 @@ impl ForgeControl {
         command: &ClaimRecoveryLease,
     ) -> Result<RecoveryLeaseClaimOperation, ControlError> {
         validate_recovery_command_scope(scope, command.workspace_id())?;
-        let (fresh_scope, mut store) = self.open_recovery_workspace(scope)?;
+        let (fresh_scope, mut store) = self.open_exact_workspace(scope)?;
         let result = store
             .claim_recovery_maintenance_lease(command)
             .map_err(map_recovery_store_error)?;
@@ -483,7 +479,7 @@ impl ForgeControl {
     {
         validate_recovery_command_scope(scope, command.workspace_id())?;
         let duration = requested_recovery_lease_duration(command)?;
-        let (fresh_scope, mut store) = self.open_recovery_workspace(scope)?;
+        let (fresh_scope, mut store) = self.open_exact_workspace(scope)?;
         let result = store
             .claim_recovery_maintenance_lease_with_clock(
                 command.workspace_id(),
@@ -513,7 +509,7 @@ impl ForgeControl {
         command: &RenewRecoveryLease,
     ) -> Result<RecoveryMaintenanceLease, ControlError> {
         validate_recovery_command_scope(scope, command.workspace_id())?;
-        let (_scope, mut store) = self.open_recovery_workspace(scope)?;
+        let (_scope, mut store) = self.open_exact_workspace(scope)?;
         let lease = store
             .renew_recovery_maintenance_lease(command)
             .map_err(map_recovery_store_error)?;
@@ -532,29 +528,12 @@ impl ForgeControl {
         command: &ReleaseRecoveryLease,
     ) -> Result<RecoveryMaintenanceLease, ControlError> {
         validate_recovery_command_scope(scope, command.workspace_id())?;
-        let (_scope, mut store) = self.open_recovery_workspace(scope)?;
+        let (_scope, mut store) = self.open_exact_workspace(scope)?;
         let lease = store
             .release_recovery_maintenance_lease(command)
             .map_err(map_recovery_store_error)?;
         self.confirm_recovery_write(scope, &store)?;
         Ok(lease)
-    }
-
-    fn open_recovery_workspace(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<(ResolvedWorkspaceScope, forge_persistence::WorkspaceStore), ControlError> {
-        let (fresh_scope, store) = self.open_resolved_workspace(
-            scope.locator().location_id(),
-            scope.locator().expected_revision(),
-            scope.locator(),
-        )?;
-        if fresh_scope != *scope {
-            return Err(ControlError::new(
-                ControlErrorCode::WorkspaceRevisionConflict,
-            ));
-        }
-        Ok((fresh_scope, store))
     }
 
     fn confirm_recovery_write(
@@ -651,9 +630,6 @@ pub(crate) fn map_recovery_store_error(error: WorkspaceStoreError) -> ControlErr
             )
             | RecoveryStoreError::CompareAndSwapConflict,
         ) => ControlErrorCode::RecoveryLeaseConflict,
-        WorkspaceStoreError::Recovery(RecoveryStoreError::WorkspaceMismatch { .. }) => {
-            ControlErrorCode::WorkspaceIdentityConflict
-        }
         WorkspaceStoreError::WorkspaceRevisionConflict { .. } => {
             ControlErrorCode::WorkspaceRevisionConflict
         }
@@ -1160,7 +1136,6 @@ mod tests {
         Ok(WorkspaceStore::open_existing(&layout)?)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn insert_running_execution(
         store: &mut WorkspaceStore,
         raw_id: u128,
@@ -1192,7 +1167,6 @@ mod tests {
         Ok(record.record().id())
     }
 
-    #[allow(clippy::too_many_lines)]
     fn maintenance_request(
         scope: &ResolvedWorkspaceScope,
         owner_value: u128,
@@ -1209,7 +1183,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
     fn leased_maintenance_classifies_only_expired_authority_and_releases()
     -> Result<(), Box<dyn std::error::Error>> {
         let fixture = fixture("maint")?;

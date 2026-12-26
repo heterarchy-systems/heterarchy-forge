@@ -131,16 +131,10 @@ fn diagnose_published_inputs(fixture: &Fixture) -> Result<(), Box<dyn std::error
             fingerprint,
         )?;
         input.validate()?;
-        let result = forge_execution::validate_published_input(&input)?;
-        let result_json: Value = serde_json::from_slice(&result.to_json_bytes()?)?;
         eprintln!(
-            "PackageV published input id={} source={} valid={} files={} claims={} citations={}",
+            "PackageV published input id={} source={}",
             id,
             input.source_root().display(),
-            result.valid(),
-            result_json["checkedFiles"],
-            result_json["checkedClaims"],
-            result_json["checkedCitations"],
         );
     }
     let capability = forge_execution::PackageVExecutableCapability::prepare_current()?;

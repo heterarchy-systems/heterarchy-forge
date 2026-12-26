@@ -9,13 +9,12 @@ use forge_domain::{
     ActivityProjection, ApprovalRequestId, AuthorizedExecutionRead, AutoApprovalScope,
     AutoApprovalScopeId, ClaimRecoveryLease, CloseActivity, CompleteExecution, DagNodeId,
     DagRevisionNumber, EvaluationClockReading, ExecutionGrant, ExecutionId, ExecutionListLimit,
-    ExecutionOutputCursor, ExecutionOutputEvent, ExecutionOutputRead, FailExecution, GoalId,
-    GoalListLimit, GoalReview, LocationId, LocationRevision, MarkExecutionRunning,
-    RecoveryLeaseDurationMillis, RecoveryMaintenanceLease, RegisteredActivity,
-    RegisteredApprovalRequest, RegisteredDagNode, RegisteredExecution, RegisteredGoal,
-    RegisteredLocation, ReleaseActivityLease, ReleaseRecoveryLease, RenewActivityLease,
-    RenewRecoveryLease, RuntimeInstanceId, SetLocationState, TimestampMillis,
-    VerificationProjection, WorkspaceId, WorkspacePolicy,
+    ExecutionOutputCursor, ExecutionOutputEvent, FailExecution, GoalId, GoalListLimit, GoalReview,
+    LocationId, LocationRevision, MarkExecutionRunning, RecoveryLeaseDurationMillis,
+    RecoveryMaintenanceLease, RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode,
+    RegisteredExecution, RegisteredGoal, RegisteredLocation, ReleaseActivityLease,
+    ReleaseRecoveryLease, RenewActivityLease, RenewRecoveryLease, RuntimeInstanceId,
+    SetLocationState, TimestampMillis, VerificationProjection, WorkspaceId, WorkspacePolicy,
 };
 use forge_persistence::{
     ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId, DagNodeAssignmentSnapshot,
@@ -38,16 +37,15 @@ use crate::agent_operations_migration::{
     AgentOperationsExportRequest, AgentOperationsFreezeReadRequest,
     AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest,
 };
-use crate::agent_session::{AgentSessionProofRequest, AgentSessionResolveRequest};
+use crate::agent_session::AgentSessionResolveRequest;
 use crate::approval::{
     ApprovalCreateRequest, ApprovalDecisionRequest, ApprovalExecutionGrantReadback,
     ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
     AutoApprovalConsumeRequest, AutoApprovalConsumeResult, AutoApprovalScopeCreateRequest,
-    AutoApprovalScopeRevokeRequest, WorkspacePolicyReplaceRequest,
+    AutoApprovalScopeRevokeRequest,
 };
 use crate::approval_cleanup::{
     ApprovalCleanupOwner, ApprovalCleanupPermit, ApprovalCleanupPlan, ApprovalCleanupReadback,
-    ApprovalCleanupSelector,
 };
 use crate::approval_expiry::ApprovalExpiryPlan;
 use crate::binding_reference::{
@@ -78,9 +76,9 @@ use crate::diff::{
     DiffDoctorRequest, DiffDoctorResult, DiffListRequest, DiffListResult, DiffReadRequest,
     DiffReadResult,
 };
-use crate::doctor::{WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceIdentityDoctorReport};
+use crate::doctor::{WorkspaceDoctorRequest, WorkspaceDoctorResult};
 use crate::error::{ControlError, ControlErrorCode, ControlErrorView};
-use crate::goal::{GoalCompletionRequest, GoalContractRevisionRequest, GoalLifecycleRequest};
+use crate::goal::{GoalCompletionRequest, GoalContractRevisionRequest};
 use crate::queue::{
     QueueAttribution, QueueConfigError, QueueDequeue, QueueEnqueueError, QueueMailbox,
     QueueRuntimeError, QueueStatus,
@@ -233,22 +231,8 @@ impl ForgeControlWorker {
         Ok((client, worker))
     }
 
-    /// Alias for callers that prefer constructor terminology.
-    pub fn spawn(control: ForgeControl) -> Result<(ForgeControlClient, Self), ControlWorkerError> {
-        Self::start(control)
-    }
-
-    /// Constructor alias preserving the explicit client/owner split.
-    pub fn new(control: ForgeControl) -> Result<(ForgeControlClient, Self), ControlWorkerError> {
-        Self::start(control)
-    }
-
     pub const fn queue_capacity() -> usize {
         CONTROL_QUEUE_CAPACITY
-    }
-
-    pub fn is_accepting(&self) -> bool {
-        self.accepting.load(Ordering::Acquire)
     }
 
     /// Stop admission, drain/reject queued work, and join the owned thread.

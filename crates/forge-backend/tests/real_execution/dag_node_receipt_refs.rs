@@ -2,18 +2,6 @@ use super::*;
 
 const RECEIPT_REFS_OP: &str = "dag.node_receipt_refs.list_current";
 
-fn scope_payload(fixture: &Fixture) -> Value {
-    json!({
-        "workspace_id": fixture.scope.workspace_id().into_uuid(),
-        "workspace_revision": fixture.scope.workspace_revision().get(),
-        "locator": {
-            "location_id": fixture.scope.locator().location_id().into_uuid(),
-            "expected_revision": fixture.scope.locator().expected_revision().get(),
-            "relative_root": fixture.scope.locator().relative_root().to_string_lossy(),
-        },
-    })
-}
-
 fn list_payload(fixture: &Fixture, goal_created_at: TimestampMillis) -> Value {
     json!({
         "schema_version": 1,
@@ -24,26 +12,6 @@ fn list_payload(fixture: &Fixture, goal_created_at: TimestampMillis) -> Value {
         "expected_goal_revision": fixture.attribution.expected_goal_revision().get(),
         "expected_dag_revision": fixture.attribution.dag_revision().get(),
     })
-}
-
-async fn post_command_with_request_id(
-    address: SocketAddr,
-    op: &str,
-    request_id: Uuid,
-    payload: Value,
-) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-    let body = json!({
-        "forge_api": 1,
-        "request_id": request_id,
-        "op": op,
-        "payload": payload,
-    })
-    .to_string();
-    let request = format!(
-        "POST /api/v1/commands/{op} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {SECRET}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    exchange_json(address, &request).await
 }
 
 #[allow(clippy::too_many_lines, clippy::similar_names)]

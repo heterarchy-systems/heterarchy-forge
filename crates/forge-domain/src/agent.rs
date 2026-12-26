@@ -21,8 +21,6 @@ pub const MAX_AGENT_DISPLAY_NAME_BYTES: usize = 128;
 pub const MAX_AGENT_ROLE_BYTES: usize = 128;
 pub const MAX_AGENT_WORK_SUMMARY_BYTES: usize = 2 * 1024;
 pub const MAX_AGENT_WORK_EVIDENCE_REFS: usize = 32;
-pub const MAX_AGENT_FOCUS_EVENTS: usize = 256;
-pub const MAX_AGENT_WORK_UPDATES: usize = 128;
 pub const MAX_AGENT_LIST_RESULTS: u32 = 256;
 
 /// Stable opaque identity for one attached agent instance.
@@ -144,10 +142,6 @@ impl AgentDeclaredRole {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    pub fn byte_len(&self) -> usize {
-        self.0.len()
-    }
 }
 
 impl fmt::Debug for AgentDeclaredRole {
@@ -242,16 +236,8 @@ impl AgentFocusNode {
         self.node_id
     }
 
-    pub const fn id(self) -> DagNodeId {
-        self.node_id()
-    }
-
     pub const fn expected_revision(self) -> DagNodeRevision {
         self.expected_revision
-    }
-
-    pub const fn revision(self) -> DagNodeRevision {
-        self.expected_revision()
     }
 }
 
@@ -296,10 +282,6 @@ impl AgentFocus {
 
     pub const fn goal(self) -> Option<GoalAttribution> {
         self.goal
-    }
-
-    pub const fn goal_attribution(self) -> Option<GoalAttribution> {
-        self.goal()
     }
 
     pub const fn dag_revision(self) -> Option<DagRevisionNumber> {
@@ -349,21 +331,12 @@ impl AgentFocusEventSequence {
     pub const fn get(self) -> i64 {
         self.0
     }
-
-    pub const fn checked_next(self) -> Result<Self, AgentFocusEventSequenceError> {
-        match self.0.checked_add(1) {
-            Some(value) => Ok(Self(value)),
-            None => Err(AgentFocusEventSequenceError::Overflow { current: self.0 }),
-        }
-    }
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum AgentFocusEventSequenceError {
     #[error("Agent focus event sequence must be at least 1, got {actual}")]
     Invalid { actual: i64 },
-    #[error("Agent focus event sequence overflowed at {current}")]
-    Overflow { current: i64 },
 }
 
 /// One immutable append-only focus event.
@@ -380,7 +353,6 @@ pub struct AgentFocusEvent {
 }
 
 impl AgentFocusEvent {
-    #[allow(clippy::too_many_arguments)]
     pub const fn from_parts(
         agent_id: AgentInstanceId,
         workspace_id: WorkspaceId,
@@ -470,10 +442,6 @@ impl AgentWorkSummary {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    pub fn byte_len(&self) -> usize {
-        self.0.len()
-    }
 }
 
 impl fmt::Debug for AgentWorkSummary {
@@ -513,13 +481,6 @@ impl AgentWorkUpdateSequence {
     pub const fn get(self) -> i64 {
         self.0
     }
-
-    pub const fn checked_next(self) -> Result<Self, AgentWorkUpdateSequenceError> {
-        match self.0.checked_add(1) {
-            Some(value) => Ok(Self(value)),
-            None => Err(AgentWorkUpdateSequenceError::Overflow { current: self.0 }),
-        }
-    }
 }
 
 impl fmt::Display for AgentWorkUpdateSequence {
@@ -532,8 +493,6 @@ impl fmt::Display for AgentWorkUpdateSequence {
 pub enum AgentWorkUpdateSequenceError {
     #[error("Agent work update sequence must be at least 1, got {actual}")]
     Invalid { actual: i64 },
-    #[error("Agent work update sequence overflowed at {current}")]
-    Overflow { current: i64 },
 }
 
 /// Stable identity for one immutable public work update.
@@ -915,10 +874,6 @@ impl RegisteredAgentInstance {
         &self.declared_role
     }
 
-    pub const fn role(&self) -> &AgentDeclaredRole {
-        self.declared_role()
-    }
-
     pub const fn transport_kind(&self) -> AgentTransportKind {
         self.transport_kind
     }
@@ -929,10 +884,6 @@ impl RegisteredAgentInstance {
 
     pub const fn attachment_state(&self) -> AgentAttachmentState {
         self.attachment_state
-    }
-
-    pub const fn state(&self) -> AgentAttachmentState {
-        self.attachment_state()
     }
 
     pub const fn focus(&self) -> AgentFocus {
@@ -1022,8 +973,6 @@ pub enum AgentTransitionError {
     AlreadyDetached,
     #[error("Agent transport principal requires a matching transport")]
     PrincipalTransportMismatch,
-    #[error("Agent instance already has a logical session binding")]
-    SessionAlreadyBound,
 }
 
 /// Input for changing the exact focus of an attached agent.
@@ -1072,23 +1021,6 @@ impl SetAgentFocus {
 
     pub const fn observed_at(&self) -> TimestampMillis {
         self.observed_at
-    }
-}
-
-/// Input for appending one immutable operator-safe work update.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublishAgentWorkUpdate {
-    update: AgentWorkUpdate,
-}
-
-impl PublishAgentWorkUpdate {
-    pub const fn new(update: AgentWorkUpdate) -> Self {
-        Self { update }
-    }
-
-    pub const fn update(&self) -> &AgentWorkUpdate {
-        &self.update
     }
 }
 

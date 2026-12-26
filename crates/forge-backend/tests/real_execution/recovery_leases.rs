@@ -195,27 +195,10 @@ fn reopened_lease(
 fn baseline_execution_rows(
     fixture: &Fixture,
 ) -> Result<Vec<forge_domain::RegisteredExecution>, Box<dyn std::error::Error>> {
-    Ok(fixture
-        .client
-        .execution_list(
-            fixture.scope.clone(),
-            fixture.activity_id,
-            ExecutionListLimit::DEFAULT,
-        )
-        .map_err(|error| format!("execution baseline failed: {error:?}"))?)
-}
-
-async fn post_without_auth(
-    address: SocketAddr,
-    operation: &str,
-    payload: Value,
-) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-    let body = super::envelope(operation, &payload);
-    let request = format!(
-        "POST /api/v1/commands/{operation} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    super::exchange_json(address, &request).await
+    let layout = WorkspaceStateLayout::inspect_existing(&fixture.workspace_root)?
+        .ok_or("Workspace layout missing during execution baseline")?;
+    Ok(WorkspaceStore::open_existing(&layout)?
+        .list_executions(fixture.activity_id, ExecutionListLimit::DEFAULT)?)
 }
 
 fn assert_recovery_readback(

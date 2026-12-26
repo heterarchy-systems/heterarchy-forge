@@ -15,7 +15,7 @@ fn token(value: u128) -> AuthenticatedPrincipal {
     AuthenticatedPrincipal::DirectToken(DirectTokenId::from_uuid(Uuid::from_u128(value)))
 }
 
-#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn rejection_request(
     store: &WorkspaceStore,
     workspace: &forge_domain::RegisteredWorkspace,

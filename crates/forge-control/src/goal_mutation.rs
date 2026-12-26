@@ -45,13 +45,13 @@ impl ForgeControl {
                 ControlErrorCode::WorkspaceIdentityConflict,
             ));
         }
-        let (scope, layout, mut store) = self.open_goal_workspace_with_layout(&request.scope)?;
+        let (scope, layout, mut store) = self.open_exact_workspace_with_layout(&request.scope)?;
         let completion = if matches!(command.action(), GoalMutationAction::Complete { .. }) {
             if let Some(result) = store
                 .replay_goal_mutation(command, admitted_at)
                 .map_err(map_mutation_error)?
             {
-                self.confirm_goal_mutation_result(&scope, &store)?;
+                self.confirm_scope_write(&scope, &store)?;
                 return Ok(result);
             }
             match prepare_completion(&store, &layout, command) {
@@ -63,7 +63,7 @@ impl ForgeControl {
                         .replay_goal_mutation(command, admitted_at)
                         .map_err(map_mutation_error)?
                     {
-                        self.confirm_goal_mutation_result(&scope, &store)?;
+                        self.confirm_scope_write(&scope, &store)?;
                         return Ok(result);
                     }
                     return Err(error);
@@ -78,7 +78,7 @@ impl ForgeControl {
         let result = store
             .apply_goal_mutation(command, proof, admitted_at)
             .map_err(map_mutation_error)?;
-        self.confirm_goal_mutation_result(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
     }
 
@@ -86,7 +86,7 @@ impl ForgeControl {
         &self,
         request: &GoalMutationReadbackRequest,
     ) -> Result<Option<GoalMutationReceipt>, ControlError> {
-        let (scope, mut store) = self.open_goal_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         let receipt = store
             .goal_mutation_receipt(request.mutation_request_id)
             .map_err(map_mutation_error)?;
@@ -107,18 +107,6 @@ impl ForgeControl {
             return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
         }
         Ok(receipt)
-    }
-
-    fn confirm_goal_mutation_result(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        store: &WorkspaceStore,
-    ) -> Result<(), ControlError> {
-        if self.committed_scope_matches_with_store(scope, store) {
-            Ok(())
-        } else {
-            Err(ControlError::committed())
-        }
     }
 }
 

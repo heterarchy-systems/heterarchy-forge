@@ -175,10 +175,6 @@ impl EvaluationEvidenceCommand {
         }
     }
 
-    pub const fn scope(&self) -> &ResolvedWorkspaceScope {
-        &self.request.scope
-    }
-
     pub fn readback_hint(&self) -> Option<ReadbackHint> {
         self.request.mutation_identity().as_ref().map(|identity| {
             ReadbackHint::evaluation_evidence(
@@ -249,7 +245,7 @@ fn parse_t1(op: CommandOp, payload: &Value) -> Result<EvaluationEvidenceCommand,
     let source = decode_source(&body.source)?;
     require_source_scope(&scope, source)?;
     let request = EvaluationT1CloseRequest::new(
-        EvaluationCutId::new(require_non_nil(body.cut_id, "evaluation cut id")?)
+        EvaluationCutId::new(super::require_id(body.cut_id, "evaluation cut id")?)
             .map_err(|_| ForgeError::invalid_input("evaluation cut id is invalid"))?,
         manifest_id(body.manifest_id)?,
         evaluation_revision(body.manifest_revision)?,
@@ -275,13 +271,13 @@ fn parse_review_cut(
     let scope = decode_scope(&body.scope)?;
     let source = decode_source(&body.source)?;
     require_source_scope(&scope, source)?;
-    let review_cut_id = EvaluationReviewCutId::new(require_non_nil(
+    let review_cut_id = EvaluationReviewCutId::new(super::require_id(
         body.review_cut_id,
         "evaluation review cut id",
     )?)
     .map_err(|_| ForgeError::invalid_input("evaluation review cut id is invalid"))?;
     let t1_request = EvaluationT1CloseRequest::new(
-        EvaluationCutId::new(require_non_nil(body.t1_cut_id, "evaluation T1 cut id")?)
+        EvaluationCutId::new(super::require_id(body.t1_cut_id, "evaluation T1 cut id")?)
             .map_err(|_| ForgeError::invalid_input("evaluation T1 cut id is invalid"))?,
         manifest_id(body.manifest_id)?,
         evaluation_revision(body.manifest_revision)?,
@@ -315,7 +311,7 @@ fn parse_submission_receipt(payload: &Value) -> Result<EvaluationEvidenceCommand
         manifest_id: manifest_id(body.manifest_id)?,
         manifest_revision: evaluation_revision(body.manifest_revision)?,
         manifest_digest: decode_digest(&body.manifest_digest)?,
-        assignment_id: AgentAssignmentId::from_uuid(require_non_nil(
+        assignment_id: AgentAssignmentId::from_uuid(super::require_id(
             body.assignment_id,
             "evaluation assignment id",
         )?),
@@ -337,7 +333,7 @@ fn parse_review_receipt(payload: &Value) -> Result<EvaluationEvidenceCommand, Fo
         manifest_id: manifest_id(body.manifest_id)?,
         manifest_revision: evaluation_revision(body.manifest_revision)?,
         manifest_digest: decode_digest(&body.manifest_digest)?,
-        assignment_id: AgentAssignmentId::from_uuid(require_non_nil(
+        assignment_id: AgentAssignmentId::from_uuid(super::require_id(
             body.assignment_id,
             "evaluation assignment id",
         )?),
@@ -383,15 +379,6 @@ fn command(service: ServiceBody, request: EvaluationEvidenceRequest) -> Evaluati
     EvaluationEvidenceCommand { service, request }
 }
 
-fn require_non_nil(value: Uuid, label: &str) -> Result<Uuid, ForgeError> {
-    if value.is_nil() {
-        return Err(ForgeError::invalid_input(format!(
-            "{label} must not be nil"
-        )));
-    }
-    Ok(value)
-}
-
 fn require_source_scope(
     scope: &ResolvedWorkspaceScope,
     source: EvaluationSourceIdentity,
@@ -406,14 +393,17 @@ fn require_source_scope(
 
 fn decode_source(body: &SourceBody) -> Result<EvaluationSourceIdentity, ForgeError> {
     EvaluationSourceIdentity::new(
-        ForgeBackendId::from_uuid(require_non_nil(body.backend_id, "evaluation backend id")?),
-        WorkspaceId::from_uuid(require_non_nil(
+        ForgeBackendId::from_uuid(super::require_id(body.backend_id, "evaluation backend id")?),
+        WorkspaceId::from_uuid(super::require_id(
             body.workspace_id,
             "evaluation Workspace id",
         )?),
-        ActivityId::from_uuid(require_non_nil(body.activity_id, "evaluation Activity id")?),
-        require_non_nil(body.delegation_migration_id, "delegation migration id")?,
-        require_non_nil(body.delegation_destination_id, "delegation destination id")?,
+        ActivityId::from_uuid(super::require_id(
+            body.activity_id,
+            "evaluation Activity id",
+        )?),
+        super::require_id(body.delegation_migration_id, "delegation migration id")?,
+        super::require_id(body.delegation_destination_id, "delegation destination id")?,
         evaluation_revision(body.delegation_freeze_revision)?,
         decode_digest(&body.delegation_manifest_digest)?,
     )
@@ -430,7 +420,7 @@ fn decode_proposal(body: ProposalBody) -> Result<EvaluationManifestProposal, For
     let declared_digest = decode_digest(&body.digest)?;
     let source = decode_source(&body.source)?;
     let plan = EvaluationPlanBinding::new(
-        EvaluationPlanId::new(require_non_nil(body.plan.plan_id, "evaluation plan id")?)
+        EvaluationPlanId::new(super::require_id(body.plan.plan_id, "evaluation plan id")?)
             .map_err(|_| ForgeError::invalid_input("evaluation plan id is invalid"))?,
         evaluation_revision(body.plan.revision)?,
         decode_digest(&body.plan.digest)?,
@@ -440,26 +430,26 @@ fn decode_proposal(body: ProposalBody) -> Result<EvaluationManifestProposal, For
         .into_iter()
         .map(|member| {
             EvaluationManifestMember::new(
-                EvaluationWorkUnitId::new(require_non_nil(
+                EvaluationWorkUnitId::new(super::require_id(
                     member.work_unit_id,
                     "evaluation work unit id",
                 )?)
                 .map_err(|_| ForgeError::invalid_input("evaluation work unit id is invalid"))?,
-                EvaluationObligationId::new(require_non_nil(
+                EvaluationObligationId::new(super::require_id(
                     member.obligation_id,
                     "evaluation obligation id",
                 )?)
                 .map_err(|_| ForgeError::invalid_input("evaluation obligation id is invalid"))?,
-                AgentAssignmentId::from_uuid(require_non_nil(
+                AgentAssignmentId::from_uuid(super::require_id(
                     member.assignment_id,
                     "evaluation assignment id",
                 )?),
                 assignment_revision(member.assignment_revision)?,
-                AgentInstanceId::from_uuid(require_non_nil(
+                AgentInstanceId::from_uuid(super::require_id(
                     member.target_agent_id,
                     "evaluation target Agent id",
                 )?),
-                AgentSessionId::from_uuid(require_non_nil(
+                AgentSessionId::from_uuid(super::require_id(
                     member.target_session_id,
                     "evaluation target Session id",
                 )?),
@@ -486,7 +476,7 @@ fn decode_proposal(body: ProposalBody) -> Result<EvaluationManifestProposal, For
 }
 
 fn manifest_id(value: Uuid) -> Result<EvaluationManifestId, ForgeError> {
-    EvaluationManifestId::new(require_non_nil(value, "evaluation manifest id")?)
+    EvaluationManifestId::new(super::require_id(value, "evaluation manifest id")?)
         .map_err(|_| ForgeError::invalid_input("evaluation manifest id is invalid"))
 }
 

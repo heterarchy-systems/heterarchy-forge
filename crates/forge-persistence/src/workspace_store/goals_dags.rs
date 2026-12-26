@@ -304,17 +304,6 @@ impl WorkspaceStore {
         Ok(result)
     }
 
-    pub fn complete_dag_node(
-        &mut self,
-        request: workspace_dags::DagNodeTransition,
-    ) -> Result<RegisteredDagNode, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_dags::complete_node(&mut self.connection, request)?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
     /// Complete one current DAG node through the exact session/principal Agent
     /// admission boundary. The underlying deterministic transition remains
     /// available through [`Self::complete_dag_node`] for trusted internal

@@ -919,7 +919,6 @@ pub enum ApprovalDecision {
     Reject,
     Cancel,
     Expire,
-    Supersede,
 }
 
 #[must_use]
@@ -1052,7 +1051,6 @@ impl RegisteredApprovalRequest {
             ApprovalDecision::Reject => ApprovalRequestState::Rejected,
             ApprovalDecision::Cancel => ApprovalRequestState::Cancelled,
             ApprovalDecision::Expire => ApprovalRequestState::Expired,
-            ApprovalDecision::Supersede => ApprovalRequestState::Superseded,
         };
         Ok(Self {
             state,
@@ -1070,16 +1068,6 @@ impl RegisteredApprovalRequest {
 pub struct ExecutionAuthorization {
     source: AuthorizationSource,
     effective: EffectiveExecutionPermissions,
-}
-
-impl ExecutionAuthorization {
-    pub const fn source(self) -> AuthorizationSource {
-        self.source
-    }
-
-    pub const fn effective(self) -> EffectiveExecutionPermissions {
-        self.effective
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

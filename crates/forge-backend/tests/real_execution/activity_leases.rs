@@ -302,20 +302,6 @@ fn lease_batch_payload(
     })
 }
 
-async fn read_http_response(
-    stream: &mut tokio::net::TcpStream,
-) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-    let raw = super::read_response_bounded(stream).await?;
-    let text = String::from_utf8(raw)?;
-    let status = text
-        .split_whitespace()
-        .nth(1)
-        .ok_or("HTTP status missing")?
-        .parse::<u16>()?;
-    let body = text.split_once("\r\n\r\n").ok_or("HTTP body missing")?.1;
-    Ok((status, serde_json::from_str(body)?))
-}
-
 struct HeldBatch {
     second_id: Uuid,
     second_runtime: Uuid,

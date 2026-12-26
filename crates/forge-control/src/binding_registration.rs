@@ -50,7 +50,7 @@ impl ForgeControl {
         let result = store
             .reserve_agent_binding(&request.freeze, &request.reservation, request.observed_at)
             .map_err(map_reservation_error)?;
-        self.confirm_agent_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
     }
 

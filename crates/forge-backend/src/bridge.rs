@@ -1,13 +1,9 @@
-//! Async-to-blocking command bridge with explicit bounds and deadline
-//! semantics (design contract A5).
+//! Bounded async-to-blocking command bridge.
 //!
-//! Async handlers submit `(Command, oneshot)` over a bounded channel to
-//! dedicated worker threads. Workers execute the synchronous forge-control
-//! client call. A full queue is an immediate typed `CapacityExceeded`
-//! rejection with no waiting. Once a worker accepts a command, a caller
-//! deadline or lost connection no longer proves non-execution: the handler
-//! reports `UNKNOWN_OUTCOME` with the command's durable readback hint while the
-//! worker may still finish the durable effect.
+//! A full queue is an immediate `CapacityExceeded`. Once a worker accepts a
+//! command, a caller deadline or lost connection no longer proves
+//! non-execution: the handler reports `UNKNOWN_OUTCOME` with the command's
+//! durable readback hint while the worker may still finish the effect.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -120,19 +116,10 @@ impl Drop for AdmissionReservation {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Shared {
     inflight: std::sync::atomic::AtomicUsize,
     worker_panics: std::sync::atomic::AtomicUsize,
-}
-
-impl Default for Shared {
-    fn default() -> Self {
-        Self {
-            inflight: std::sync::atomic::AtomicUsize::new(0),
-            worker_panics: std::sync::atomic::AtomicUsize::new(0),
-        }
-    }
 }
 
 impl std::fmt::Debug for ControlBridge {

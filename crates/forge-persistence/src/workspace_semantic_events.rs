@@ -933,38 +933,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "local informational event-page microbenchmark; no service latency claim"]
-    fn measure_event_page_reads() -> Result<(), Box<dyn std::error::Error>> {
-        for event_count in [0, 64] {
-            let connection = event_stream_fixture()?;
-            let transaction = connection.unchecked_transaction()?;
-            for revision in 1..=event_count {
-                append_semantic_event(
-                    &transaction,
-                    &sample_event(SemanticEventKind::GoalUpdated, revision)?,
-                )?;
-            }
-            transaction.commit()?;
-            for readers in [1_u32, 16, 64] {
-                let polls = readers * 250;
-                let started = std::time::Instant::now();
-                for _ in 0..polls {
-                    let page = semantic_events_after(&connection, workspace(), 0, 64)?;
-                    assert_eq!(page.high_water(), u64::try_from(event_count)?);
-                    assert_eq!(page.events().len(), usize::try_from(event_count)?);
-                    drop(std::hint::black_box(page));
-                }
-                println!(
-                    "event_page rows={event_count} sequential_readers={readers} polls={polls} elapsed_us={} ns_per_page={}",
-                    started.elapsed().as_micros(),
-                    started.elapsed().as_nanos() / u128::from(polls)
-                );
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
     fn snapshot_limit_reports_truncation_without_torn_cursor_metadata()
     -> Result<(), Box<dyn std::error::Error>> {
         let connection = snapshot_fixture()?;

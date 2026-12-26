@@ -40,10 +40,6 @@ impl VerificationOutputFingerprint {
         Self(value)
     }
 
-    pub const fn into_bytes(self) -> [u8; Self::BYTE_LEN] {
-        self.0
-    }
-
     pub const fn as_bytes(&self) -> &[u8; Self::BYTE_LEN] {
         &self.0
     }
@@ -379,18 +375,6 @@ pub enum VerificationOutputIntegrity {
 }
 
 impl VerificationOutputIntegrity {
-    pub const fn has_gaps(self) -> bool {
-        matches!(self, Self::Gapped | Self::GappedAndTruncated)
-    }
-
-    pub const fn is_gapped(self) -> bool {
-        self.has_gaps()
-    }
-
-    pub const fn is_truncated(self) -> bool {
-        matches!(self, Self::Truncated | Self::GappedAndTruncated)
-    }
-
     pub const fn is_complete(self) -> bool {
         matches!(self, Self::Complete)
     }
@@ -507,10 +491,6 @@ impl VerificationRunTerminalStatus {
     pub const fn output_integrity(self) -> Option<VerificationOutputIntegrity> {
         self.output_integrity
     }
-
-    pub const fn integrity(self) -> Option<VerificationOutputIntegrity> {
-        self.output_integrity()
-    }
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -544,10 +524,6 @@ pub enum VerificationRunState {
 }
 
 impl VerificationRunState {
-    pub const fn starting() -> Self {
-        Self::Starting
-    }
-
     pub const fn terminal(status: VerificationRunTerminalStatus) -> Self {
         Self::Terminal(status)
     }
@@ -666,10 +642,6 @@ impl VerificationInputEvidence {
         self.fingerprint
     }
 
-    pub const fn input_fingerprint(self) -> VerificationInputFingerprint {
-        self.fingerprint()
-    }
-
     pub const fn policy(self) -> VerificationInputPolicy {
         self.policy
     }
@@ -725,15 +697,6 @@ impl fmt::Debug for VerificationRun {
 }
 
 impl VerificationRun {
-    pub const fn new(
-        execution_id: ExecutionId,
-        workspace_id: WorkspaceId,
-        input: VerificationInputEvidence,
-        catalog_fingerprint: Option<ProjectCommandCatalogFingerprint>,
-    ) -> Self {
-        Self::starting(execution_id, workspace_id, input, catalog_fingerprint)
-    }
-
     /// Begin a run with no terminal output evidence yet.
     pub const fn starting(
         execution_id: ExecutionId,
@@ -816,10 +779,6 @@ impl VerificationRun {
         self.execution_id
     }
 
-    pub const fn id(&self) -> ExecutionId {
-        self.execution_id()
-    }
-
     pub const fn workspace_id(&self) -> WorkspaceId {
         self.workspace_id
     }
@@ -828,28 +787,12 @@ impl VerificationRun {
         self.input
     }
 
-    pub const fn input_evidence(&self) -> VerificationInputEvidence {
-        self.input()
-    }
-
     pub const fn input_id(&self) -> VerificationInputId {
         self.input.input_id()
     }
 
     pub const fn input_fingerprint(&self) -> VerificationInputFingerprint {
         self.input.fingerprint()
-    }
-
-    pub const fn input_policy(&self) -> VerificationInputPolicy {
-        self.input.policy()
-    }
-
-    pub const fn input_file_count(&self) -> u32 {
-        self.input.file_count()
-    }
-
-    pub const fn input_total_bytes(&self) -> FileByteCount {
-        self.input.total_bytes()
     }
 
     pub const fn catalog_fingerprint(&self) -> Option<ProjectCommandCatalogFingerprint> {
@@ -982,12 +925,6 @@ impl VerificationProjection {
 
     pub fn entries(&self) -> &[VerificationProjectionEntry] {
         &self.entries
-    }
-
-    pub fn entry_for_command(&self, command_id: &str) -> Option<&VerificationProjectionEntry> {
-        self.entries
-            .iter()
-            .find(|entry| entry.command_id().as_str() == command_id)
     }
 }
 
@@ -1319,12 +1256,9 @@ mod tests {
 
         let projection = VerificationProjection::new(vec![failed])?;
         assert_eq!(
-            projection
-                .entry_for_command("make:check")
-                .map(VerificationProjectionEntry::state),
-            Some(VerificationProjectionState::Failed)
+            projection.entries()[0].state(),
+            VerificationProjectionState::Failed
         );
-        assert!(projection.entry_for_command("make:test").is_none());
         Ok(())
     }
 

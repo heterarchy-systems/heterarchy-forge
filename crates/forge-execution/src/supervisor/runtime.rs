@@ -5,13 +5,13 @@ use super::{
     ExecutionSupervisorEvent, ExecutionSupervisorShutdown, ExistingWorkspaceStateLayout,
     GeneratedPackageManifest, MAX_COMPLETION_BACKLOG, MAX_OUTPUT_EVENT_BACKLOG,
     MAX_RUST_CI_QUARANTINE, MAX_START_RECEIPTS, NativeExecutionClosure, NativePreSpawnRejection,
-    NativeWorkspaceQuiescence, OUTPUT_POLL_QUANTUM, PackageVExecutableCapability,
-    PreSpawnRejectionPhase, ProcessFinalization, Receiver, Response, RunningExecution,
-    RustCiRuntimeFinalization, RustCiToolchainCapability, SupervisorOwnerToken, SupervisorReceive,
-    SupervisorReceivePolicy, SupervisorRequest, SupervisorStartIdentity, SupervisorStartOutcome,
-    SupervisorStartReceipt, SyncSender, TerminalEventKey, WorkspaceId,
-    additional_quiescence_uncertainty, completion_backlog_count, is_exact_package_request,
-    native_closure, rust_ci_completion_requires_quarantine, supervisor_receive_policy,
+    OUTPUT_POLL_QUANTUM, PackageVExecutableCapability, PreSpawnRejectionPhase, ProcessFinalization,
+    Receiver, Response, RunningExecution, RustCiRuntimeFinalization, RustCiToolchainCapability,
+    SupervisorOwnerToken, SupervisorReceive, SupervisorReceivePolicy, SupervisorRequest,
+    SupervisorStartIdentity, SupervisorStartOutcome, SupervisorStartReceipt, SyncSender,
+    TerminalEventKey, WorkspaceId, additional_quiescence_uncertainty, completion_backlog_count,
+    is_exact_package_request, native_closure, rust_ci_completion_requires_quarantine,
+    supervisor_receive_policy,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -56,7 +56,8 @@ pub(super) struct SupervisorRuntime {
     pub(super) output_poll_cursor: Option<ExecutionId>,
     pub(super) pending_output_read: Option<PendingOutputRead>,
     pub(super) stop_waiters: Vec<StopWaiter>,
-    pub(super) shutdown: Option<(usize, Option<SyncSender<ExecutionSupervisorShutdown>>)>,
+    pub(super) shutting_down: bool,
+    pub(super) shutdown_response: Option<SyncSender<ExecutionSupervisorShutdown>>,
 }
 
 impl SupervisorRuntime {
@@ -82,7 +83,8 @@ impl SupervisorRuntime {
             output_poll_cursor: None,
             pending_output_read: None,
             stop_waiters: Vec::new(),
-            shutdown: None,
+            shutting_down: false,
+            shutdown_response: None,
         }
     }
 
@@ -90,7 +92,7 @@ impl SupervisorRuntime {
         loop {
             self.poll_completions();
             self.finish_drains();
-            if self.shutdown.is_some() && !self.has_live_processes() {
+            if self.shutting_down && !self.has_live_processes() {
                 self.finish_shutdown();
                 break;
             }
@@ -123,18 +125,11 @@ impl SupervisorRuntime {
     }
 
     pub(super) fn receive_policy(&self) -> SupervisorReceivePolicy {
-        supervisor_receive_policy(!self.active.is_empty(), self.shutdown.is_some())
+        supervisor_receive_policy(!self.active.is_empty(), self.shutting_down)
     }
 
     pub(super) fn handle_request(&mut self, request: SupervisorRequest) {
         match request {
-            SupervisorRequest::ObserveWorkspaceQuiescence {
-                workspace_id,
-                response,
-            } => {
-                let proof = self.observe_workspace_quiescence(workspace_id);
-                let _ignored = response.send(Ok(proof));
-            }
             SupervisorRequest::ObserveNativeRejection { identity, response } => {
                 let proof = self.observe_native_rejection(*identity);
                 let _ignored = response.send(proof);
@@ -354,7 +349,7 @@ impl SupervisorRuntime {
         if let Err(error) = identity.validate_root_against(layout) {
             return Some((error, PreSpawnRejectionPhase::RootValidation));
         }
-        if self.shutdown.is_some() || !self.stop_waiters.is_empty() {
+        if self.shutting_down || !self.stop_waiters.is_empty() {
             return Some((
                 ExecutionSupervisorError::Draining,
                 PreSpawnRejectionPhase::Draining,
@@ -749,34 +744,6 @@ impl SupervisorRuntime {
         Ok(true)
     }
 
-    pub(super) fn observe_workspace_quiescence(
-        &self,
-        workspace_id: WorkspaceId,
-    ) -> Option<NativeWorkspaceQuiescence> {
-        if self
-            .active
-            .values()
-            .any(|active| active.workspace_id == workspace_id)
-            || self
-                .events
-                .iter()
-                .any(|event| event.workspace_id == workspace_id)
-            || self
-                .start_receipts
-                .values()
-                .any(|receipt| receipt.identity().workspace_id() == workspace_id)
-            || self.active_rust_ci_workspaces.contains(&workspace_id)
-            || self.quarantined_rust_ci_workspaces.contains(&workspace_id)
-            || self.rust_ci_quarantine_saturated
-        {
-            return None;
-        }
-        Some(NativeWorkspaceQuiescence::new(
-            workspace_id,
-            self.owner.clone(),
-        ))
-    }
-
     pub(super) fn has_pending_output(&self, id: ExecutionId) -> bool {
         self.output_events
             .iter()
@@ -913,17 +880,18 @@ impl SupervisorRuntime {
         &mut self,
         response: Option<SyncSender<ExecutionSupervisorShutdown>>,
     ) {
-        if self.shutdown.is_some() {
+        if self.shutting_down {
             return;
         }
-        let cancelled = self.cancel_matching(|_| true).unwrap_or(0);
-        self.shutdown = Some((cancelled, response));
+        let _ignored = self.cancel_matching(|_| true);
+        self.shutting_down = true;
+        self.shutdown_response = response;
     }
 
     pub(super) fn finish_shutdown(&mut self) {
-        let Some((active_cancelled, response)) = self.shutdown.take() else {
+        if !std::mem::take(&mut self.shutting_down) {
             return;
-        };
+        }
         self.poll_output_events();
         let mut output_events: Vec<_> = self.output_events.drain(..).collect();
         for active in self.active.values_mut() {
@@ -932,11 +900,10 @@ impl SupervisorRuntime {
         self.active.clear();
         self.active_rust_ci_workspaces.clear();
         let report = ExecutionSupervisorShutdown {
-            active_cancelled,
             events: self.events.drain(..).collect(),
             output_events,
         };
-        if let Some(response) = response {
+        if let Some(response) = self.shutdown_response.take() {
             let _ignored = response.send(report);
         }
     }
@@ -1004,7 +971,6 @@ pub(super) fn start_failure_code(error: &ExecutionSupervisorError) -> ExecutionF
         ExecutionSupervisorError::Execution(error) => error.failure_code(),
         ExecutionSupervisorError::Draining
         | ExecutionSupervisorError::CompletionBacklog
-        | ExecutionSupervisorError::DuplicateExecution(_)
         | ExecutionSupervisorError::RustCiWorkspaceCapacity(_)
         | ExecutionSupervisorError::StartReceiptCapacity
         | ExecutionSupervisorError::TerminalEventGenerationExhausted { .. }

@@ -1724,10 +1724,6 @@ pub enum AgentAssignmentStoreError {
     WorkspaceMismatch,
     #[error("Agent assignment Activity conflicts")]
     ActivityMismatch,
-    #[error("Agent assignment Coordinator is missing")]
-    CoordinatorMissing,
-    #[error("Agent assignment Coordinator fence conflicts")]
-    CoordinatorFenceConflict,
     #[error("Agent assignment Coordinator and target must be distinct")]
     CoordinatorTargetSameAgent,
     #[error("Agent assignment target conflicts")]

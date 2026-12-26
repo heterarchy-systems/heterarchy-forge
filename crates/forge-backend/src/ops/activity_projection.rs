@@ -1,10 +1,7 @@
-//! Issuer-only, read-only Activity projection over the existing control owner.
+//! Issuer-only, read-only Activity projection.
 //!
-//! The request carries only a checked encoded Workspace locator, the expected
-//! durable Workspace identity/revision, and a bounded row limit.  The server
-//! supplies the observation timestamp immediately before invoking the existing
-//! control projection operation; no lifecycle, lease, bootstrap, or recovery
-//! mutation is performed here.
+//! The server supplies the observation timestamp; no lifecycle, lease, bootstrap
+//! or recovery mutation is performed here.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,7 +9,7 @@ use forge_control::{
     ForgeControlClient, MAX_ACTIVITY_PROJECTION_RESULTS, WorkspaceActivityProjectionRequest,
 };
 use forge_domain::{
-    ActivityListLimit, ActivityLiveness, ActivityState, LocationId, TimestampMillis, WorkspaceId,
+    ActivityListLimit, ActivityLiveness, LocationId, TimestampMillis, WorkspaceId,
     WorkspaceRevision,
 };
 use serde::Deserialize;
@@ -115,7 +112,7 @@ fn activity_projection_json(projection: &forge_domain::ActivityProjection) -> Va
     json!({
         "activity_id": activity.id().into_uuid(),
         "workspace_id": activity.workspace_id().into_uuid(),
-        "state": activity_state_name(activity.state()),
+        "state": super::activity_lifecycle::activity_state_name(activity.state()),
         "liveness": activity_liveness_name(projection.liveness()),
         "revision": activity.revision().get(),
         "created_at_ms": activity.created_at().get(),
@@ -124,14 +121,6 @@ fn activity_projection_json(projection: &forge_domain::ActivityProjection) -> Va
         "lease_until_ms": activity.lease_until_ms().map(forge_domain::TimestampMillis::get),
         "lease_revision": activity.lease_revision().get(),
     })
-}
-
-const fn activity_state_name(state: ActivityState) -> &'static str {
-    match state {
-        ActivityState::Open => "open",
-        ActivityState::Closed => "closed",
-        ActivityState::Interrupted => "interrupted",
-    }
 }
 
 const fn activity_liveness_name(liveness: ActivityLiveness) -> &'static str {

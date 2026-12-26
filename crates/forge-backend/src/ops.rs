@@ -1,9 +1,6 @@
-//! Typed closed command enum: wire payload parsing, operation classification,
-//! and the synchronous forge-control dispatch table.
+//! Closed command enum: payload parsing, classification and control dispatch.
 //!
-//! Dispatch is a closed enum plus one exhaustive match per direction. The
-//! transport adapter never interprets domain policy; each op forwards the
-//! parsed transport DTO to exactly one existing forge-control capability and
+//! Each op forwards its parsed DTO to exactly one forge-control capability and
 //! projects the typed result into a bounded JSON readback.
 
 use serde::Deserialize;
@@ -45,9 +42,11 @@ pub mod binding_lifecycle;
 mod binding_rejection;
 mod dag_node_receipt;
 mod dag_node_receipt_refs;
+mod dag_nodes;
 mod dag_plan;
 pub mod dag_run;
 mod diff_inventory;
+mod diff_read;
 pub mod effect_facts;
 pub mod evaluation_evidence;
 pub mod execution;
@@ -70,6 +69,7 @@ mod recovery_maintenance;
 #[cfg(test)]
 mod authority_metadata_tests;
 mod registry;
+mod workspace_catalog;
 
 pub use forge_wire::ops::{
     ActivityDto, CommandOp, LocatorDto, PrincipalDto, ScopeDto, SessionActorDto, encode_hex,
@@ -485,7 +485,6 @@ impl Command {
         )
     }
 
-    #[allow(clippy::too_many_lines)]
     pub const fn request_id(&self) -> Uuid {
         match self {
             Self::LocationRemoval { request_id, .. }
@@ -938,10 +937,14 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
             request_id,
             request: Box::new(effect_facts::parse(payload)?),
         }),
-        CommandOp::LocationList => parse_location_list(request_id, payload),
-        CommandOp::WorkspaceList => parse_workspace_list(request_id, payload),
-        CommandOp::WorkspaceDiscover => parse_workspace_discover(request_id, payload),
-        CommandOp::WorkspaceResolve => parse_workspace_resolve(request_id, payload),
+        CommandOp::LocationList => workspace_catalog::parse_location_list(request_id, payload),
+        CommandOp::WorkspaceList => workspace_catalog::parse_workspace_list(request_id, payload),
+        CommandOp::WorkspaceDiscover => {
+            workspace_catalog::parse_workspace_discover(request_id, payload)
+        }
+        CommandOp::WorkspaceResolve => {
+            workspace_catalog::parse_workspace_resolve(request_id, payload)
+        }
         CommandOp::ActivityList => activity_projection::parse_activity_list(request_id, payload),
         CommandOp::WorkspaceInventory => registry::parse_workspace_inventory(request_id, payload),
         CommandOp::WorkspaceRegister => registry::parse_workspace_register(request_id, payload),
@@ -969,8 +972,8 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
             request: Box::new(dag_plan::parse_readback(payload)?),
         }),
         CommandOp::GoalRead => parse_goal_read(request_id, payload),
-        CommandOp::DagReadCurrent => parse_dag_read(request_id, payload),
-        CommandOp::NodeAssignmentRead => parse_node_assignment_read(request_id, payload),
+        CommandOp::DagReadCurrent => dag_nodes::parse_dag_read(request_id, payload),
+        CommandOp::NodeAssignmentRead => dag_nodes::parse_node_assignment_read(request_id, payload),
         CommandOp::AgentAssignmentOfferSeal => Ok(Command::AgentAssignmentOfferSeal {
             request_id,
             request: Box::new(assignment_offer_seal::parse(payload)?),
@@ -979,10 +982,10 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
             request_id,
             request: Box::new(assignment_offer_seal::parse(payload)?),
         }),
-        CommandOp::NodeStart => parse_node_start(request_id, payload),
-        CommandOp::NodeSealCandidate => parse_node_seal_candidate(request_id, payload),
-        CommandOp::NodeComplete => parse_node_complete(request_id, payload),
-        CommandOp::NodeWorkspace => parse_node_workspace(request_id, payload),
+        CommandOp::NodeStart => dag_nodes::parse_node_start(request_id, payload),
+        CommandOp::NodeSealCandidate => dag_nodes::parse_node_seal_candidate(request_id, payload),
+        CommandOp::NodeComplete => dag_nodes::parse_node_complete(request_id, payload),
+        CommandOp::NodeWorkspace => dag_nodes::parse_node_workspace(request_id, payload),
         CommandOp::DagNodeReceiptGet => Ok(Command::DagNodeReceiptGet {
             request_id,
             request: dag_node_receipt::parse(request_id, payload)?,
@@ -991,7 +994,7 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
             request_id,
             request: dag_node_receipt_refs::parse(request_id, payload)?,
         }),
-        CommandOp::DagSettle => parse_dag_settle(request_id, payload),
+        CommandOp::DagSettle => dag_nodes::parse_dag_settle(request_id, payload),
         CommandOp::DagRunCandidateAdmit
         | CommandOp::DagRunCandidateAdmissionGet
         | CommandOp::DagRunCandidateSettle
@@ -1013,7 +1016,7 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
         | CommandOp::ExecutionOutput
         | CommandOp::ExecutionGet
         | CommandOp::ExecutionWait => parse_execution_command(op, request_id, payload),
-        CommandOp::DiffRead => parse_diff_read(request_id, payload),
+        CommandOp::DiffRead => diff_read::parse_diff_read(request_id, payload),
         CommandOp::WriterLeaseAcquire
         | CommandOp::WriterLeaseRenew
         | CommandOp::WriterLeaseRelease
@@ -1202,64 +1205,6 @@ fn parse_goal_mutation(
     })
 }
 
-fn parse_workspace_resolve(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        location_id: Uuid,
-        expected_revision: i64,
-        relative_root: String,
-    }
-    let body: Body = parse_body(payload, "workspace.resolve payload is invalid")?;
-    Ok(Command::WorkspaceResolve {
-        request_id,
-        location_id: body.location_id,
-        expected_revision: body.expected_revision,
-        relative_root: body.relative_root,
-    })
-}
-
-fn parse_location_list(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {}
-
-    let _: Body = parse_body(payload, "location.list payload is invalid")?;
-    Ok(Command::LocationList { request_id })
-}
-
-fn parse_workspace_list(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        location_id: Uuid,
-        expected_revision: i64,
-    }
-
-    let body: Body = parse_body(payload, "workspace.list payload is invalid")?;
-    Ok(Command::WorkspaceList {
-        request_id,
-        location_id: forge_domain::LocationId::from_uuid(body.location_id),
-        expected_revision: decode_location_revision(body.expected_revision)?,
-    })
-}
-
-fn parse_workspace_discover(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        location_id: Uuid,
-        expected_revision: i64,
-    }
-
-    let body: Body = parse_body(payload, "workspace.discover payload is invalid")?;
-    Ok(Command::WorkspaceDiscover {
-        request_id,
-        location_id: forge_domain::LocationId::from_uuid(body.location_id),
-        expected_revision: decode_location_revision(body.expected_revision)?,
-    })
-}
-
 fn parse_goal_read(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -1291,226 +1236,6 @@ fn parse_goal_review(request_id: Uuid, payload: &serde_json::Value) -> ParseResu
         scope: decode_scope(&body.scope)?,
         activity_id: ActivityId::from_uuid(body.activity_id),
         goal_id: GoalId::from_uuid(body.goal_id),
-    })
-}
-
-fn parse_dag_read(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-        goal_id: Uuid,
-    }
-    let body: Body = parse_body(payload, "dag.read_current payload is invalid")?;
-    Ok(Command::DagReadCurrent {
-        request_id,
-        scope: decode_scope(&body.scope)?,
-        goal_id: GoalId::from_uuid(body.goal_id),
-    })
-}
-
-fn parse_node_assignment_read(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-        goal_id: Uuid,
-        dag_revision: i64,
-        node_id: Uuid,
-    }
-    let body: Body = parse_body(payload, "node.assignment_read payload is invalid")?;
-    let revision = DagRevisionNumber::new(body.dag_revision)
-        .map_err(|_| ForgeError::invalid_input("node.assignment_read DAG revision is invalid"))?;
-    Ok(Command::NodeAssignmentRead {
-        request_id,
-        scope: decode_scope(&body.scope)?,
-        node_scope: forge_persistence::DagNodeEvidenceScope::new(
-            GoalId::from_uuid(body.goal_id),
-            revision,
-            DagNodeId::from_uuid(body.node_id),
-        ),
-    })
-}
-
-fn parse_node_start(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-        activity_id: Uuid,
-        actor: SessionActorDto,
-        goal_id: Uuid,
-        expected_goal_revision: i64,
-        expected_dag_revision: i64,
-        node_id: Uuid,
-        expected_node_revision: i64,
-        observed_at_ms: i64,
-    }
-    let body: Body = parse_body(payload, "node.start payload is invalid")?;
-    if body.actor.workspace_id != body.scope.workspace_id {
-        return Err(ForgeError::invalid_input(
-            "actor Workspace does not match command scope",
-        ));
-    }
-    Ok(Command::NodeStart {
-        request_id,
-        request: DagNodeStartRequest {
-            scope: decode_scope(&body.scope)?,
-            activity_id: ActivityId::from_uuid(body.activity_id),
-            session_id: forge_domain::AgentSessionId::from_uuid(body.actor.session_id),
-            principal: decode_principal(&body.actor.principal)?,
-            goal_id: GoalId::from_uuid(body.goal_id),
-            expected_goal_revision: decode_goal_revision(body.expected_goal_revision)?,
-            expected_dag_revision: decode_dag_revision(body.expected_dag_revision)?,
-            node_id: DagNodeId::from_uuid(body.node_id),
-            expected_revision: decode_node_revision(body.expected_node_revision)?,
-            observed_at: decode_timestamp(body.observed_at_ms)?,
-        },
-    })
-}
-
-fn parse_node_seal_candidate(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-        activity_id: Uuid,
-        actor: SessionActorDto,
-        goal_id: Uuid,
-        expected_goal_revision: i64,
-        expected_dag_revision: i64,
-        node_id: Uuid,
-        expected_node_revision: i64,
-        provider_snapshot_id: Option<String>,
-        observed_at_ms: i64,
-    }
-    let body: Body = parse_body(payload, "node.seal_candidate payload is invalid")?;
-    if request_id.is_nil() || body.actor.workspace_id != body.scope.workspace_id {
-        return Err(ForgeError::invalid_input(
-            "actor Workspace does not match command scope",
-        ));
-    }
-    let provider_snapshot_id =
-        dag_node_receipt::decode_provider_snapshot_id(body.provider_snapshot_id)?;
-    Ok(Command::NodeSealCandidate {
-        request_id,
-        request: DagNodeSealCandidateRequest {
-            request_id,
-            scope: decode_scope(&body.scope)?,
-            activity_id: ActivityId::from_uuid(body.activity_id),
-            session_id: forge_domain::AgentSessionId::from_uuid(body.actor.session_id),
-            principal: decode_principal(&body.actor.principal)?,
-            goal_id: GoalId::from_uuid(body.goal_id),
-            expected_goal_revision: decode_goal_revision(body.expected_goal_revision)?,
-            expected_dag_revision: decode_dag_revision(body.expected_dag_revision)?,
-            node_id: DagNodeId::from_uuid(body.node_id),
-            expected_revision: decode_node_revision(body.expected_node_revision)?,
-            provider_snapshot_id,
-            observed_at: decode_timestamp(body.observed_at_ms)?,
-        },
-    })
-}
-
-fn parse_node_complete(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-        activity_id: Uuid,
-        actor: SessionActorDto,
-        goal_id: Uuid,
-        expected_goal_revision: i64,
-        expected_dag_revision: i64,
-        node_id: Uuid,
-        expected_node_revision: i64,
-        execution_id: Option<Uuid>,
-        provider_snapshot_id: Option<String>,
-        observed_at_ms: i64,
-    }
-    let body: Body = parse_body(payload, "node.complete payload is invalid")?;
-    if request_id.is_nil()
-        || body.actor.workspace_id != body.scope.workspace_id
-        || body
-            .execution_id
-            .is_some_and(|execution_id| execution_id.is_nil())
-    {
-        return Err(ForgeError::invalid_input(
-            "actor Workspace does not match command scope",
-        ));
-    }
-    let provider_snapshot_id =
-        dag_node_receipt::decode_provider_snapshot_id(body.provider_snapshot_id)?;
-    Ok(Command::NodeComplete {
-        request_id,
-        request: DagNodeCompleteRequest {
-            request_id,
-            scope: decode_scope(&body.scope)?,
-            activity_id: ActivityId::from_uuid(body.activity_id),
-            session_id: forge_domain::AgentSessionId::from_uuid(body.actor.session_id),
-            principal: decode_principal(&body.actor.principal)?,
-            goal_id: GoalId::from_uuid(body.goal_id),
-            expected_goal_revision: decode_goal_revision(body.expected_goal_revision)?,
-            expected_dag_revision: decode_dag_revision(body.expected_dag_revision)?,
-            node_id: DagNodeId::from_uuid(body.node_id),
-            expected_revision: decode_node_revision(body.expected_node_revision)?,
-            execution_id: body.execution_id.map(ExecutionId::from_uuid),
-            provider_snapshot_id,
-            observed_at: decode_timestamp(body.observed_at_ms)?,
-        },
-    })
-}
-
-fn parse_node_workspace(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-        goal_id: Uuid,
-        dag_revision: i64,
-        node_id: Uuid,
-    }
-    let body: Body = parse_body(payload, "node.workspace payload is invalid")?;
-    Ok(Command::NodeWorkspace {
-        request_id,
-        scope: decode_scope(&body.scope)?,
-        goal_id: GoalId::from_uuid(body.goal_id),
-        dag_revision: decode_dag_revision(body.dag_revision)?,
-        node_id: DagNodeId::from_uuid(body.node_id),
-    })
-}
-
-fn parse_dag_settle(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-        activity_id: Uuid,
-        actor: SessionActorDto,
-        goal_id: Uuid,
-        expected_goal_revision: i64,
-        expected_dag_revision: i64,
-        settlement_id: Uuid,
-        observed_at_ms: i64,
-    }
-    let body: Body = parse_body(payload, "dag.settle payload is invalid")?;
-    if body.actor.workspace_id != body.scope.workspace_id {
-        return Err(ForgeError::invalid_input(
-            "actor Workspace does not match command scope",
-        ));
-    }
-    Ok(Command::DagSettle {
-        request_id,
-        request: DagSettleRequest {
-            scope: decode_scope(&body.scope)?,
-            activity_id: ActivityId::from_uuid(body.activity_id),
-            session_id: forge_domain::AgentSessionId::from_uuid(body.actor.session_id),
-            principal: decode_principal(&body.actor.principal)?,
-            goal_id: GoalId::from_uuid(body.goal_id),
-            expected_goal_revision: decode_goal_revision(body.expected_goal_revision)?,
-            expected_dag_revision: decode_dag_revision(body.expected_dag_revision)?,
-            settlement_id: body.settlement_id,
-            observed_at: decode_timestamp(body.observed_at_ms)?,
-        },
     })
 }
 
@@ -1577,26 +1302,20 @@ fn parse_execution_output(request_id: Uuid, payload: &serde_json::Value) -> Pars
     })
 }
 
-fn parse_diff_read(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-        diff_id: Uuid,
-    }
-    let body: Body = parse_body(payload, "diff.read payload is invalid")?;
-    Ok(Command::DiffRead {
-        request_id,
-        scope: decode_scope(&body.scope)?,
-        diff_id: forge_domain::DiffId::from_uuid(body.diff_id),
-    })
-}
-
 pub(super) fn parse_body<T: for<'de> Deserialize<'de>>(
     payload: &serde_json::Value,
     message: &'static str,
 ) -> Result<T, ForgeError> {
     T::deserialize(payload).map_err(|_| ForgeError::invalid_input(message))
+}
+
+fn require_id(value: Uuid, label: &str) -> Result<Uuid, ForgeError> {
+    if value.is_nil() {
+        return Err(ForgeError::invalid_input(format!(
+            "{label} must not be nil"
+        )));
+    }
+    Ok(value)
 }
 
 fn require_payload_bound(
@@ -1626,10 +1345,6 @@ fn require_payload_bound(
 
 /// The synchronous dispatch table: one command -> one forge-control client
 /// call, projected into a bounded JSON result. Runs on bridge worker threads.
-#[allow(
-    clippy::too_many_lines,
-    reason = "One arm per op keeps the closed control dispatch reviewable."
-)]
 /// Client-side execution dependencies threaded through the bridge workers.
 #[derive(Debug, Clone)]
 pub struct BridgeClients {
@@ -1673,10 +1388,6 @@ pub(crate) fn execute_on_activity_lease(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "The dispatch table is one reviewed seam over the closed command family."
-)]
 pub fn execute_on_bridge(
     clients: &BridgeClients,
     command: &Command,
@@ -1767,7 +1478,7 @@ fn execute_on_bridge_inner(
         Command::EffectFactOutbox { request, .. } => {
             effect_facts::execute(client, backend_id, destination_id, request)
         }
-        Command::LocationList { .. } => execute_location_list(client),
+        Command::LocationList { .. } => workspace_catalog::execute_location_list(client),
         Command::ActivityList { request, .. } => {
             activity_projection::execute_activity_list(client, request)
         }
@@ -1786,49 +1497,60 @@ fn execute_on_bridge_inner(
             location_id,
             expected_revision,
             ..
-        } => execute_workspace_list(client, *location_id, *expected_revision),
+        } => workspace_catalog::execute_workspace_list(client, *location_id, *expected_revision),
         Command::WorkspaceDiscover {
             location_id,
             expected_revision,
             ..
-        } => execute_workspace_discover(client, *location_id, *expected_revision),
+        } => {
+            workspace_catalog::execute_workspace_discover(client, *location_id, *expected_revision)
+        }
         Command::WorkspaceResolve {
             location_id,
             expected_revision,
             relative_root,
             ..
-        } => execute_workspace_resolve(client, *location_id, *expected_revision, relative_root),
+        } => workspace_catalog::execute_workspace_resolve(
+            client,
+            *location_id,
+            *expected_revision,
+            relative_root,
+        ),
         Command::GoalRead {
             scope,
             activity_id,
             goal_id,
             ..
         } => execute_goal_read(client, scope, *activity_id, *goal_id),
-        Command::DagReadCurrent { scope, goal_id, .. } => execute_dag_read(client, scope, *goal_id),
+        Command::DagReadCurrent { scope, goal_id, .. } => {
+            dag_nodes::execute_dag_read(client, scope, *goal_id)
+        }
         Command::NodeAssignmentRead {
             scope, node_scope, ..
-        } => execute_node_assignment_read(client, scope, *node_scope),
+        } => dag_nodes::execute_node_assignment_read(client, scope, *node_scope),
         Command::AgentAssignmentOfferSeal { request, .. } => {
             assignment_offer_seal::execute_seal(client, request)
         }
         Command::AgentAssignmentOfferSealGet { request, .. } => {
             assignment_offer_seal::execute_get(client, request)
         }
-        Command::NodeStart { request, .. } => execute_node_start(client, request),
-        Command::NodeSealCandidate { request, .. } => execute_node_seal_candidate(client, request),
-        Command::NodeComplete { request, .. } => execute_node_complete(client, request),
+        Command::NodeStart { request, .. } => dag_nodes::execute_node_start(client, request),
+        Command::NodeSealCandidate { request, .. } => {
+            dag_nodes::execute_node_seal_candidate(client, request)
+        }
+        Command::NodeComplete { request, .. } => dag_nodes::execute_node_complete(client, request),
         Command::NodeWorkspace {
             scope,
             goal_id,
             dag_revision,
             node_id,
             ..
-        } => execute_node_workspace(client, scope, *goal_id, *dag_revision, *node_id),
+        } => dag_nodes::execute_node_workspace(client, scope, *goal_id, *dag_revision, *node_id),
         Command::DagNodeReceiptGet { request, .. } => dag_node_receipt::execute(client, request),
         Command::DagNodeReceiptRefsListCurrent { request, .. } => {
             dag_node_receipt_refs::execute(client, request)
         }
-        Command::DagSettle { request, .. } => execute_dag_settle(client, request),
+        Command::DagSettle { request, .. } => dag_nodes::execute_dag_settle(client, request),
         Command::DagRun { request, .. } => dag_run::execute(client, request),
         Command::CommandList { request, .. } => execute_command_list(client, request),
         Command::ExecutionBegin { request, .. } => {
@@ -1842,7 +1564,9 @@ fn execute_on_bridge_inner(
         Command::ExecutionWait { .. } => Err(ForgeError::invalid_input(
             "execution.wait requires async admission",
         )),
-        Command::DiffRead { scope, diff_id, .. } => execute_diff_read(client, scope, *diff_id),
+        Command::DiffRead { scope, diff_id, .. } => {
+            diff_read::execute_diff_read(client, scope, *diff_id)
+        }
         Command::WriterLeaseAcquire { request, .. } => lease::execute_acquire(client, request),
         Command::WriterLeaseRenew { request, .. } => lease::execute_renew(client, request),
         Command::WriterLeaseRelease { request, .. } => lease::execute_release(client, request),
@@ -1973,162 +1697,6 @@ fn execute_on_bridge_inner(
     }
 }
 
-fn execute_location_list(client: &ForgeControlClient) -> Result<serde_json::Value, ForgeError> {
-    let locations = client
-        .location_list()
-        .map_err(|error| forge_error_of_client(&error))?;
-    Ok(json!({
-        "entries": locations
-            .iter()
-            .map(|location| {
-                json!({
-                    "location_id": location.id().into_uuid(),
-                    "display_name": location.name().as_str(),
-                    "revision": location.revision().get(),
-                    "state": match location.state() {
-                        forge_domain::LocationState::Enabled => "enabled",
-                        forge_domain::LocationState::Disabled => "disabled",
-                    },
-                })
-            })
-            .collect::<Vec<_>>(),
-    }))
-}
-
-fn execute_workspace_list(
-    client: &ForgeControlClient,
-    location_id: forge_domain::LocationId,
-    expected_revision: forge_domain::LocationRevision,
-) -> Result<serde_json::Value, ForgeError> {
-    let entries = client
-        .workspace_list(location_id, expected_revision)
-        .map_err(|error| forge_error_of_client(&error))?;
-    Ok(json!({
-        "entries": entries
-            .iter()
-            .map(|entry| {
-                json!({
-                    "locator": entry.locator().encode(),
-                    "display_name": entry.display_name(),
-                    "workspace_id": entry.workspace_id().into_uuid(),
-                    "workspace_revision": entry.workspace_revision().get(),
-                })
-            })
-            .collect::<Vec<_>>(),
-    }))
-}
-
-fn execute_workspace_discover(
-    client: &ForgeControlClient,
-    location_id: forge_domain::LocationId,
-    expected_revision: forge_domain::LocationRevision,
-) -> Result<serde_json::Value, ForgeError> {
-    let entries = client
-        .workspace_discover(location_id, expected_revision)
-        .map_err(|error| forge_error_of_client(&error))?;
-    Ok(json!({
-        "entries": entries
-            .iter()
-            .map(|entry| {
-                let signals = workspace_discovery_signals(entry.signals());
-                json!({
-                    "locator": entry.locator().encode(),
-                    "kind": workspace_candidate_kind_wire(entry.kind()),
-                    "display_name": entry.display_name(),
-                    "signals": { "present": signals },
-                    "disposition": workspace_discovery_disposition_wire(entry.disposition()),
-                    "reason": workspace_discovery_reason_wire(entry.reason()),
-                })
-            })
-            .collect::<Vec<_>>(),
-    }))
-}
-
-fn workspace_candidate_kind_wire(kind: forge_workspace::WorkspaceCandidateKind) -> &'static str {
-    match kind {
-        forge_workspace::WorkspaceCandidateKind::LocationRoot => "location_root",
-        forge_workspace::WorkspaceCandidateKind::DirectChild => "direct_child",
-    }
-}
-
-fn workspace_discovery_signals(signals: forge_workspace::WorkspaceSignals) -> Vec<&'static str> {
-    let mut present = Vec::with_capacity(4);
-    if signals.cargo_workspace() {
-        present.push("cargo_workspace");
-    }
-    if signals.git_repository() {
-        present.push("git_repository");
-    }
-    if signals.agent_instructions() {
-        present.push("agent_instructions");
-    }
-    if signals.forge_state() {
-        present.push("forge_state");
-    }
-    present
-}
-
-fn workspace_discovery_disposition_wire(
-    disposition: forge_workspace::WorkspaceDiscoveryDisposition,
-) -> &'static str {
-    match disposition {
-        forge_workspace::WorkspaceDiscoveryDisposition::Candidate => "candidate",
-        forge_workspace::WorkspaceDiscoveryDisposition::Ignored => "ignored",
-        forge_workspace::WorkspaceDiscoveryDisposition::NotWorkspace => "not_workspace",
-    }
-}
-
-fn workspace_discovery_reason_wire(
-    reason: forge_workspace::WorkspaceDiscoveryReason,
-) -> &'static str {
-    match reason {
-        forge_workspace::WorkspaceDiscoveryReason::RegisteredLocationRoot => {
-            "registered_location_root"
-        }
-        forge_workspace::WorkspaceDiscoveryReason::ForgeState => "forge_state",
-        forge_workspace::WorkspaceDiscoveryReason::CargoWorkspace => "cargo_workspace",
-        forge_workspace::WorkspaceDiscoveryReason::GitRepository => "git_repository",
-        forge_workspace::WorkspaceDiscoveryReason::AgentInstructions => "agent_instructions",
-        forge_workspace::WorkspaceDiscoveryReason::VcsMetadata => "vcs_metadata",
-        forge_workspace::WorkspaceDiscoveryReason::ForgeInternalState => "forge_internal_state",
-        forge_workspace::WorkspaceDiscoveryReason::BuildOutput => "build_output",
-        forge_workspace::WorkspaceDiscoveryReason::DependencyCache => "dependency_cache",
-        forge_workspace::WorkspaceDiscoveryReason::FrameworkCache => "framework_cache",
-        forge_workspace::WorkspaceDiscoveryReason::CoverageOutput => "coverage_output",
-        forge_workspace::WorkspaceDiscoveryReason::Cache => "cache",
-        forge_workspace::WorkspaceDiscoveryReason::Temporary => "temporary",
-        forge_workspace::WorkspaceDiscoveryReason::PythonCache => "python_cache",
-        forge_workspace::WorkspaceDiscoveryReason::VirtualEnvironment => "virtual_environment",
-        forge_workspace::WorkspaceDiscoveryReason::HiddenMetadata => "hidden_metadata",
-        forge_workspace::WorkspaceDiscoveryReason::NoWorkspaceSignals => "no_workspace_signals",
-    }
-}
-
-fn execute_workspace_resolve(
-    client: &ForgeControlClient,
-    location_id: Uuid,
-    expected_revision: i64,
-    relative_root: &str,
-) -> Result<serde_json::Value, ForgeError> {
-    let locator = forge_control::WorkspaceLocator::new(
-        forge_domain::LocationId::from_uuid(location_id),
-        decode_location_revision(expected_revision)?,
-        std::path::Path::new(relative_root),
-    )
-    .map_err(|_| ForgeError::invalid_input("workspace.resolve locator is invalid"))?;
-    let scope = client
-        .resolve_workspace(
-            forge_domain::LocationId::from_uuid(location_id),
-            decode_location_revision(expected_revision)?,
-            locator,
-        )
-        .map_err(|error| forge_error_of_client(&error))?;
-    Ok(json!({
-        "workspace_id": scope.workspace_id().into_uuid(),
-        "workspace_revision": scope.workspace_revision().get(),
-    }))
-}
-
 fn execute_goal_read(
     client: &ForgeControlClient,
     scope: &ResolvedWorkspaceScope,
@@ -2142,282 +1710,6 @@ fn execute_goal_read(
         Some(goal) => plan::goal_json(&goal),
         None => json!({ "found": false }),
     })
-}
-
-fn execute_dag_read(
-    client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
-    goal_id: GoalId,
-) -> Result<serde_json::Value, ForgeError> {
-    let revision = client
-        .dag_get_current(scope.clone(), goal_id)
-        .map_err(|error| forge_error_of_client(&error))?;
-    Ok(match revision {
-        Some(revision) => plan::dag_json(&revision)?,
-        None => json!({ "found": false }),
-    })
-}
-
-fn execute_node_assignment_read(
-    client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
-    node_scope: forge_persistence::DagNodeEvidenceScope,
-) -> Result<serde_json::Value, ForgeError> {
-    let snapshot = client
-        .dag_node_assignment_snapshot(scope.clone(), node_scope)
-        .map_err(|error| forge_error_of_client(&error))?;
-    let Some(snapshot) = snapshot else {
-        return Ok(json!({ "found": false }));
-    };
-    Ok(json!({
-        "found": true,
-        "workspace_id": snapshot.workspace_id().into_uuid(),
-        "activity_id": snapshot.activity_id().into_uuid(),
-        "goal_id": snapshot.scope().goal_id().into_uuid(),
-        "goal_created_at_ms": snapshot.goal_created_at().get(),
-        "goal_revision": snapshot.goal_revision().get(),
-        "dag_base_goal_revision": snapshot.dag_base_goal_revision().get(),
-        "dag_revision": snapshot.scope().dag_revision().get(),
-        "head_revision": snapshot.head().revision().get(),
-        "current_dag_revision": snapshot.head().dag_revision().get(),
-        "node_id": snapshot.scope().node_id().into_uuid(),
-        "node_revision": snapshot.node_revision().get(),
-        "assignment": snapshot.assignment().map(node_assignment_json),
-    }))
-}
-
-fn node_assignment_json(assignment: forge_domain::AgentAssignmentSummary) -> serde_json::Value {
-    use forge_domain::AgentAssignmentState;
-    let state = match assignment.state() {
-        AgentAssignmentState::Offered => "offered",
-        AgentAssignmentState::Running => "running",
-        AgentAssignmentState::Submitted => "submitted",
-        AgentAssignmentState::Accepted => "accepted",
-        AgentAssignmentState::Rejected => "rejected",
-        AgentAssignmentState::Cancelled => "cancelled",
-        AgentAssignmentState::Interrupted => "interrupted",
-    };
-    json!({
-        "assignment_id": assignment.id().into_uuid(),
-        "assignment_revision": assignment.revision().get(),
-        "target_agent_id": assignment.target_agent_id().into_uuid(),
-        "target_session_id": assignment.target_session_id().into_uuid(),
-        "goal_revision": assignment.goal_revision().get(),
-        "dag_head_revision": assignment.dag_head_revision().get(),
-        "node_revision": assignment.node_revision().get(),
-        "state": state,
-        "cancellation_requested": assignment.cancellation_requested(),
-    })
-}
-
-fn execute_node_start(
-    client: &ForgeControlClient,
-    request: &DagNodeStartRequest,
-) -> Result<serde_json::Value, ForgeError> {
-    let node = client
-        .dag_node_start(request.clone())
-        .map_err(|error| forge_error_of_client(&error))?;
-    let receipt = client
-        .dag_node_workspace(
-            request.scope.clone(),
-            request.goal_id,
-            request.expected_dag_revision,
-            request.node_id,
-        )
-        .map_err(|error| forge_error_of_client(&error))?;
-    Ok(node_lifecycle_json(&node, receipt.as_ref()))
-}
-
-fn execute_node_seal_candidate(
-    client: &ForgeControlClient,
-    request: &DagNodeSealCandidateRequest,
-) -> Result<serde_json::Value, ForgeError> {
-    let record = client
-        .dag_node_seal_candidate(request.clone())
-        .map_err(|error| forge_error_of_client(&error))?;
-    let acceptance_state = match record.acceptance_state() {
-        forge_persistence::DagNodeCandidateAcceptanceState::PendingVerification => "pending",
-        forge_persistence::DagNodeCandidateAcceptanceState::Verified => "verified",
-        forge_persistence::DagNodeCandidateAcceptanceState::Rejected => "rejected",
-    };
-    Ok(json!({
-        "candidate_request_id": record.candidate_request_id(),
-        "goal_id": record.goal_id().into_uuid(),
-        "dag_revision": record.dag_revision().get(),
-        "node_id": record.node_id().into_uuid(),
-        "expected_node_revision": record.expected_node_revision().get(),
-        "provider_snapshot_id": record.provider_snapshot_id(),
-        "input_commit_oid": record.input_commit_oid(),
-        "input_tree_blake3": record.input_tree_blake3(),
-        "input_file_count": record.input_file_count(),
-        "candidate_commit_oid": record.candidate_commit_oid(),
-        "candidate_tree_blake3": record.candidate_tree_blake3(),
-        "candidate_file_count": record.candidate_file_count(),
-        "sealed_at_ms": record.sealed_at().get(),
-        "write_scope_confined": record.write_scope_confined(),
-        "violation_path": record.violation_path(),
-        "acceptance_state": acceptance_state,
-        "acceptance_reason": record.acceptance_reason(),
-    }))
-}
-
-fn execute_node_complete(
-    client: &ForgeControlClient,
-    request: &DagNodeCompleteRequest,
-) -> Result<serde_json::Value, ForgeError> {
-    let node = client
-        .dag_node_complete(request.clone())
-        .map_err(|error| forge_error_of_client(&error))?;
-    let receipt = client
-        .dag_node_workspace(
-            request.scope.clone(),
-            request.goal_id,
-            request.expected_dag_revision,
-            request.node_id,
-        )
-        .map_err(|error| forge_error_of_client(&error))?;
-    Ok(node_lifecycle_json(&node, receipt.as_ref()))
-}
-
-fn execute_node_workspace(
-    client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
-    goal_id: GoalId,
-    dag_revision: DagRevisionNumber,
-    node_id: DagNodeId,
-) -> Result<serde_json::Value, ForgeError> {
-    let receipt = client
-        .dag_node_workspace(scope.clone(), goal_id, dag_revision, node_id)
-        .map_err(|error| forge_error_of_client(&error))?;
-    let Some(receipt) = receipt else {
-        return Ok(json!({
-            "goal_id": goal_id.into_uuid(),
-            "dag_revision": dag_revision.get(),
-            "node_id": node_id.into_uuid(),
-            "provisioned": false,
-        }));
-    };
-    Ok(node_workspace_receipt_json(&receipt))
-}
-
-fn execute_dag_settle(
-    client: &ForgeControlClient,
-    request: &DagSettleRequest,
-) -> Result<serde_json::Value, ForgeError> {
-    let receipt = client
-        .dag_settle(request.clone())
-        .map_err(|error| forge_error_of_client(&error))?;
-    let sinks = receipt
-        .terminal_sink_node_ids()
-        .iter()
-        .map(|id| id.into_uuid())
-        .collect::<Vec<_>>();
-    Ok(json!({
-        "settlement_id": receipt.settlement_id(),
-        "goal_id": receipt.goal_id().into_uuid(),
-        "dag_revision": receipt.dag_revision().get(),
-        "state": receipt.state().as_str(),
-        "settled_at_ms": receipt.settled_at().get(),
-        "terminal_sink_node_ids": sinks,
-        "baseline_commit_oid": receipt.baseline_commit_oid(),
-        "candidate_commit_oid": receipt.candidate_commit_oid(),
-        "baseline_tree_blake3": receipt.baseline_tree_blake3(),
-        "settled_tree_blake3": receipt.settled_tree_blake3(),
-        "settled_file_count": receipt.settled_file_count(),
-        "upserted_paths": receipt.upserted_paths(),
-        "deleted_paths": receipt.deleted_paths(),
-    }))
-}
-
-fn node_workspace_receipt_json(receipt: &forge_control::NodeWorkspaceReceipt) -> serde_json::Value {
-    let upstreams = receipt
-        .upstream_node_ids()
-        .iter()
-        .map(|id| id.into_uuid())
-        .collect::<Vec<_>>();
-    let mut value = json!({
-        "goal_id": receipt.goal_id().into_uuid(),
-        "dag_revision": receipt.dag_revision().get(),
-        "node_id": receipt.node_id().into_uuid(),
-        "provisioned": true,
-        "worktree_path": receipt.worktree_path().to_string_lossy(),
-        "upstream_node_ids": upstreams,
-        "provisioned_at_ms": receipt.provisioned_at().get(),
-        "initial_tree_blake3": receipt.initial_tree_blake3(),
-        "initial_file_count": receipt.initial_file_count(),
-        "input_commit_oid": receipt.input_commit_oid(),
-    });
-    if let (Some(object), Some(completed)) = (value.as_object_mut(), receipt.completed()) {
-        object.insert(
-            "completed_at_ms".to_owned(),
-            json!(completed.completed_at().get()),
-        );
-        object.insert(
-            "final_tree_blake3".to_owned(),
-            json!(completed.final_tree_blake3()),
-        );
-        object.insert(
-            "final_file_count".to_owned(),
-            json!(completed.final_file_count()),
-        );
-        object.insert(
-            "output_commit_oid".to_owned(),
-            json!(completed.output_commit_oid()),
-        );
-    }
-    value
-}
-
-/// Full node lifecycle readback from the same in-transaction
-/// `RegisteredDagNode` the native projection consumes: identity and DAG
-/// references, canonical lifecycle vocabulary with its durable reason, the
-/// node revision, and the transition timestamp. The legacy `state` field is
-/// retained additively for existing readers.
-fn node_lifecycle_json(
-    node: &forge_domain::RegisteredDagNode,
-    receipt: Option<&forge_control::NodeWorkspaceReceipt>,
-) -> serde_json::Value {
-    let mut value = json!({
-        "node_id": node.id().into_uuid(),
-        "state": format!("{:?}", node.lifecycle()),
-        "goal_id": node.goal_id().into_uuid(),
-        "dag_revision": node.dag_revision().get(),
-        "node_revision": node.revision().get(),
-        "lifecycle": plan::dag_lifecycle_json(node.lifecycle()),
-        "lifecycle_reason": plan::dag_lifecycle_reason_json(node.lifecycle()),
-        "updated_at_ms": node.updated_at().get(),
-    });
-    if let (Some(object), Some(receipt)) = (value.as_object_mut(), receipt) {
-        let upstreams = receipt
-            .upstream_node_ids()
-            .iter()
-            .map(|id| id.into_uuid())
-            .collect::<Vec<_>>();
-        object.insert(
-            "worktree_path".to_owned(),
-            json!(receipt.worktree_path().to_string_lossy()),
-        );
-        object.insert("upstream_node_ids".to_owned(), json!(upstreams));
-        object.insert(
-            "initial_tree_blake3".to_owned(),
-            json!(receipt.initial_tree_blake3()),
-        );
-        object.insert(
-            "input_commit_oid".to_owned(),
-            json!(receipt.input_commit_oid()),
-        );
-        if let Some(completed) = receipt.completed() {
-            object.insert(
-                "final_tree_blake3".to_owned(),
-                json!(completed.final_tree_blake3()),
-            );
-            object.insert(
-                "output_commit_oid".to_owned(),
-                json!(completed.output_commit_oid()),
-            );
-        }
-    }
-    value
 }
 
 fn execute_command_list(
@@ -2457,200 +1749,6 @@ const fn project_command_class_json(value: forge_domain::ProjectCommandClass) ->
     match value {
         forge_domain::ProjectCommandClass::Verify => "verify",
         forge_domain::ProjectCommandClass::GeneratedPackage => "generated_package",
-    }
-}
-
-fn execute_diff_read(
-    client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
-    diff_id: forge_domain::DiffId,
-) -> Result<serde_json::Value, ForgeError> {
-    let result = client
-        .diff_read(forge_control::DiffReadRequest {
-            scope: scope.clone(),
-            diff_id,
-        })
-        .map_err(|error| forge_error_of_client(&error))?;
-    Ok(json!({
-        "diff_id": result.evidence().id().into_uuid(),
-        "health": diff_health_json(result.health()),
-        "has_content": result.content().is_some(),
-        "scope": scope_json(result.scope())?,
-        "diff": diff_evidence_json(result.evidence()),
-        "content": result.content(),
-    }))
-}
-
-/// Full durable Diff evidence projection from the same in-transaction
-/// `RegisteredDiffEvidence` the native path reads: attribution, bounded entry
-/// summaries with base64 paths, payload state with hash/size metadata when the
-/// payload projection carries them, contract versions, timestamps, and
-/// revision. The artifact content itself is read once by the same control
-/// operation and emitted under `content`; its size stays bounded by the
-/// existing control-layer Diff artifact limits and the HTTP response bound.
-pub(crate) fn diff_evidence_json(
-    value: &forge_domain::RegisteredDiffEvidence,
-) -> serde_json::Value {
-    let (origin, mutation_id) = match value.origin() {
-        forge_domain::DiffOrigin::FileMutation(id) => ("file_mutation", Some(id.into_uuid())),
-        forge_domain::DiffOrigin::TreeChangeSet => ("tree_change_set", None),
-    };
-    let (compressed_hash, uncompressed_hash, compressed_size, uncompressed_size) =
-        diff_payload_metadata_json(value.payload());
-    let (relative_path, pending_path, final_path) = diff_payload_paths_json(value.payload());
-    json!({
-        "diff_id": value.id().into_uuid(),
-        "workspace_id": value.workspace_id().into_uuid(),
-        "activity_id": value.activity_id().into_uuid(),
-        "change_set_id": value.change_set_id().into_uuid(),
-        "origin": origin,
-        "origin_mutation_id": mutation_id,
-        "entries": value
-            .entries()
-            .iter()
-            .map(diff_entry_json)
-            .collect::<Vec<_>>(),
-        "state": diff_state_json(value.state()),
-        "render_kind": diff_render_kind_json(value.payload().render_kind()),
-        "compressed_hash": compressed_hash,
-        "uncompressed_hash": uncompressed_hash,
-        "compressed_size_bytes": compressed_size,
-        "uncompressed_size_bytes": uncompressed_size,
-        "relative_path_base64": relative_path,
-        "pending_relative_path_base64": pending_path,
-        "final_relative_path_base64": final_path,
-        "renderer_version": value.renderer_version().get(),
-        "redaction_policy_version": value.redaction_policy_version().get(),
-        "created_at_ms": value.created_at().get(),
-        "updated_at_ms": value.updated_at().get(),
-        "revision": value.revision().get(),
-    })
-}
-
-fn diff_payload_paths_json(
-    payload: &forge_domain::DiffPayloadProjection,
-) -> (Option<String>, Option<String>, Option<String>) {
-    use base64::Engine as _;
-    let encode = |path: &forge_domain::DiffArtifactRelativePath| {
-        base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(path.as_path().as_os_str().as_encoded_bytes())
-    };
-    match payload {
-        forge_domain::DiffPayloadProjection::IntentText {
-            pending_relative_path,
-            final_relative_path,
-            ..
-        } => (
-            None,
-            Some(encode(pending_relative_path)),
-            Some(encode(final_relative_path)),
-        ),
-        forge_domain::DiffPayloadProjection::Ready { relative_path, .. }
-        | forge_domain::DiffPayloadProjection::PurgePending { relative_path, .. } => {
-            (Some(encode(relative_path)), None, None)
-        }
-        forge_domain::DiffPayloadProjection::IntentSummary { .. }
-        | forge_domain::DiffPayloadProjection::SummaryOnly { .. }
-        | forge_domain::DiffPayloadProjection::Abandoned { .. }
-        | forge_domain::DiffPayloadProjection::Tombstoned { .. } => (None, None, None),
-    }
-}
-
-fn diff_entry_json(entry: &forge_domain::DiffEntrySummary) -> serde_json::Value {
-    json!({
-        "subject": match entry.subject() { forge_domain::DiffEntrySubject::File => "file", forge_domain::DiffEntrySubject::Directory => "directory" },
-        "primary_path_base64":encode_relative_path(entry.primary_path()),
-        "secondary_path_base64":entry.secondary_path().map(encode_relative_path),
-        "change_kind":diff_change_kind_json(entry.kind()),
-        "additions":entry.additions().get(),"deletions":entry.deletions().get(),
-    })
-}
-
-const fn diff_change_kind_json(kind: forge_domain::DiffChangeKind) -> &'static str {
-    match kind {
-        forge_domain::DiffChangeKind::Created => "created",
-        forge_domain::DiffChangeKind::Modified => "modified",
-        forge_domain::DiffChangeKind::Deleted => "deleted",
-        forge_domain::DiffChangeKind::Moved => "moved",
-    }
-}
-
-/// Hash/size metadata is only present on payload projections that carry the
-/// committed artifact reference; summary/tombstone states project nulls.
-pub(crate) fn diff_payload_metadata_json(
-    value: &forge_domain::DiffPayloadProjection,
-) -> (
-    serde_json::Value,
-    serde_json::Value,
-    serde_json::Value,
-    serde_json::Value,
-) {
-    match value {
-        forge_domain::DiffPayloadProjection::IntentText {
-            compressed_hash,
-            uncompressed_hash,
-            compressed_size,
-            uncompressed_size,
-            ..
-        }
-        | forge_domain::DiffPayloadProjection::Ready {
-            compressed_hash,
-            uncompressed_hash,
-            compressed_size,
-            uncompressed_size,
-            ..
-        }
-        | forge_domain::DiffPayloadProjection::PurgePending {
-            compressed_hash,
-            uncompressed_hash,
-            compressed_size,
-            uncompressed_size,
-            ..
-        } => (
-            json!(compressed_hash.to_string()),
-            json!(uncompressed_hash.to_string()),
-            json!(compressed_size.get()),
-            json!(uncompressed_size.get()),
-        ),
-        forge_domain::DiffPayloadProjection::IntentSummary { .. }
-        | forge_domain::DiffPayloadProjection::SummaryOnly { .. }
-        | forge_domain::DiffPayloadProjection::Abandoned { .. }
-        | forge_domain::DiffPayloadProjection::Tombstoned { .. } => (
-            serde_json::Value::Null,
-            serde_json::Value::Null,
-            serde_json::Value::Null,
-            serde_json::Value::Null,
-        ),
-    }
-}
-
-const fn diff_state_json(value: forge_domain::DiffEvidenceState) -> &'static str {
-    match value {
-        forge_domain::DiffEvidenceState::Intent => "intent",
-        forge_domain::DiffEvidenceState::Ready => "ready",
-        forge_domain::DiffEvidenceState::SummaryOnly => "summary_only",
-        forge_domain::DiffEvidenceState::Abandoned => "abandoned",
-        forge_domain::DiffEvidenceState::PurgePending => "purge_pending",
-        forge_domain::DiffEvidenceState::Tombstoned => "tombstoned",
-    }
-}
-
-const fn diff_render_kind_json(value: forge_domain::DiffRenderKind) -> &'static str {
-    match value {
-        forge_domain::DiffRenderKind::Text => "text",
-        forge_domain::DiffRenderKind::Binary => "binary",
-        forge_domain::DiffRenderKind::Oversized => "oversized",
-        forge_domain::DiffRenderKind::Structured => "structured",
-    }
-}
-
-pub(crate) const fn diff_health_json(value: forge_domain::DiffArtifactHealth) -> &'static str {
-    match value {
-        forge_domain::DiffArtifactHealth::Available => "available",
-        forge_domain::DiffArtifactHealth::NotApplicable => "not_applicable",
-        forge_domain::DiffArtifactHealth::Archived => "archived",
-        forge_domain::DiffArtifactHealth::Missing => "missing",
-        forge_domain::DiffArtifactHealth::Corrupt => "corrupt",
     }
 }
 

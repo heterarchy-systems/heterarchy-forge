@@ -12,8 +12,7 @@ use thiserror::Error;
 use crate::discovery::resolve_locator_candidate;
 use crate::{
     WorkspaceCandidate, WorkspaceCandidateKey, WorkspaceDiscovery, WorkspaceDiscoveryError,
-    WorkspaceKeyResolveError, WorkspaceLocator, WorkspaceLocatorError, WorkspaceResolveError,
-    WorkspaceSelector,
+    WorkspaceKeyResolveError, WorkspaceLocator, WorkspaceLocatorError,
 };
 
 pub type BoxedRepositoryError = Box<dyn Error + Send + Sync + 'static>;
@@ -200,10 +199,8 @@ where
     /// Resolve a previously encoded locator against the current Location
     /// revision and exact bounded filesystem path.
     ///
-    /// Unlike discovery and selector resolution, this operation never scans
-    /// sibling candidates or inspects Forge-owned Workspace state. The locator
-    /// remains correlation data: durable Workspace identity and fingerprint
-    /// validation belong to the caller opening that registered Workspace.
+    /// The locator is correlation data only: durable Workspace identity and
+    /// fingerprint validation belong to the caller opening that Workspace.
     pub fn resolve_locator_current(
         &self,
         locator: &WorkspaceLocator,
@@ -216,22 +213,6 @@ where
                 relative_root: locator.relative_root().to_path_buf(),
             })
             .map_err(LocationServiceError::WorkspaceKey)
-    }
-
-    /// Resolve a user-facing selector using a fresh Location revision and
-    /// discovery scan.  Ambiguity and absence remain explicit errors; no
-    /// active/default Workspace is inferred.
-    pub fn resolve_selector_current(
-        &self,
-        id: LocationId,
-        expected_revision: LocationRevision,
-        selector: &WorkspaceSelector,
-    ) -> Result<WorkspaceCandidate, LocationServiceError> {
-        let discovery = self.discover_current(id, expected_revision)?;
-        discovery
-            .resolve(selector)
-            .cloned()
-            .map_err(LocationServiceError::WorkspaceResolve)
     }
 
     pub fn set_location_state(
@@ -287,8 +268,6 @@ pub enum LocationServiceError {
     Discovery(#[from] WorkspaceDiscoveryError),
     #[error(transparent)]
     WorkspaceKey(#[from] WorkspaceKeyResolveError),
-    #[error(transparent)]
-    WorkspaceResolve(#[from] WorkspaceResolveError),
     #[error(transparent)]
     WorkspaceLocator(#[from] WorkspaceLocatorError),
 }
@@ -742,41 +721,6 @@ mod tests {
             Err(LocationServiceError::Discovery(
                 WorkspaceDiscoveryError::LocationDisabled(disabled_id)
             )) if disabled_id == id
-        ));
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn resolve_selector_current_requires_an_explicit_current_match()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("resolve-selector-current")?;
-        fs::create_dir_all(root.join("child"))?;
-        let id = LocationId::from_str("018f47a2-4d8b-7ca0-a9bd-0e2f2bc12168")?;
-        let mut service = LocationService::new(MemoryLocationRepository::default());
-        let registered = service.register_selected_path(
-            id,
-            "Resolve Selector",
-            &root,
-            TimestampMillis::new(1)?,
-        )?;
-
-        let selected = service.resolve_selector_current(
-            id,
-            registered.revision(),
-            &crate::WorkspaceSelector::new("child")?,
-        )?;
-        assert_eq!(selected.relative_root(), std::path::Path::new("child"));
-        assert!(matches!(
-            service.resolve_selector_current(
-                id,
-                registered.revision(),
-                &crate::WorkspaceSelector::new("missing")?
-            ),
-            Err(LocationServiceError::WorkspaceResolve(
-                crate::WorkspaceResolveError::NotFound { .. }
-            ))
         ));
 
         fs::remove_dir_all(root)?;

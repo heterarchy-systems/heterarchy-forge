@@ -1,10 +1,8 @@
 //! Typed, deterministic source-writer lease authority.
 //!
-//! Writer leases fence source mutation authority for one attached Agent inside
-//! one live Activity. They deliberately do not introduce an Agent heartbeat:
-//! Activity liveness remains authoritative and persistence/control layers must
-//! validate the referenced attachment and Activity lease before admitting an
-//! effect.
+//! A lease fences source mutation for one attached Agent inside one live
+//! Activity. Activity liveness stays authoritative: persistence and control must
+//! validate the attachment and Activity lease before admitting an effect.
 
 use std::fmt;
 use std::str::FromStr;
@@ -179,10 +177,6 @@ impl WriterLeaseDurationMillis {
         } else {
             Ok(Self(value))
         }
-    }
-
-    pub const fn get(self) -> i64 {
-        self.0
     }
 
     pub const fn checked_lease_until(
@@ -467,17 +461,6 @@ impl WriterLease {
             && self.scope.overlaps(&other.scope)
     }
 
-    pub fn authorizes_path(
-        &self,
-        agent_id: AgentInstanceId,
-        path: &WorkspaceRelativePath,
-        observed_at: TimestampMillis,
-    ) -> bool {
-        self.agent_id == agent_id
-            && self.status(observed_at) == WriterLeaseStatus::Active
-            && self.scope.covers(path)
-    }
-
     pub fn renew(&self, command: &RenewWriterLease) -> Result<Self, WriterLeaseTransitionError> {
         self.validate_owner_revision(
             command.lease_id,
@@ -724,10 +707,6 @@ impl RenewWriterLease {
         self.agent_id
     }
 
-    pub const fn expected_revision(self) -> WriterLeaseRevision {
-        self.expected_revision
-    }
-
     pub const fn lease_until(self) -> TimestampMillis {
         self.lease_until
     }
@@ -795,14 +774,6 @@ impl ReleaseWriterLease {
 
     pub const fn agent_id(self) -> AgentInstanceId {
         self.agent_id
-    }
-
-    pub const fn expected_revision(self) -> WriterLeaseRevision {
-        self.expected_revision
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
     }
 
     pub const fn session_id(self) -> AgentSessionId {
@@ -969,14 +940,8 @@ mod tests {
     }
 
     #[test]
-    fn live_owner_can_renew_forward_and_authorize_covered_path()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn live_owner_can_renew_forward() -> Result<(), Box<dyn std::error::Error>> {
         let active = lease(WriterLeaseScope::new(vec![subtree("src")?])?, 10_000, 2_000)?;
-        assert!(active.authorizes_path(
-            active.agent_id(),
-            &path("src/domain/lib.rs")?,
-            TimestampMillis::new(10_500)?,
-        ));
         let renewal = RenewWriterLease::new(
             active.id(),
             active.agent_id(),

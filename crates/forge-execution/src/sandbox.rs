@@ -435,16 +435,8 @@ pub enum SandboxBackendError {
     ProfileFormatting,
     #[error("sandbox profile contains {actual} bytes; maximum is {maximum}")]
     ProfileTooLarge { actual: usize, maximum: usize },
-    #[error("Rust CI launch requires a discovered toolchain capability")]
-    RustCiCapabilityRequired,
-    #[error("Rust CI launch requires prepared product runtime paths")]
-    RustCiRuntimeRequired,
     #[error("verification source or toolchain/runtime roots overlap the Workspace authority")]
     VerificationSourceScope,
-    #[error("Rust CI generated package launch requires a bundled cloudflared helper")]
-    RustCiPackageHelperRequired,
-    #[error("Rust CI toolchain capability is unavailable")]
-    RustCiUnavailable(#[source] crate::RustCiDiscoveryError),
 }
 
 #[cfg(all(test, target_os = "macos"))]

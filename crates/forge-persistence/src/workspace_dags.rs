@@ -624,16 +624,6 @@ fn ensure_declared_upstreams_verified_in_transaction(
     Ok(())
 }
 
-pub(crate) fn complete_node(
-    connection: &mut Connection,
-    request: DagNodeTransition,
-) -> Result<RegisteredDagNode, DagStoreError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let completed = complete_node_in_transaction(&transaction, request)?;
-    transaction.commit()?;
-    Ok(completed)
-}
-
 /// Complete a DAG node after resolving the exact attached Agent for the
 /// current Activity/session/principal tuple in the same transaction as the
 /// node CAS. The transition itself does not require Agent focus; source-write
@@ -658,7 +648,6 @@ pub(crate) fn complete_node_authorized(
     Ok(completed)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn begin_node_completion_authorized(
     connection: &mut Connection,
     request: DagNodeTransition,
@@ -752,7 +741,6 @@ pub(crate) fn begin_node_completion_authorized(
     Ok(receipt)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn complete_node_authorized_with_receipt(
     connection: &mut Connection,
     request: DagNodeTransition,
@@ -802,7 +790,6 @@ pub(crate) fn node_completion_receipt(
     crate::workspace_dag_node_receipts::get(connection, request_id).map_err(Into::into)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn seal_node_candidate_authorized(
     connection: &mut Connection,
     request: DagNodeTransition,

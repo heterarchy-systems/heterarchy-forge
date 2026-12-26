@@ -256,7 +256,6 @@ fn revalidation_reason(error: &LocationServiceError) -> WorkspaceRevalidationRea
             WorkspaceKeyResolveError::NotFound { .. }
             | WorkspaceKeyResolveError::LocationMismatch { .. },
         )
-        | LocationServiceError::WorkspaceResolve(_)
         | LocationServiceError::WorkspaceLocator(_) => WorkspaceRevalidationReason::CandidateStale,
         _ => WorkspaceRevalidationReason::LocationUnavailable,
     }

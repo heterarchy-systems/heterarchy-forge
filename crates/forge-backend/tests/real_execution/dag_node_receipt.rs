@@ -1,24 +1,11 @@
 use super::*;
 use forge_control::{
-    AgentContextRequest, AgentExecutionAuthorityRequest, FileActivityScope,
-    SubmitExecutionForApproval,
+    AgentExecutionAuthorityRequest, FileActivityScope, SubmitExecutionForApproval,
 };
 use sha2::{Digest, Sha256};
 use std::time::Instant;
 
 const STDOUT: &str = "node receipt execution\n";
-
-fn scope_payload(fixture: &Fixture) -> Value {
-    json!({
-        "workspace_id": fixture.scope.workspace_id().into_uuid(),
-        "workspace_revision": fixture.scope.workspace_revision().get(),
-        "locator": {
-            "location_id": fixture.scope.locator().location_id().into_uuid(),
-            "expected_revision": fixture.scope.locator().expected_revision().get(),
-            "relative_root": fixture.scope.locator().relative_root().to_string_lossy(),
-        },
-    })
-}
 
 async fn post_command_with_request_id(
     address: SocketAddr,
@@ -39,28 +26,6 @@ async fn post_command_with_request_id(
         body.len()
     );
     super::exchange_json(address, &request).await
-}
-
-fn next_work_update_sequence(fixture: &Fixture) -> Result<i64, Box<dyn std::error::Error>> {
-    let context = fixture
-        .client
-        .agent_get_context(AgentContextRequest {
-            scope: fixture.scope.clone(),
-            activity_id: fixture.activity_id,
-            agent_id: fixture.agent_id,
-            now: timestamp_now()?,
-            focus_event_limit: AgentListLimit::DEFAULT,
-            work_update_limit: AgentListLimit::DEFAULT,
-        })?
-        .ok_or("fixture Agent context is missing")?;
-    context
-        .work_updates()
-        .iter()
-        .map(|update| update.sequence().get())
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or_else(|| "Agent work update sequence overflow".into())
 }
 
 fn install_test_rust_ci_capability(

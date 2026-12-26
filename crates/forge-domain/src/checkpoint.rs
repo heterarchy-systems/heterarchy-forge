@@ -57,7 +57,6 @@ pub struct GitObjectId([u8; SHA1_BYTES]);
 
 impl GitObjectId {
     pub const BYTE_LEN: usize = SHA1_BYTES;
-    pub const ENCODED_LEN: usize = SHA1_ENCODED_BYTES;
 
     pub const fn from_sha1_bytes(value: [u8; SHA1_BYTES]) -> Self {
         Self(value)
@@ -127,19 +126,6 @@ pub enum GitObjectIdParseError {
     UnsupportedFormat,
     #[error("Git object identifier must use canonical lower hexadecimal")]
     InvalidEncoding,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct GitBlobId(GitObjectId);
-
-impl GitBlobId {
-    pub const fn from_sha1_bytes(value: [u8; SHA1_BYTES]) -> Self {
-        Self(GitObjectId::from_sha1_bytes(value))
-    }
-
-    pub const fn object_id(self) -> GitObjectId {
-        self.0
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

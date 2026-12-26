@@ -151,7 +151,7 @@ fn snapshot_json(
     };
     let node_state = snapshot.node().map_or_else(
         || json!({"kind": "unknown", "reason": "historical_node_state_unavailable"}),
-        |node| json!({"kind": "found", "node": super::node_lifecycle_json(node, None)}),
+        |node| json!({"kind": "found", "node": super::dag_nodes::node_lifecycle_json(node, None)}),
     );
     let attempt = match receipt.execution_id() {
         Some(execution_id) => json!({

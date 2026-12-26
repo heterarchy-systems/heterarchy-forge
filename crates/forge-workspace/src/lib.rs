@@ -18,17 +18,10 @@ pub use canonical_verification::{
     VerificationFileChange, VerificationFileState, VerificationManifestEntry, VerificationPreimage,
 };
 pub use confinement::{
-    CapturedDiffSource, ConfinedFileRead, ConfinedFilesystemError, ConfinedWorkspace,
-    ConfinedWorkspaceWriteGuard, FilesystemOperation, HarnessDirectoryObservation,
-    MAX_DIFF_SOURCE_BYTES, MAX_FILE_PATH_COMPONENTS, MAX_FILE_READ_BYTES, MAX_HASHED_FILE_BYTES,
-    MAX_VERIFICATION_INPUT_MANIFEST_BYTES, MAX_WORKSPACE_HARNESS_AGENTS_ROOTS,
-    MAX_WORKSPACE_HARNESS_DIRECTORIES, MAX_WORKSPACE_HARNESS_DIRECTORY_SCAN_ENTRIES,
-    MAX_WORKSPACE_HARNESS_PATH_BYTES, MAX_WORKSPACE_HARNESS_PATH_COMPONENTS,
-    MAX_WORKSPACE_HARNESS_SCAN_ENTRIES, MAX_WORKSPACE_HARNESS_TREE_ENTRIES,
-    PublishedVerificationInput, StagedVerificationInput, VerificationInputError,
-    WorkspaceHarnessObservation, WorkspaceHarnessObservationError, WorkspaceHarnessTree,
-    WorkspaceHarnessTreeEntry, WorkspaceStateRemoval, inspect_workspace_harness_directories,
-    inspect_workspace_harness_tree,
+    ConfinedFileRead, ConfinedFilesystemError, ConfinedWorkspace, ConfinedWorkspaceWriteGuard,
+    FilesystemOperation, MAX_FILE_PATH_COMPONENTS, MAX_FILE_READ_BYTES, MAX_HASHED_FILE_BYTES,
+    MAX_VERIFICATION_INPUT_MANIFEST_BYTES, PublishedVerificationInput, StagedVerificationInput,
+    VerificationInputError, WorkspaceStateRemoval,
 };
 pub use dag_run_workspace::{
     DagRunCandidateAdmissionReceipt, DagRunCandidatePreparation,
@@ -46,16 +39,15 @@ pub use dag_run_workspace::{
     verify_dag_run_scoped_source_unchanged,
 };
 pub use diff_artifact::{
-    DIFF_REDACTION_POLICY_VERSION, DIFF_RENDERER_VERSION, DIFF_ZSTD_LEVEL,
     DiffArtifactDeleteStatus, DiffArtifactExpectation, DiffArtifactInventory,
     DiffArtifactOperation, DiffArtifactStore, DiffArtifactStoreError, MAX_DIFF_COMPRESSED_BYTES,
-    MAX_DIFF_RENDERED_BYTES, MAX_DIFF_SOURCE_LINES, diff_path_label,
+    MAX_DIFF_RENDERED_BYTES, diff_path_label,
 };
 pub use discovery::{
     WorkspaceCandidate, WorkspaceCandidateKey, WorkspaceCandidateKind, WorkspaceDiscovery,
     WorkspaceDiscoveryDisposition, WorkspaceDiscoveryError, WorkspaceDiscoveryObservation,
     WorkspaceDiscoveryReason, WorkspaceKeyResolveError, WorkspaceLocator, WorkspaceLocatorError,
-    WorkspaceResolveError, WorkspaceSelector, WorkspaceSelectorError, WorkspaceSignals,
+    WorkspaceSignals,
 };
 pub use git_safety::{CheckpointSide, FORGE_GIT_PROGRAM, GitCheckpointStore, GitSafetyError};
 pub use node_workspace::{

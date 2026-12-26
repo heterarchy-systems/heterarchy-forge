@@ -648,10 +648,6 @@ pub(super) fn validate_schema_shape(connection: &Connection) -> Result<(), Works
     validate_schema_shape_for_version(connection, WorkspaceSchemaShape::Current)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "Validating every owned v79 table/index/trigger keeps schema integrity explicit."
-)]
 pub(super) fn validate_schema_shape_for_version(
     connection: &Connection,
     shape: WorkspaceSchemaShape,

@@ -165,30 +165,6 @@ impl WorkspaceStore {
         Ok(result)
     }
 
-    /// Reconcile bounded Starting/Running Executions whose owning Activity
-    /// lease is expired at the observed time and has no attached
-    /// session-bound Agent participant.
-    ///
-    /// An attached session-bound participant blocks reconciliation even when the
-    /// Activity heartbeat is expired. Activities without any lease are also left
-    /// untouched this slice; only proven durable-authority expiry grants recovery
-    /// classification.
-    pub fn reconcile_expired_authority_executions(
-        &mut self,
-        observed_at: TimestampMillis,
-        limit: ExecutionListLimit,
-    ) -> Result<Vec<RegisteredExecution>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_executions::reconcile_expired_authority_executions(
-            &mut self.connection,
-            observed_at,
-            limit,
-        )?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
     /// Read one durable execution record by stable identity.
     pub fn get_execution(
         &self,
@@ -554,7 +530,6 @@ impl WorkspaceStore {
         Ok(result)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn approve_once(
         &mut self,
         approval_id: ApprovalRequestId,

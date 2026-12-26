@@ -1,14 +1,9 @@
 //! Exclusive serve fence for one Registry path.
 //!
-//! `forge-backend serve` is the canonical standalone owner of the Registry and
-//! its Workspaces. The fence is an advisory `flock` on a dedicated sidecar
-//! lock file (`<registry>.serve-lock`) held for the process lifetime: a second
-//! `serve` process fails closed at startup instead of silently sharing mutable
-//! execution authority. The fence deliberately never locks the Registry file
-//! itself — SQLite holds POSIX `fcntl` locks there, which conflict with
-//! `flock` on macOS. Legacy consumers from the desktop era do
-//! not participate in this fence, so coexistence stays intact while duplicate
-//! standalone ownership is prevented.
+//! An advisory `flock` on `<registry>.serve-lock` is held for the process
+//! lifetime, so a second `serve` fails closed at startup. The Registry file itself
+//! is never locked: SQLite holds POSIX `fcntl` locks there, which conflict with
+//! `flock` on macOS.
 
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};

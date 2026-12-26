@@ -944,9 +944,6 @@ const fn class_index(class: ServiceClass) -> usize {
 }
 
 #[cfg(test)]
-mod measurements;
-
-#[cfg(test)]
 mod tests {
     use std::sync::{Arc, Barrier, mpsc};
     use std::thread;

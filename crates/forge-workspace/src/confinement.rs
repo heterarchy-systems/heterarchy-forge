@@ -5,13 +5,13 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 #[cfg(not(target_os = "macos"))]
 use std::path::Component;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
 use forge_domain::{
-    CheckpointFileMode, FileByteCount, FileContentHash, FileEntryKind, FileMutationFailureCode,
-    FilePathState, WorkspaceRelativePath, WorkspaceRootFingerprint,
+    CheckpointFileMode, FileByteCount, FileContentHash, FileEntryKind, FilePathState,
+    WorkspaceRelativePath, WorkspaceRootFingerprint,
 };
 use rustix::fs::{
     AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, fstat, fsync, open, openat, statat,
@@ -23,17 +23,7 @@ use thiserror::Error;
 use crate::diff_artifact::{DiffArtifactStore, DiffArtifactStoreParts};
 use crate::{ExistingWorkspaceStateLayout, WorkspaceStateExclusiveGate};
 
-mod harness_presence;
 mod verification_input;
-pub use harness_presence::{
-    HarnessDirectoryObservation, MAX_WORKSPACE_HARNESS_AGENTS_ROOTS,
-    MAX_WORKSPACE_HARNESS_DIRECTORIES, MAX_WORKSPACE_HARNESS_DIRECTORY_SCAN_ENTRIES,
-    MAX_WORKSPACE_HARNESS_PATH_BYTES, MAX_WORKSPACE_HARNESS_PATH_COMPONENTS,
-    MAX_WORKSPACE_HARNESS_SCAN_ENTRIES, MAX_WORKSPACE_HARNESS_TREE_ENTRIES,
-    WorkspaceHarnessObservation, WorkspaceHarnessObservationError, WorkspaceHarnessTree,
-    WorkspaceHarnessTreeEntry, inspect_workspace_harness_directories,
-    inspect_workspace_harness_tree,
-};
 pub use verification_input::{
     MAX_VERIFICATION_INPUT_MANIFEST_BYTES, PublishedVerificationInput, StagedVerificationInput,
     VerificationInputError,
@@ -45,8 +35,6 @@ pub const MAX_FILE_PATH_COMPONENTS: usize = 128;
 pub const MAX_FILE_READ_BYTES: usize = 32 * 1024;
 /// Maximum existing target bytes hashed for CAS and recovery.
 pub const MAX_HASHED_FILE_BYTES: usize = 4 * 1024 * 1024;
-/// Maximum source bytes retained in memory for one human-review Diff side.
-pub const MAX_DIFF_SOURCE_BYTES: usize = 64 * 1024;
 
 const LOCK_RETRY_LIMIT: u32 = 1_000;
 const LOCK_OPEN_RETRY_LIMIT: u32 = 32;
@@ -105,62 +93,8 @@ impl ConfinedFileRead {
         self.hash
     }
 
-    pub const fn size(&self) -> FileByteCount {
-        self.size
-    }
-
     pub const fn mode(&self) -> CheckpointFileMode {
         self.mode
-    }
-}
-
-/// Bounded, ephemeral source captured for human-review Diff rendering.
-///
-/// These bytes never enter `SQLite`; rendering and deterministic redaction
-/// happen before a durable artifact is published.
-#[must_use]
-#[derive(Clone, PartialEq, Eq)]
-pub enum CapturedDiffSource {
-    Absent,
-    Text(String),
-    Binary { size: FileByteCount },
-    Oversized { size: FileByteCount },
-}
-
-impl std::fmt::Debug for CapturedDiffSource {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Absent => formatter.write_str("Absent"),
-            Self::Text(value) => formatter
-                .debug_struct("Text")
-                .field("bytes", &value.len())
-                .finish(),
-            Self::Binary { size } => formatter
-                .debug_struct("Binary")
-                .field("size", size)
-                .finish(),
-            Self::Oversized { size } => formatter
-                .debug_struct("Oversized")
-                .field("size", size)
-                .finish(),
-        }
-    }
-}
-
-impl CapturedDiffSource {
-    pub const fn text(&self) -> Option<&str> {
-        match self {
-            Self::Text(value) => Some(value.as_str()),
-            Self::Absent | Self::Binary { .. } | Self::Oversized { .. } => None,
-        }
-    }
-
-    pub const fn size(&self) -> FileByteCount {
-        match self {
-            Self::Absent => FileByteCount::new(0),
-            Self::Text(value) => FileByteCount::new(value.len() as u64),
-            Self::Binary { size } | Self::Oversized { size } => *size,
-        }
     }
 }
 
@@ -179,95 +113,6 @@ pub struct ConfinedWorkspace {
     root_identity: DirectoryIdentity,
     root_fingerprint: WorkspaceRootFingerprint,
     state_identity: DirectoryIdentity,
-}
-
-/// Read-only descriptor capability for Workspace observations that must not
-/// require Forge-owned state or confer mutation authority.
-///
-/// Unlike [`ConfinedWorkspace`], this capability intentionally does not open
-/// `.heterarchy-forge`. It nevertheless retains the same root descriptor and
-/// physical identity fencing so observational scans cannot escape through a
-/// pathname replacement or symlink race.
-pub(crate) struct WorkspaceObservationRoot {
-    workspace_root: PathBuf,
-    #[cfg(not(target_os = "macos"))]
-    filesystem_root: OwnedFd,
-    #[cfg(not(target_os = "macos"))]
-    root_components: Vec<OsString>,
-    root: OwnedFd,
-    root_identity: DirectoryIdentity,
-}
-
-impl WorkspaceObservationRoot {
-    pub(crate) fn open(
-        workspace_root: &Path,
-        expected_root_fingerprint: WorkspaceRootFingerprint,
-    ) -> Result<Self, ConfinedFilesystemError> {
-        if !workspace_root.is_absolute() {
-            return Err(ConfinedFilesystemError::WorkspaceUnavailable);
-        }
-        let workspace_root = workspace_root.to_path_buf();
-        #[cfg(not(target_os = "macos"))]
-        let filesystem_root = open(
-            Path::new("/"),
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|source| ConfinedFilesystemError::Syscall {
-            operation: FilesystemOperation::OpenFilesystemRoot,
-            committed: false,
-            source,
-        })?;
-        #[cfg(not(target_os = "macos"))]
-        let root_components = collect_absolute_components(&workspace_root)?;
-        #[cfg(target_os = "macos")]
-        let root = reopen_workspace_root(&workspace_root, false)?;
-        #[cfg(not(target_os = "macos"))]
-        let root = reopen_workspace_root(&filesystem_root, &root_components, false)?;
-        let root_identity = directory_identity(&root)?;
-        let observed_fingerprint = crate::root_fingerprint::observe_root_fingerprint_from_fd(
-            std::os::fd::AsFd::as_fd(&root),
-            &workspace_root,
-        )
-        .map_err(|_| ConfinedFilesystemError::WorkspaceUnavailable)?;
-        if observed_fingerprint != expected_root_fingerprint {
-            return Err(ConfinedFilesystemError::WorkspaceUnavailable);
-        }
-        Ok(Self {
-            workspace_root,
-            #[cfg(not(target_os = "macos"))]
-            filesystem_root,
-            #[cfg(not(target_os = "macos"))]
-            root_components,
-            root,
-            root_identity,
-        })
-    }
-
-    pub(crate) fn open_directory(
-        &self,
-        components: &[OsString],
-    ) -> Result<OwnedFd, ConfinedFilesystemError> {
-        walk_directories(&self.root, components, false)
-    }
-
-    pub(crate) fn ensure_directory_current(
-        &self,
-        components: &[OsString],
-        expected: DirectoryIdentity,
-    ) -> Result<(), ConfinedFilesystemError> {
-        let reopened = self.open_directory(components)?;
-        ensure_directory_identity(&reopened, expected, false)
-    }
-
-    pub(crate) fn ensure_root(&self) -> Result<(), ConfinedFilesystemError> {
-        ensure_directory_identity(&self.root, self.root_identity, false)?;
-        #[cfg(target_os = "macos")]
-        let reopened = reopen_workspace_root(&self.workspace_root, false)?;
-        #[cfg(not(target_os = "macos"))]
-        let reopened = reopen_workspace_root(&self.filesystem_root, &self.root_components, false)?;
-        ensure_directory_identity(&reopened, self.root_identity, false)
-    }
 }
 
 impl std::fmt::Debug for ConfinedWorkspace {
@@ -1338,17 +1183,10 @@ pub enum FilesystemOperation {
     SyncTemporary,
     PublishTemporary,
     CleanupTemporary,
-    DeleteLeaf,
-    MoveLeaf,
     SyncParent,
-    SyncMoveSourceParent,
-    SyncMoveDestinationParent,
     OpenDirectoryStream,
     ReadDirectory,
     InspectDirectoryEntry,
-    ReadSourceSlice,
-    ReadSourcePatch,
-    ReadSearchFile,
 }
 
 /// Typed failure from the descriptor-relative filesystem boundary.
@@ -1364,8 +1202,6 @@ pub enum ConfinedFilesystemError {
     WorkspaceRootTooDeep,
     #[error("protected Workspace path is inaccessible")]
     ProtectedPath,
-    #[error("generated or Forge-owned path is excluded from source operations")]
-    GeneratedPath,
     #[error("a symbolic link was rejected")]
     SymlinkRejected,
     #[error("an ancestor is not a directory")]
@@ -1381,8 +1217,6 @@ pub enum ConfinedFilesystemError {
     HardlinkRejected,
     #[error("the target was not found")]
     NotFound,
-    #[error("the target path already exists")]
-    PathConflict,
     #[error("the expected file content is stale")]
     StaleWrite,
     #[error("the Workspace path changed before the effect")]
@@ -1391,14 +1225,6 @@ pub enum ConfinedFilesystemError {
     CommittedPathChanged,
     #[error("the file contains {actual} bytes; maximum is {maximum}")]
     FileTooLarge { actual: usize, maximum: usize },
-    #[error("the replacement contains {actual} bytes; maximum is {maximum}")]
-    WriteTooLarge { actual: usize, maximum: usize },
-    #[error("file mutation payload does not match its operation")]
-    InvalidPayload,
-    #[error("exclusive atomic create is unsupported on this filesystem")]
-    AtomicCreateUnsupported,
-    #[error("exclusive atomic move is unsupported on this filesystem")]
-    AtomicMoveUnsupported,
     #[error("the bounded Forge-writer lock is busy")]
     LockBusy,
     #[error("Forge state removal exceeds its {maximum} entry bound")]
@@ -1407,8 +1233,6 @@ pub enum ConfinedFilesystemError {
     StateRemovalTooDeep { maximum: usize },
     #[error("the observed POST state does not match the requested mutation")]
     PostStateMismatch,
-    #[error("filesystem operation output has {actual} bytes; maximum is {maximum}")]
-    OutputTooLarge { actual: usize, maximum: usize },
     #[error("the filesystem effect committed but its POST state could not be confirmed")]
     CommittedObservationFailed,
     #[error("filesystem operation {operation:?} failed")]
@@ -1437,58 +1261,19 @@ impl ConfinedFilesystemError {
             | Self::TooManyComponents
             | Self::WorkspaceRootTooDeep
             | Self::ProtectedPath
-            | Self::GeneratedPath
             | Self::SymlinkRejected
             | Self::NonDirectoryAncestor
             | Self::NonRegularLeaf
             | Self::InvalidPathKind { .. }
             | Self::HardlinkRejected
             | Self::NotFound
-            | Self::PathConflict
             | Self::StaleWrite
             | Self::PathChanged
             | Self::FileTooLarge { .. }
-            | Self::WriteTooLarge { .. }
-            | Self::InvalidPayload
-            | Self::AtomicCreateUnsupported
-            | Self::AtomicMoveUnsupported
             | Self::LockBusy
             | Self::StateRemovalTooLarge { .. }
             | Self::StateRemovalTooDeep { .. }
-            | Self::PostStateMismatch
-            | Self::OutputTooLarge { .. } => false,
-        }
-    }
-
-    pub const fn failure_code(&self) -> FileMutationFailureCode {
-        match self {
-            Self::InvalidPath | Self::TooManyComponents => FileMutationFailureCode::InvalidPath,
-            Self::ProtectedPath | Self::GeneratedPath => FileMutationFailureCode::ProtectedPath,
-            Self::NotFound
-            | Self::PathConflict
-            | Self::PathChanged
-            | Self::CommittedPathChanged
-            | Self::CommittedObservationFailed
-            | Self::PostStateMismatch => FileMutationFailureCode::PathConflict,
-            Self::StaleWrite => FileMutationFailureCode::StaleWrite,
-            Self::FileTooLarge { .. }
-            | Self::WriteTooLarge { .. }
-            | Self::LockBusy
-            | Self::StateRemovalTooLarge { .. }
-            | Self::StateRemovalTooDeep { .. }
-            | Self::OutputTooLarge { .. } => FileMutationFailureCode::CapacityExceeded,
-            Self::WorkspaceUnavailable
-            | Self::WorkspaceRootTooDeep
-            | Self::SymlinkRejected
-            | Self::NonDirectoryAncestor
-            | Self::NonRegularLeaf
-            | Self::InvalidPathKind { .. }
-            | Self::HardlinkRejected
-            | Self::InvalidPayload
-            | Self::AtomicCreateUnsupported
-            | Self::AtomicMoveUnsupported
-            | Self::Syscall { .. }
-            | Self::StdIo { .. } => FileMutationFailureCode::IoFailure,
+            | Self::PostStateMismatch => false,
         }
     }
 
@@ -1667,12 +1452,5 @@ mod tests {
         fs::remove_dir_all(root)?;
         fs::remove_dir_all(outside)?;
         Ok(())
-    }
-
-    #[test]
-    fn captured_diff_source_is_secret_safe_in_debug() {
-        let source = CapturedDiffSource::Text("token = do-not-log\n".to_owned());
-        assert_eq!(source.text(), Some("token = do-not-log\n"));
-        assert!(!format!("{source:?}").contains("do-not-log"));
     }
 }

@@ -237,44 +237,8 @@ impl SealedDagNodeCandidate {
         self.activity_id
     }
 
-    pub const fn goal_id(&self) -> GoalId {
-        self.goal_id
-    }
-
-    pub const fn goal_created_at(&self) -> TimestampMillis {
-        self.goal_created_at
-    }
-
-    pub const fn goal_revision(&self) -> GoalRevision {
-        self.goal_revision
-    }
-
-    pub const fn dag_revision(&self) -> DagRevisionNumber {
-        self.dag_revision
-    }
-
-    pub const fn node_id(&self) -> DagNodeId {
-        self.node_id
-    }
-
-    pub const fn node_created_at(&self) -> TimestampMillis {
-        self.node_created_at
-    }
-
-    pub const fn node_revision(&self) -> DagNodeRevision {
-        self.node_revision
-    }
-
-    pub const fn completion_request_id(&self) -> Uuid {
-        self.completion_request_id
-    }
-
     pub const fn execution_id(&self) -> ExecutionId {
         self.execution_id
-    }
-
-    pub const fn provider_snapshot_id(&self) -> Option<Uuid> {
-        self.provider_snapshot_id
     }
 
     pub const fn declaration_version(&self) -> u16 {
@@ -287,30 +251,6 @@ impl SealedDagNodeCandidate {
 
     pub fn catalog_fingerprint(&self) -> &ProjectCommandCatalogFingerprint {
         &self.catalog_fingerprint
-    }
-
-    pub fn read_paths(&self) -> &[WorkspaceRelativePath] {
-        &self.read_paths
-    }
-
-    pub fn write_paths(&self) -> &[WorkspaceRelativePath] {
-        &self.write_paths
-    }
-
-    pub fn input_commit_oid(&self) -> &str {
-        &self.input_commit_oid
-    }
-
-    pub fn candidate_commit_oid(&self) -> &str {
-        &self.candidate_commit_oid
-    }
-
-    pub fn input_tree_blake3(&self) -> &str {
-        &self.input_tree_blake3
-    }
-
-    pub const fn input_file_count(&self) -> u64 {
-        self.input_file_count
     }
 
     pub fn candidate_tree_blake3(&self) -> &str {
@@ -349,18 +289,6 @@ impl SealedDagNodeCandidateInput {
 
     pub const fn candidate(&self) -> &SealedDagNodeCandidate {
         &self.candidate
-    }
-
-    pub const fn input(&self) -> &PublishedVerificationInput {
-        &self.input
-    }
-
-    pub const fn scope(&self) -> &ResolvedWorkspaceScope {
-        &self.scope
-    }
-
-    pub const fn activity_id(&self) -> ActivityId {
-        self.activity_id
     }
 
     pub fn into_parts(

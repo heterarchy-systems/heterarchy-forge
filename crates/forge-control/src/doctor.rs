@@ -4,14 +4,6 @@
 //! Location/Workspace scope and revalidates the Workspace root around that
 //! observation. This module never opens a write store or reconciles state.
 
-mod workspace_identity;
-
-pub use workspace_identity::{
-    WORKSPACE_IDENTITY_DOCTOR_MAX_LOCATIONS, WorkspaceIdentityDoctorOutcome,
-    WorkspaceIdentityDoctorReport, WorkspaceIdentityDuplicateFinding,
-    WorkspaceLocationMismatchFinding,
-};
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use forge_domain::{
@@ -163,18 +155,6 @@ pub struct WorkspaceDiffArtifactDoctorReport {
 impl WorkspaceDiffArtifactDoctorReport {
     pub fn findings(&self) -> &[WorkspaceDiffArtifactFinding] {
         &self.findings
-    }
-
-    pub const fn database_truncated(&self) -> bool {
-        self.database_truncated
-    }
-
-    pub const fn filesystem_truncated(&self) -> bool {
-        self.filesystem_truncated
-    }
-
-    pub const fn findings_truncated(&self) -> bool {
-        self.findings_truncated
     }
 
     pub const fn is_complete(&self) -> bool {
@@ -547,10 +527,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::filesystem::{
-        FileActivityScope,
-        source_write_test_support::{seed_applied_file_diff, seed_source_write_authority},
-    };
+    use crate::filesystem::{FileActivityScope, source_write_test_support::seed_applied_file_diff};
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(1);
 
@@ -871,27 +848,16 @@ mod tests {
             runtime_instance_id: runtime_id,
             observed_at: timestamp(20)?,
         };
-        let write_authority = seed_source_write_authority(
-            &fixture.control,
-            &fixture.scope,
-            &crate::filesystem::source_write_test_support::SourceWriteTestRequest::new(
-                activity_id,
-                activity_scope.observed_at,
-                0xD0C7_F100,
-                &["doctor-diff.txt"],
-            ),
-        )?;
         let change_set_id = ChangeSetId::from_uuid(Uuid::from_u128(0xF102));
         assert!(activity.activity().is_some());
-        let _record = seed_applied_file_diff(
+        seed_applied_file_diff(
             &fixture.control,
             &fixture.scope,
             activity_scope,
             None,
-            write_authority,
             change_set_id,
             FileMutationId::from_uuid(Uuid::from_u128(0xF103)),
-            WorkspaceRelativePath::new("doctor-diff.txt".into())?,
+            &WorkspaceRelativePath::new("doctor-diff.txt".into())?,
             b"doctor diff\n",
         )?;
         let diff_id = DiffId::for_change_set(change_set_id);

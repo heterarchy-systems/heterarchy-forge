@@ -1681,10 +1681,9 @@ mod tests {
     use super::{
         BoundedReadError, MAX_DOCTOR_OUTPUT_BYTES, capture_process, capture_process_until,
         cargo_command_arguments, is_lowercase_sha256, is_safe_relative_path,
-        pinned_cargo_arguments, read_bounded, read_capped, toml_at,
-        validate_harness_manifest_fields, verification_temp_config_for,
-        verify_forge_local_asset_not_shared_manifested, verify_forge_persistence_manifests,
-        workspace_member_manifest_paths,
+        pinned_cargo_arguments, read_bounded, read_capped, validate_harness_manifest_fields,
+        verification_temp_config_for, verify_forge_local_asset_not_shared_manifested,
+        verify_forge_persistence_manifests, workspace_member_manifest_paths,
     };
     use crate::test_support::WorkspaceRootFixtures;
     use serde_json::json;
@@ -1950,14 +1949,6 @@ mod tests {
     }
 
     #[test]
-    fn outer_rust_ci_notice_identifies_partial_coverage() {
-        assert!(super::OUTER_RUST_CI_PROFILE_NOTICE.contains("PARTIAL"));
-        assert!(super::OUTER_RUST_CI_PROFILE_NOTICE.contains("outer Rust CI sandbox"));
-        assert!(super::OUTER_RUST_CI_PROFILE_NOTICE.contains("sandbox/process/loopback"));
-        assert!(super::OUTER_RUST_CI_PROFILE_NOTICE.contains("Canonical host CI remains required"));
-    }
-
-    #[test]
     fn bounded_reader_rejects_oversized_text_without_unbounded_storage() {
         let result = read_bounded(Cursor::new(vec![b'x'; 9]), 8);
         assert!(matches!(
@@ -1984,20 +1975,6 @@ mod tests {
         assert_eq!(capture.total, 9);
         assert_eq!(capture.bytes.len(), 9);
         assert_eq!(consumed.load(Ordering::Relaxed), 9);
-        Ok(())
-    }
-
-    #[test]
-    fn manifest_lint_opt_in_is_parsed_semantically() -> Result<(), String> {
-        let manifest = toml::from_str::<TomlValue>("[lints]\nworkspace = true\n")
-            .map_err(|error| error.to_string())?;
-        assert_eq!(
-            toml_at(&manifest, &["lints", "workspace"]).and_then(TomlValue::as_bool),
-            Some(true)
-        );
-        let unrelated = toml::from_str::<TomlValue>("[lints.rust]\nunsafe_code = \"forbid\"\n")
-            .map_err(|error| error.to_string())?;
-        assert!(toml_at(&unrelated, &["lints", "workspace"]).is_none());
         Ok(())
     }
 

@@ -69,14 +69,6 @@ impl LocationRemovalRequest {
             } => *expected_revision,
         }
     }
-
-    pub const fn mode(&self) -> WorkspaceRemovalMode {
-        match self {
-            Self::ListOnly { .. } => WorkspaceRemovalMode::ListOnly,
-            Self::DeleteState { .. } => WorkspaceRemovalMode::DeleteState,
-            Self::PurgeMissing { .. } => WorkspaceRemovalMode::PurgeMissing,
-        }
-    }
 }
 
 /// Read-only current observation used to form a checked removal request.
@@ -92,7 +84,6 @@ pub struct LocationRemovalProbe {
 pub enum WorkspaceRemovalMode {
     ListOnly,
     DeleteState,
-    PurgeMissing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,7 +158,6 @@ pub fn remove_workspace<R: LocationRepository>(
             cleanup: WorkspaceRemovalCleanup::ListingOnly,
         }),
         WorkspaceRemovalMode::DeleteState => remove_state(service, &current, observed_at, None),
-        WorkspaceRemovalMode::PurgeMissing => purge_missing_location_row(service, &current),
     }
 }
 

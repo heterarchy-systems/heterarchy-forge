@@ -17,8 +17,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use thiserror::Error;
 
-use crate::{ExistingWorkspaceStateLayout, WorkspaceStateLayout};
-
 /// Maximum regular-file size permitted in a canonical verification slot (64 MiB).
 /// Matches Wave 1 `dag_git_store::MAX_HASHED_FILE_BYTES`.
 pub const MAX_VERIFICATION_SLOT_FILE_BYTES: u64 = crate::dag_git_store::MAX_HASHED_FILE_BYTES;
@@ -96,20 +94,6 @@ pub struct VerificationManifestEntry {
     byte_len: u64,
 }
 
-impl VerificationManifestEntry {
-    pub fn blake3_hex(&self) -> &str {
-        &self.blake3_hex
-    }
-
-    pub const fn executable(&self) -> bool {
-        self.executable
-    }
-
-    pub const fn byte_len(&self) -> u64 {
-        self.byte_len
-    }
-}
-
 /// Exact pre-apply file state recorded by [`CanonicalVerificationWorktree::capture_preimage`].
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,32 +146,12 @@ pub struct VerificationPreimage {
     had_root_target: bool,
 }
 
-impl VerificationPreimage {
-    pub fn slot_root(&self) -> &Path {
-        &self.slot_root
-    }
-
-    pub fn entries(&self) -> &BTreeMap<String, VerificationFileState> {
-        &self.entries
-    }
-
-    pub fn state_of(&self, path: &str) -> Option<&VerificationFileState> {
-        self.entries.get(path)
-    }
-
-    pub const fn had_root_target(&self) -> bool {
-        self.had_root_target
-    }
-}
-
 /// Fixed-path per-workspace verification worktree slot with deterministic
 /// baseline sync and atomic preimage rollback.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalVerificationWorktree {
     slot_root: PathBuf,
-    baseline_entries: BTreeMap<String, VerificationManifestEntry>,
-    baseline_tree_blake3: String,
 }
 
 impl CanonicalVerificationWorktree {
@@ -237,50 +201,9 @@ impl CanonicalVerificationWorktree {
 
         prune_stale_empty_dirs(&canonical_slot, &canonical_source)?;
 
-        let baseline_tree_blake3 = compute_tree_blake3(&source_manifest);
         Ok(Self {
             slot_root: canonical_slot,
-            baseline_entries: source_manifest,
-            baseline_tree_blake3,
         })
-    }
-
-    /// Synchronize a workspace's baseline directly into its fixed canonical
-    /// verification slot directory from [`WorkspaceStateLayout`].
-    pub fn prepare_from_layout(
-        layout: &WorkspaceStateLayout,
-    ) -> Result<Self, CanonicalVerificationError> {
-        Self::prepare_from_baseline(
-            layout.workspace_root(),
-            &layout.canonical_verification_worktree_dir(),
-        )
-    }
-
-    /// Synchronize a workspace's baseline directly into its fixed canonical
-    /// verification slot directory from [`ExistingWorkspaceStateLayout`].
-    pub fn prepare_from_existing_layout(
-        layout: &ExistingWorkspaceStateLayout,
-    ) -> Result<Self, CanonicalVerificationError> {
-        Self::prepare_from_baseline(
-            layout.workspace_root(),
-            &layout.canonical_verification_worktree_dir(),
-        )
-    }
-
-    pub fn slot_root(&self) -> &Path {
-        &self.slot_root
-    }
-
-    pub fn baseline_tree_blake3(&self) -> &str {
-        &self.baseline_tree_blake3
-    }
-
-    pub fn baseline_file_count(&self) -> usize {
-        self.baseline_entries.len()
-    }
-
-    pub fn baseline_entries(&self) -> &BTreeMap<String, VerificationManifestEntry> {
-        &self.baseline_entries
     }
 
     /// Capture exact pre-apply state (`Absent` vs `Present { bytes, executable }`)
@@ -606,63 +529,6 @@ impl CanonicalVerificationWorktree {
         }
 
         Ok(())
-    }
-
-    /// Inspect an external candidate output directory, failing closed if a
-    /// scratch root `target` entry exists or if any entry violates the Wave 1
-    /// symlink/hardlink/cross-device/size rules, and compute the exact diff
-    /// against the current slot contents.
-    pub fn collect_candidate_changes_from_dir(
-        &self,
-        candidate_dir: &Path,
-    ) -> Result<Vec<VerificationFileChange>, CanonicalVerificationError> {
-        let canonical_candidate = validate_and_canonicalize_source_root(candidate_dir)?;
-        Self::verify_no_candidate_scratch_target(&canonical_candidate)?;
-
-        let current_slot = scan_tree_entries_checked(&self.slot_root)?;
-        let candidate_entries = scan_tree_entries_checked(&canonical_candidate)?;
-
-        let mut changes = Vec::new();
-        for slot_path in current_slot.keys() {
-            if !candidate_entries.contains_key(slot_path) {
-                changes.push(VerificationFileChange::Delete {
-                    path: slot_path.clone(),
-                });
-            }
-        }
-        for (rel_path, cand_entry) in &candidate_entries {
-            if current_slot.get(rel_path) != Some(cand_entry) {
-                let bytes =
-                    read_regular_file_bounded(&canonical_candidate.join(rel_path), rel_path)?;
-                changes.push(VerificationFileChange::Write {
-                    path: rel_path.clone(),
-                    bytes,
-                    executable: cand_entry.executable,
-                });
-            }
-        }
-        Ok(changes)
-    }
-
-    /// Verify that an external candidate directory did not materialize a root
-    /// scratch `target` entry (directory, file, or symlink).
-    pub fn verify_no_candidate_scratch_target(
-        candidate_dir: &Path,
-    ) -> Result<(), CanonicalVerificationError> {
-        let scratch_target = candidate_dir.join("target");
-        if scratch_target.symlink_metadata().is_ok() {
-            return Err(CanonicalVerificationError::ScratchTargetDetected {
-                path: scratch_target,
-            });
-        }
-        Ok(())
-    }
-
-    /// Compute the deterministic BLAKE3 manifest digest of the slot's current
-    /// non-reserved files (matching [`Self::baseline_tree_blake3`] when clean).
-    pub fn compute_current_tree_blake3(&self) -> Result<String, CanonicalVerificationError> {
-        let entries = scan_tree_entries_checked(&self.slot_root)?;
-        Ok(compute_tree_blake3(&entries))
     }
 }
 
@@ -1062,21 +928,6 @@ fn read_regular_file_bounded(
     Ok(bytes)
 }
 
-fn compute_tree_blake3(entries: &BTreeMap<String, VerificationManifestEntry>) -> String {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"heterarchy-forge.canonical-verification-tree.v1\0");
-    for (rel_path, entry) in entries {
-        let mode_label: &[u8] = if entry.executable { b"0755" } else { b"0644" };
-        hasher.update(mode_label);
-        hasher.update(b"\t");
-        hasher.update(entry.blake3_hex.as_bytes());
-        hasher.update(b"\t");
-        hasher.update(rel_path.as_bytes());
-        hasher.update(b"\n");
-    }
-    hasher.finalize().to_hex().to_string()
-}
-
 fn ensure_no_symlink_ancestors(
     root: &Path,
     rel_path: &str,
@@ -1403,30 +1254,36 @@ mod tests {
         Ok(())
     }
 
+    fn tree_entries(
+        slot: &CanonicalVerificationWorktree,
+    ) -> Result<BTreeMap<String, VerificationManifestEntry>, CanonicalVerificationError> {
+        scan_tree_entries_checked(&slot.slot_root)
+    }
+
     fn assert_baseline_files(slot: &CanonicalVerificationWorktree) -> Result<(), io::Error> {
         assert_eq!(
-            fs::read(slot.slot_root().join("src/lib.rs"))?,
+            fs::read(slot.slot_root.join("src/lib.rs"))?,
             b"pub fn answer() -> u32 { 41 }\n"
         );
         assert_eq!(
-            fs::read(slot.slot_root().join("scripts/verify.sh"))?,
+            fs::read(slot.slot_root.join("scripts/verify.sh"))?,
             b"#!/bin/sh\necho baseline\n"
         );
         assert_ne!(
-            fs::metadata(slot.slot_root().join("scripts/verify.sh"))?
+            fs::metadata(slot.slot_root.join("scripts/verify.sh"))?
                 .permissions()
                 .mode()
                 & 0o111,
             0
         );
         assert_eq!(
-            fs::read(slot.slot_root().join("src/obsolete.rs"))?,
+            fs::read(slot.slot_root.join("src/obsolete.rs"))?,
             b"pub const OLD: u8 = 1;\n"
         );
-        assert!(!slot.slot_root().join("src/cand_a").exists());
-        assert!(!slot.slot_root().join("src/cand_b").exists());
-        assert!(slot.slot_root().join("keep_empty").is_dir());
-        assert!(!slot.slot_root().join("keep_empty/from_a.txt").exists());
+        assert!(!slot.slot_root.join("src/cand_a").exists());
+        assert!(!slot.slot_root.join("src/cand_b").exists());
+        assert!(slot.slot_root.join("keep_empty").is_dir());
+        assert!(!slot.slot_root.join("keep_empty/from_a.txt").exists());
         Ok(())
     }
 
@@ -1439,10 +1296,9 @@ mod tests {
         seed_rollback_baseline(&source_root)?;
 
         let slot = CanonicalVerificationWorktree::prepare_from_baseline(&source_root, &slot_root)?;
-        fs::create_dir_all(slot.slot_root().join("keep_empty"))?;
-        let baseline_digest = slot.baseline_tree_blake3().to_owned();
-        assert_eq!(slot.baseline_file_count(), 3);
-        assert_eq!(slot.compute_current_tree_blake3()?, baseline_digest);
+        fs::create_dir_all(slot.slot_root.join("keep_empty"))?;
+        let baseline_entries = tree_entries(&slot)?;
+        assert_eq!(baseline_entries.len(), 3);
 
         let candidate_a = vec![
             VerificationFileChange::write(
@@ -1476,22 +1332,22 @@ mod tests {
 
         let preimage = slot.capture_preimage_for_changes(&combined_batch)?;
         assert_eq!(
-            preimage.state_of("scripts/verify.sh"),
+            preimage.entries.get("scripts/verify.sh"),
             Some(&VerificationFileState::Present {
                 bytes: b"#!/bin/sh\necho baseline\n".to_vec(),
                 executable: true,
             })
         );
         assert_eq!(
-            preimage.state_of("src/cand_b/deep/nested/file_b.rs"),
+            preimage.entries.get("src/cand_b/deep/nested/file_b.rs"),
             Some(&VerificationFileState::Absent)
         );
 
         slot.apply_candidate_changes(&combined_batch)?;
-        assert_ne!(slot.compute_current_tree_blake3()?, baseline_digest);
-        assert!(!slot.slot_root().join("src/obsolete.rs").exists());
+        assert_ne!(tree_entries(&slot)?, baseline_entries);
+        assert!(!slot.slot_root.join("src/obsolete.rs").exists());
         assert_eq!(
-            fs::metadata(slot.slot_root().join("scripts/verify.sh"))?
+            fs::metadata(slot.slot_root.join("scripts/verify.sh"))?
                 .permissions()
                 .mode()
                 & 0o111,
@@ -1500,33 +1356,30 @@ mod tests {
 
         // Candidate B fails -> atomic rollback restores exact baseline and is idempotent.
         slot.rollback_to_preimage(&preimage)?;
-        assert_eq!(slot.compute_current_tree_blake3()?, baseline_digest);
+        assert_eq!(tree_entries(&slot)?, baseline_entries);
         assert_baseline_files(&slot)?;
         slot.rollback_to_preimage(&preimage)?;
-        assert_eq!(slot.compute_current_tree_blake3()?, baseline_digest);
+        assert_eq!(tree_entries(&slot)?, baseline_entries);
 
         // Fallback re-apply of Candidate A alone matches independent baseline + A byte-for-byte.
         let preimage_a = slot.capture_preimage_for_changes(&candidate_a)?;
         slot.apply_candidate_changes(&candidate_a)?;
-        assert!(!slot.slot_root().join("src/cand_b").exists());
+        assert!(!slot.slot_root.join("src/cand_b").exists());
         let expected_slot_root = sandbox.path().join("expected-slot-a");
         let expected_slot = CanonicalVerificationWorktree::prepare_from_baseline(
             &source_root,
             &expected_slot_root,
         )?;
         expected_slot.apply_candidate_changes(&candidate_a)?;
-        assert_eq!(
-            slot.compute_current_tree_blake3()?,
-            expected_slot.compute_current_tree_blake3()?
-        );
+        assert_eq!(tree_entries(&slot)?, tree_entries(&expected_slot)?);
 
         slot.rollback_to_preimage(&preimage_a)?;
-        assert_eq!(slot.compute_current_tree_blake3()?, baseline_digest);
+        assert_eq!(tree_entries(&slot)?, baseline_entries);
         Ok(())
     }
 
     #[test]
-    fn layout_slot_accessor_and_prepare_preserve_reserved_caches_and_unchanged_inodes()
+    fn prepare_preserves_reserved_caches_and_unchanged_inodes()
     -> Result<(), Box<dyn std::error::Error>> {
         let sandbox = TestDirGuard::new("layout-slot")?;
         let workspace_root = sandbox.path().join("repo");
@@ -1538,19 +1391,15 @@ mod tests {
             b"src-cache",
         )?;
 
-        let layout = WorkspaceStateLayout::initialize(&workspace_root)?;
-        let slot_dir = layout.canonical_verification_worktree_dir();
-        assert_eq!(slot_dir, layout.state_root().join("verification-worktree"));
-        let existing = WorkspaceStateLayout::inspect_existing(&workspace_root)?
-            .ok_or("expected initialized state layout")?;
-        assert_eq!(existing.canonical_verification_worktree_dir(), slot_dir);
+        let slot_dir = sandbox.path().join("slot");
 
         // Pre-seed a build cache inside the fixed slot's reserved `target/` root.
         fs::create_dir_all(slot_dir.join("target/debug"))?;
         fs::write(slot_dir.join("target/debug/cached.rmeta"), b"warm-cache")?;
 
-        let first = CanonicalVerificationWorktree::prepare_from_layout(&layout)?;
-        assert_eq!(first.baseline_file_count(), 1);
+        let first =
+            CanonicalVerificationWorktree::prepare_from_baseline(&workspace_root, &slot_dir)?;
+        assert_eq!(tree_entries(&first)?.len(), 1);
         assert_eq!(
             fs::read(slot_dir.join("target/debug/cached.rmeta"))?,
             b"warm-cache"
@@ -1562,8 +1411,9 @@ mod tests {
         let first_ino = fs::metadata(slot_dir.join("src/main.rs"))?.ino();
 
         // Re-preparing with unchanged baseline must not rewrite unchanged files.
-        let second = CanonicalVerificationWorktree::prepare_from_existing_layout(&existing)?;
-        assert_eq!(second.baseline_tree_blake3(), first.baseline_tree_blake3());
+        let second =
+            CanonicalVerificationWorktree::prepare_from_baseline(&workspace_root, &slot_dir)?;
+        assert_eq!(tree_entries(&second)?, tree_entries(&first)?);
         #[cfg(unix)]
         assert_eq!(fs::metadata(slot_dir.join("src/main.rs"))?.ino(), first_ino);
         Ok(())
@@ -1626,24 +1476,17 @@ mod tests {
             b"mutated\n".to_vec(),
             false,
         )])?;
-        fs::create_dir_all(slot.slot_root().join("target/debug"))?;
-        fs::write(slot.slot_root().join("target/debug/leak.o"), b"leak")?;
+        fs::create_dir_all(slot.slot_root.join("target/debug"))?;
+        fs::write(slot.slot_root.join("target/debug/leak.o"), b"leak")?;
         assert!(matches!(
             slot.rollback_to_preimage(&preimage),
             Err(CanonicalVerificationError::ScratchTargetDetected { .. })
         ));
         assert_eq!(
-            fs::read(slot.slot_root().join("src/clean.rs"))?,
+            fs::read(slot.slot_root.join("src/clean.rs"))?,
             b"pub const OK: u8 = 1;\n"
         );
-        assert!(!slot.slot_root().join("target").exists());
-
-        let candidate_dir = sandbox.path().join("external-candidate");
-        fs::create_dir_all(candidate_dir.join("target"))?;
-        assert!(matches!(
-            slot.collect_candidate_changes_from_dir(&candidate_dir),
-            Err(CanonicalVerificationError::ScratchTargetDetected { .. })
-        ));
+        assert!(!slot.slot_root.join("target").exists());
         Ok(())
     }
 

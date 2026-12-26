@@ -833,10 +833,6 @@ async fn assert_detach_readback(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(
-    clippy::too_many_lines,
-    reason = "The ordered HTTP proof keeps native readback and each lifecycle fence visible."
-)]
 async fn binding_lifecycle_http_proves_delegate_reserve_activate_and_detach()
 -> Result<(), Box<dyn std::error::Error>> {
     let running = HttpBindingFixture::start().await?;

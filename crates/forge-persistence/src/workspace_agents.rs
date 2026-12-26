@@ -1689,10 +1689,6 @@ pub enum AgentStoreError {
     Events(#[from] AgentEventStoreError),
     #[error("Agent instance identity conflicts with the existing row")]
     IdentityConflict,
-    #[error("Agent session is already attached to another instance in this Activity")]
-    SessionAttachmentConflict,
-    #[error("Agent session principal conflicts with the existing attachment")]
-    SessionPrincipalConflict,
     #[error("Agent session binding is missing")]
     SessionBindingConflict,
     #[error("Authenticated principal conflicts with the Agent attachment")]
@@ -1705,10 +1701,6 @@ pub enum AgentStoreError {
     AgentDetached(AgentInstanceId),
     #[error("Current Coordinator Agent {0} must use an explicit handoff before detaching")]
     CurrentCoordinatorCannotDetach(AgentInstanceId),
-    #[error("Agent {0} has an active Writer Lease")]
-    ActiveWriterLease(AgentInstanceId),
-    #[error("Agent {0} has an active execution")]
-    ActiveExecution(AgentInstanceId),
     #[error("Activity {0} was not found")]
     ActivityNotFound(ActivityId),
     #[error("Activity {0} is not Open")]

@@ -53,16 +53,8 @@ pub struct GoalEvidenceRecord {
 }
 
 impl GoalEvidenceRecord {
-    pub const fn goal_id(&self) -> GoalId {
-        self.goal_id
-    }
-
     pub const fn evidence(&self) -> GoalEvidenceRef {
         self.evidence
-    }
-
-    pub const fn associated_at(&self) -> TimestampMillis {
-        self.associated_at
     }
 }
 
@@ -97,10 +89,6 @@ impl GoalCompletionReceipt {
 
     pub const fn review_id(&self) -> Uuid {
         self.review_id
-    }
-
-    pub const fn goal_id(&self) -> GoalId {
-        self.goal_id
     }
 }
 
@@ -936,7 +924,6 @@ fn decode_raw_goal_values(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn validate_completion_review_link(
     goal_id: GoalId,
     state: i64,

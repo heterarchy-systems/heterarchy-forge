@@ -474,11 +474,6 @@ impl EvaluationManifestProposal {
     pub const fn digest(&self) -> EvaluationDigest {
         self.digest
     }
-
-    /// Validate a digest read from durable state against the canonical payload.
-    pub fn validates_digest(&self, digest: EvaluationDigest) -> bool {
-        self.digest == digest
-    }
 }
 
 #[must_use]

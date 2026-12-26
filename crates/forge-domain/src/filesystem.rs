@@ -6,11 +6,6 @@ use std::str::FromStr;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{
-    ActivityId, ActivityLeaseRevision, RuntimeInstanceId, TimestampMillis, WorkspaceId,
-    WorkspaceRevision,
-};
-
 /// Maximum native-byte length accepted for one Workspace-relative path.
 pub const MAX_WORKSPACE_RELATIVE_PATH_BYTES: usize = 4_096;
 
@@ -60,62 +55,34 @@ uuid_identity!(
     "invalid file mutation UUID"
 );
 
-macro_rules! positive_revision {
-    ($name:ident, $error:ident, $invalid:literal, $overflow:literal) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name(i64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChangeSetRevision(i64);
 
-        impl $name {
-            pub const INITIAL: Self = Self(1);
-
-            pub const fn new(value: i64) -> Result<Self, $error> {
-                if value < 1 {
-                    Err($error::Invalid { actual: value })
-                } else {
-                    Ok(Self(value))
-                }
-            }
-
-            pub const fn get(self) -> i64 {
-                self.0
-            }
-
-            pub const fn checked_next(self) -> Result<Self, $error> {
-                match self.0.checked_add(1) {
-                    Some(value) => Ok(Self(value)),
-                    None => Err($error::Overflow { current: self.0 }),
-                }
-            }
+impl ChangeSetRevision {
+    pub const fn new(value: i64) -> Result<Self, ChangeSetRevisionError> {
+        if value < 1 {
+            Err(ChangeSetRevisionError::Invalid { actual: value })
+        } else {
+            Ok(Self(value))
         }
+    }
 
-        impl fmt::Display for $name {
-            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.0.fmt(formatter)
-            }
-        }
-
-        #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-        pub enum $error {
-            #[error($invalid)]
-            Invalid { actual: i64 },
-            #[error($overflow)]
-            Overflow { current: i64 },
-        }
-    };
+    pub const fn get(self) -> i64 {
+        self.0
+    }
 }
 
-positive_revision!(
-    ChangeSetRevision,
-    ChangeSetRevisionError,
-    "ChangeSet revision must be at least 1, got {actual}",
-    "ChangeSet revision overflowed at {current}"
-);
-positive_revision!(
-    FileMutationRevision,
-    FileMutationRevisionError,
-    "file mutation revision must be at least 1, got {actual}",
-    "file mutation revision overflowed at {current}"
-);
+impl fmt::Display for ChangeSetRevision {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeSetRevisionError {
+    #[error("ChangeSet revision must be at least 1, got {actual}")]
+    Invalid { actual: i64 },
+}
 
 /// Collision-resistant content digest used for file CAS and evidence linkage.
 ///
@@ -244,10 +211,6 @@ impl WorkspaceRelativePath {
         &self.0
     }
 
-    pub fn into_path_buf(self) -> PathBuf {
-        self.0
-    }
-
     pub fn components(&self) -> impl Iterator<Item = &OsStr> {
         self.0.components().filter_map(|component| match component {
             Component::Normal(value) => Some(value),
@@ -306,21 +269,6 @@ impl FilePathState {
     }
 }
 
-/// Requested file effect. Patching/move remain separate future operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FileMutationKind {
-    Create,
-    Replace,
-    Delete,
-}
-
-/// Compare-and-set precondition for one file effect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FilePrecondition {
-    Absent,
-    Matches(FileContentHash),
-}
-
 /// Durable lifecycle of one `ChangeSet`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChangeSetState {
@@ -340,312 +288,6 @@ pub enum FileMutationFailureCode {
     CapacityExceeded,
     IoFailure,
 }
-
-/// Identity and durable attribution for one `ChangeSet`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ChangeSetAttribution {
-    id: ChangeSetId,
-    workspace_id: WorkspaceId,
-    workspace_revision: WorkspaceRevision,
-    activity_id: ActivityId,
-    runtime_instance_id: RuntimeInstanceId,
-    activity_lease_revision: ActivityLeaseRevision,
-}
-
-impl ChangeSetAttribution {
-    pub const fn new(
-        id: ChangeSetId,
-        workspace_id: WorkspaceId,
-        workspace_revision: WorkspaceRevision,
-        activity_id: ActivityId,
-        runtime_instance_id: RuntimeInstanceId,
-        activity_lease_revision: ActivityLeaseRevision,
-    ) -> Self {
-        Self {
-            id,
-            workspace_id,
-            workspace_revision,
-            activity_id,
-            runtime_instance_id,
-            activity_lease_revision,
-        }
-    }
-
-    pub const fn id(self) -> ChangeSetId {
-        self.id
-    }
-
-    pub const fn workspace_id(self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn workspace_revision(self) -> WorkspaceRevision {
-        self.workspace_revision
-    }
-
-    pub const fn activity_id(self) -> ActivityId {
-        self.activity_id
-    }
-
-    pub const fn runtime_instance_id(self) -> RuntimeInstanceId {
-        self.runtime_instance_id
-    }
-
-    pub const fn activity_lease_revision(self) -> ActivityLeaseRevision {
-        self.activity_lease_revision
-    }
-}
-
-/// Creation and update observations for one durable `ChangeSet`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ChangeSetTimestamps {
-    created_at: TimestampMillis,
-    updated_at: TimestampMillis,
-}
-
-impl ChangeSetTimestamps {
-    pub const fn new(created_at: TimestampMillis, updated_at: TimestampMillis) -> Self {
-        Self {
-            created_at,
-            updated_at,
-        }
-    }
-
-    pub const fn created_at(self) -> TimestampMillis {
-        self.created_at
-    }
-
-    pub const fn updated_at(self) -> TimestampMillis {
-        self.updated_at
-    }
-}
-
-/// Durable attribution and lifecycle for one `ChangeSet`.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegisteredChangeSet {
-    attribution: ChangeSetAttribution,
-    state: ChangeSetState,
-    timestamps: ChangeSetTimestamps,
-    revision: ChangeSetRevision,
-    failure_code: Option<FileMutationFailureCode>,
-}
-
-impl RegisteredChangeSet {
-    pub const fn from_parts(
-        attribution: ChangeSetAttribution,
-        state: ChangeSetState,
-        timestamps: ChangeSetTimestamps,
-        revision: ChangeSetRevision,
-        failure_code: Option<FileMutationFailureCode>,
-    ) -> Self {
-        Self {
-            attribution,
-            state,
-            timestamps,
-            revision,
-            failure_code,
-        }
-    }
-
-    pub const fn id(&self) -> ChangeSetId {
-        self.attribution.id()
-    }
-
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.attribution.workspace_id()
-    }
-
-    pub const fn activity_id(&self) -> ActivityId {
-        self.attribution.activity_id()
-    }
-
-    pub const fn workspace_revision(&self) -> WorkspaceRevision {
-        self.attribution.workspace_revision()
-    }
-
-    pub const fn runtime_instance_id(&self) -> RuntimeInstanceId {
-        self.attribution.runtime_instance_id()
-    }
-
-    pub const fn activity_lease_revision(&self) -> ActivityLeaseRevision {
-        self.attribution.activity_lease_revision()
-    }
-
-    pub const fn state(&self) -> ChangeSetState {
-        self.state
-    }
-
-    pub const fn created_at(&self) -> TimestampMillis {
-        self.timestamps.created_at()
-    }
-
-    pub const fn updated_at(&self) -> TimestampMillis {
-        self.timestamps.updated_at()
-    }
-
-    pub const fn revision(&self) -> ChangeSetRevision {
-        self.revision
-    }
-
-    pub const fn failure_code(&self) -> Option<FileMutationFailureCode> {
-        self.failure_code
-    }
-}
-
-/// Stable identity linking one mutation to its owning `ChangeSet`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FileMutationIdentity {
-    change_set_id: ChangeSetId,
-    mutation_id: FileMutationId,
-}
-
-impl FileMutationIdentity {
-    pub const fn new(change_set_id: ChangeSetId, mutation_id: FileMutationId) -> Self {
-        Self {
-            change_set_id,
-            mutation_id,
-        }
-    }
-
-    pub const fn change_set_id(self) -> ChangeSetId {
-        self.change_set_id
-    }
-
-    pub const fn mutation_id(self) -> FileMutationId {
-        self.mutation_id
-    }
-}
-
-/// Path, effect kind, and exact compare-and-set precondition.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct FileMutationPlan {
-    path: WorkspaceRelativePath,
-    kind: FileMutationKind,
-    precondition: FilePrecondition,
-}
-
-impl FileMutationPlan {
-    pub const fn new(
-        path: WorkspaceRelativePath,
-        kind: FileMutationKind,
-        precondition: FilePrecondition,
-    ) -> Self {
-        Self {
-            path,
-            kind,
-            precondition,
-        }
-    }
-
-    pub fn path(&self) -> &WorkspaceRelativePath {
-        &self.path
-    }
-
-    pub const fn kind(&self) -> FileMutationKind {
-        self.kind
-    }
-
-    pub const fn precondition(&self) -> FilePrecondition {
-        self.precondition
-    }
-}
-
-/// Durable PRE/POST record for one path mutation within a `ChangeSet`.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegisteredFileMutation {
-    identity: FileMutationIdentity,
-    plan: FileMutationPlan,
-    intended_content_hash: Option<FileContentHash>,
-    pre_state: FilePathState,
-    post_state: Option<FilePathState>,
-    revision: FileMutationRevision,
-}
-
-impl RegisteredFileMutation {
-    pub const fn from_parts(
-        identity: FileMutationIdentity,
-        plan: FileMutationPlan,
-        intended_content_hash: Option<FileContentHash>,
-        pre_state: FilePathState,
-        post_state: Option<FilePathState>,
-        revision: FileMutationRevision,
-    ) -> Self {
-        Self {
-            identity,
-            plan,
-            intended_content_hash,
-            pre_state,
-            post_state,
-            revision,
-        }
-    }
-
-    pub const fn id(&self) -> FileMutationId {
-        self.identity.mutation_id()
-    }
-
-    pub const fn change_set_id(&self) -> ChangeSetId {
-        self.identity.change_set_id()
-    }
-
-    pub fn path(&self) -> &WorkspaceRelativePath {
-        self.plan.path()
-    }
-
-    pub const fn kind(&self) -> FileMutationKind {
-        self.plan.kind()
-    }
-
-    pub const fn precondition(&self) -> FilePrecondition {
-        self.plan.precondition()
-    }
-
-    pub const fn intended_content_hash(&self) -> Option<FileContentHash> {
-        self.intended_content_hash
-    }
-
-    pub const fn pre_state(&self) -> FilePathState {
-        self.pre_state
-    }
-
-    pub const fn post_state(&self) -> Option<FilePathState> {
-        self.post_state
-    }
-
-    pub const fn revision(&self) -> FileMutationRevision {
-        self.revision
-    }
-}
-
-/// One durable `ChangeSet` and its single V1 path mutation.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileMutationRecord {
-    change_set: RegisteredChangeSet,
-    mutation: RegisteredFileMutation,
-}
-
-impl FileMutationRecord {
-    pub const fn new(change_set: RegisteredChangeSet, mutation: RegisteredFileMutation) -> Self {
-        Self {
-            change_set,
-            mutation,
-        }
-    }
-
-    pub const fn change_set(&self) -> &RegisteredChangeSet {
-        &self.change_set
-    }
-
-    pub const fn mutation(&self) -> &RegisteredFileMutation {
-        &self.mutation
-    }
-}
-
-/// Maximum source bytes accepted by one file mutation payload.
-pub const MAX_SOURCE_PATCH_BYTES: usize = 1024 * 1024;
 
 /// File-system object classification from a no-follow metadata observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

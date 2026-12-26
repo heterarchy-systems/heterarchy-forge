@@ -161,7 +161,6 @@ fn coordinator_actor(
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn delegated_activation_replays_exactly_and_writes_only_effect_state() -> TestResult {
     let fixture = fixture("activation")?;
     let mut store = reopen(&fixture)?;

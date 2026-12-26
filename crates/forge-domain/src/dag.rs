@@ -901,7 +901,6 @@ impl RegisteredDagNode {
             revision: DagNodeRevision::INITIAL,
         }
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         goal_id: GoalId,
         dag_revision: DagRevisionNumber,

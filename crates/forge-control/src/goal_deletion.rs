@@ -1,10 +1,8 @@
 //! Bounded control orchestration for permanent Goal/DAG deletion.
 //!
-//! The durable Goal/DAG transition belongs to `forge-persistence`.  This
-//! module only composes that transition with the already-owned, confined
-//! artifact adapters.  It keeps the Workspace gate and writer guard alive for
-//! the complete bounded step and never accepts a caller-selected artifact
-//! path.
+//! The durable transition belongs to `forge-persistence`; this module composes it
+//! with the confined artifact adapters, holding the Workspace gate and writer
+//! guard for the complete step, and never accepts a caller-selected path.
 
 use std::os::unix::ffi::OsStrExt;
 use std::{
@@ -60,7 +58,6 @@ pub(crate) fn map_goal_deletion_store_error(error: GoalDeletionStoreError) -> Co
                 | GoalDeletionStoreError::OperationsMigration(_)
                 | GoalDeletionStoreError::AgentEvidenceCountCorrupt { .. }
                 | GoalDeletionStoreError::CleanupJournalMissing { .. }
-                | GoalDeletionStoreError::CleanupProofMissing { .. }
                 | GoalDeletionStoreError::CleanupProofUnknown { .. }
                 | GoalDeletionStoreError::CleanupProofDuplicate { .. }
                 | GoalDeletionStoreError::InvalidArtifactPath
@@ -82,8 +79,7 @@ pub(crate) fn map_goal_deletion_store_error(error: GoalDeletionStoreError) -> Co
                 | GoalDeletionStoreError::CleanupJournalPending { .. }
                 | GoalDeletionStoreError::CleanupRequestConflict { .. }
                 | GoalDeletionStoreError::UnresolvableOwnership { .. }
-                | GoalDeletionStoreError::OwnershipConflict { .. }
-                | GoalDeletionStoreError::ArtifactIdentityPending { .. } => {
+                | GoalDeletionStoreError::OwnershipConflict { .. } => {
                     ControlErrorCode::GoalConflict
                 }
                 GoalDeletionStoreError::SharedExecutionAuthorityConflict { .. }
@@ -94,7 +90,6 @@ pub(crate) fn map_goal_deletion_store_error(error: GoalDeletionStoreError) -> Co
                 | GoalDeletionStoreError::InvalidAgentAssignment { .. }
                 | GoalDeletionStoreError::AgentRevisionConflict { .. }
                 | GoalDeletionStoreError::AgentRevisionOverflow => ControlErrorCode::AgentConflict,
-                GoalDeletionStoreError::DagHeadMissing { .. } => ControlErrorCode::DagNotFound,
                 GoalDeletionStoreError::ArtifactOverflow { .. }
                 | GoalDeletionStoreError::CleanupProofBatchTooLarge { .. }
                 | GoalDeletionStoreError::PendingCleanupLimitInvalid { .. } => {
@@ -127,12 +122,6 @@ const MAX_GOAL_DELETE_PROOFS_PER_CALL: usize = 24;
 pub enum GoalDeletionAuthority {
     LocalOperator,
     Coordinator(ActivityCoordinatorActor),
-}
-
-impl GoalDeletionAuthority {
-    pub const fn coordinator(actor: ActivityCoordinatorActor) -> Self {
-        Self::Coordinator(actor)
-    }
 }
 
 /// One explicitly scoped permanent Goal/DAG deletion request.
@@ -433,13 +422,11 @@ impl ForgeControl {
     }
 
     /// Stage one permanent Goal/DAG deletion and advance at most eight
-    /// artifact groups through their confined external cleanup boundary.
+    /// artifact groups through their confined cleanup boundary.
     ///
-    /// The caller provides a known product-cache root from a trusted Rust
-    /// host, or None to preserve product artifacts pending cleanup. It is
-    /// never obtained from the request payload or a transport
-    /// path.  Each call retains the exclusive root gate and mutation guard
-    /// until both its filesystem step and durable progress record finish.
+    /// The product-cache root comes from a trusted Rust host, never from the
+    /// request; `None` keeps product artifacts pending. Each call retains the
+    /// root gate and mutation guard until its durable progress record finishes.
     pub fn goal_delete<R>(
         &self,
         request: R,

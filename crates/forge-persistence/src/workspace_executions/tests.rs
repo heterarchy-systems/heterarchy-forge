@@ -38,6 +38,18 @@ fn fixture() -> Result<(Connection, WorkspaceId, ActivityId), Box<dyn std::error
     Ok((connection, workspace_id, activity_id))
 }
 
+fn reconcile_expired_authority_executions(
+    connection: &mut Connection,
+    observed_at: TimestampMillis,
+    limit: ExecutionListLimit,
+) -> Result<Vec<RegisteredExecution>, ExecutionStoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let records =
+        reconcile_expired_authority_executions_in_transaction(&transaction, observed_at, limit)?;
+    transaction.commit()?;
+    Ok(records)
+}
+
 fn request(
     id: u128,
     workspace_id: WorkspaceId,

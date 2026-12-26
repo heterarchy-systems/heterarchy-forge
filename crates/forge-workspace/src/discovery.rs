@@ -9,7 +9,6 @@ use forge_domain::{LocationId, LocationState, RegisteredLocation};
 use thiserror::Error;
 
 const MAX_WORKSPACE_CANDIDATES: usize = 256;
-const MAX_SELECTOR_CHARS: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkspaceCandidateKind {
@@ -162,10 +161,6 @@ impl WorkspaceCandidate {
         WorkspaceCandidateKey::from_discovered_parts(self.location_id, self.relative_root.clone())
     }
 
-    pub const fn location_id(&self) -> LocationId {
-        self.location_id
-    }
-
     pub const fn kind(&self) -> WorkspaceCandidateKind {
         self.kind
     }
@@ -189,54 +184,6 @@ impl WorkspaceCandidate {
     pub const fn signals(&self) -> WorkspaceSignals {
         self.signals
     }
-
-    fn matches_selector(&self, selector: &WorkspaceSelector) -> bool {
-        self.display_name
-            .to_str()
-            .is_some_and(|name| name == selector.as_str())
-            || self
-                .relative_root
-                .to_str()
-                .is_some_and(|path| path == selector.as_str())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceSelector(String);
-
-impl WorkspaceSelector {
-    pub fn new(value: impl Into<String>) -> Result<Self, WorkspaceSelectorError> {
-        let value = value.into();
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return Err(WorkspaceSelectorError::Empty);
-        }
-        if trimmed.chars().any(char::is_control) {
-            return Err(WorkspaceSelectorError::ControlCharacter);
-        }
-        let character_count = trimmed.chars().count();
-        if character_count > MAX_SELECTOR_CHARS {
-            return Err(WorkspaceSelectorError::TooLong {
-                actual: character_count,
-                maximum: MAX_SELECTOR_CHARS,
-            });
-        }
-        Ok(Self(trimmed.to_owned()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum WorkspaceSelectorError {
-    #[error("Workspace selector must not be empty")]
-    Empty,
-    #[error("Workspace selector must not contain control characters")]
-    ControlCharacter,
-    #[error("Workspace selector has {actual} characters; maximum is {maximum}")]
-    TooLong { actual: usize, maximum: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,47 +227,12 @@ impl WorkspaceDiscovery {
         })
     }
 
-    pub const fn location_id(&self) -> LocationId {
-        self.location_id
-    }
-
-    pub fn location_root(&self) -> &Path {
-        &self.location_root
-    }
-
     pub fn candidates(&self) -> &[WorkspaceCandidate] {
         &self.candidates
     }
 
     pub fn observations(&self) -> &[WorkspaceDiscoveryObservation] {
         &self.observations
-    }
-
-    pub fn resolve(
-        &self,
-        selector: &WorkspaceSelector,
-    ) -> Result<&WorkspaceCandidate, WorkspaceResolveError> {
-        let mut matches = self
-            .candidates
-            .iter()
-            .filter(|candidate| candidate.matches_selector(selector));
-        let Some(first) = matches.next() else {
-            return Err(WorkspaceResolveError::NotFound {
-                selector: selector.as_str().to_owned(),
-            });
-        };
-        let Some(second) = matches.next() else {
-            return Ok(first);
-        };
-
-        let mut candidates = Vec::with_capacity(2 + matches.size_hint().0);
-        candidates.push(first.display_label().into_owned());
-        candidates.push(second.display_label().into_owned());
-        candidates.extend(matches.map(|candidate| candidate.display_label().into_owned()));
-        Err(WorkspaceResolveError::Ambiguous {
-            selector: selector.as_str().to_owned(),
-            candidates,
-        })
     }
 
     pub fn resolve_key(
@@ -340,15 +252,6 @@ impl WorkspaceDiscovery {
                 location_id: key.location_id(),
                 relative_root: key.relative_root().to_path_buf(),
             })
-    }
-
-    pub fn resolve_default(&self) -> Result<&WorkspaceCandidate, WorkspaceResolveError> {
-        match self.candidates.as_slice() {
-            [candidate] => Ok(candidate),
-            candidates => Err(WorkspaceResolveError::SelectionRequired {
-                candidate_count: candidates.len(),
-            }),
-        }
     }
 }
 
@@ -644,19 +547,6 @@ pub enum WorkspaceDiscoveryError {
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum WorkspaceResolveError {
-    #[error("Workspace selector was not found: {selector}")]
-    NotFound { selector: String },
-    #[error("Workspace selector {selector} is ambiguous: {candidates:?}")]
-    Ambiguous {
-        selector: String,
-        candidates: Vec<String>,
-    },
-    #[error("Workspace selection is required across {candidate_count} candidates")]
-    SelectionRequired { candidate_count: usize },
-}
-
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum WorkspaceKeyResolveError {
     #[error("Workspace candidate belongs to Location {actual}; expected {expected}")]
     LocationMismatch {
@@ -683,8 +573,7 @@ mod tests {
 
     use super::{
         WorkspaceCandidateKind, WorkspaceDiscovery, WorkspaceDiscoveryDisposition,
-        WorkspaceDiscoveryReason, WorkspaceLocator, WorkspaceLocatorError, WorkspaceResolveError,
-        WorkspaceSelector, WorkspaceSignals,
+        WorkspaceDiscoveryReason, WorkspaceLocator, WorkspaceLocatorError, WorkspaceSignals,
     };
     use forge_domain::{
         LocationId, LocationName, LocationRevision, LocationRoot, LocationState,
@@ -887,62 +776,6 @@ mod tests {
 
             fs::remove_dir_all(root)?;
         }
-        Ok(())
-    }
-
-    #[test]
-    fn explicit_resolution_never_falls_back_to_an_active_or_default_workspace()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("resolve")?;
-        fs::create_dir_all(root.join("A"))?;
-        fs::create_dir_all(root.join("B"))?;
-        let location = registered_location(&root, LocationState::Enabled)?;
-        let discovery = WorkspaceDiscovery::scan(&location)?;
-
-        let selected = discovery.resolve(&WorkspaceSelector::new("A")?)?;
-        assert_eq!(selected.relative_root(), Path::new("A"));
-
-        let root_selected = discovery.resolve(&WorkspaceSelector::new(".")?)?;
-        assert_eq!(root_selected.kind(), WorkspaceCandidateKind::LocationRoot);
-
-        assert!(matches!(
-            discovery.resolve(&WorkspaceSelector::new("missing")?),
-            Err(WorkspaceResolveError::NotFound { .. })
-        ));
-        assert!(matches!(
-            discovery.resolve_default(),
-            Err(WorkspaceResolveError::SelectionRequired { candidate_count: 3 })
-        ));
-
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn selector_ambiguity_remains_deterministic_without_allocating_for_unique_matches()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("ambiguous")?;
-        fs::create_dir_all(root.join("Same"))?;
-        let location = RegisteredLocation::from_parts_with_revision(
-            LocationId::from_str("018f47a2-4d8b-7ca0-a9bd-0e2f2bc1215e")?,
-            forge_domain::LocationName::new("Same")?,
-            forge_domain::LocationRoot::from_canonical(fs::canonicalize(&root)?)?,
-            LocationState::Enabled,
-            forge_domain::TimestampMillis::new(1)?,
-            forge_domain::TimestampMillis::new(1)?,
-            forge_domain::LocationRevision::INITIAL,
-        );
-        let discovery = WorkspaceDiscovery::scan(&location)?;
-
-        assert_eq!(
-            discovery.resolve(&WorkspaceSelector::new("Same")?),
-            Err(WorkspaceResolveError::Ambiguous {
-                selector: "Same".to_owned(),
-                candidates: vec!["Same".to_owned(), "Same".to_owned()],
-            })
-        );
-
-        fs::remove_dir_all(root)?;
         Ok(())
     }
 

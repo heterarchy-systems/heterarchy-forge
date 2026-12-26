@@ -42,7 +42,7 @@ pub(crate) fn seed_agent(
     }
     drop(store);
     let _ = seed_agent_in_database(&layout.database_path(), agent, event_id)?;
-    let (_, store) = control.open_agent_workspace(scope)?;
+    let (_, store) = control.open_exact_workspace(scope)?;
     store
         .get_agent(agent.id())?
         .ok_or_else(|| "historical fixture Agent missing after seed".into())

@@ -238,10 +238,6 @@ impl DiffArtifactInventoryName {
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
-
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.0
-    }
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -292,10 +288,6 @@ impl DiffArtifactInvalidInventoryEntry {
 
     pub const fn name(&self) -> &DiffArtifactInventoryName {
         &self.name
-    }
-
-    pub const fn kind(&self) -> DiffArtifactInventoryKind {
-        self.kind
     }
 
     pub const fn diff_id(&self) -> Option<DiffId> {

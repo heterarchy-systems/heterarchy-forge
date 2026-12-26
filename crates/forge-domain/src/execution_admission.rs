@@ -1,10 +1,7 @@
 //! Effect-free Orchestration-issued execution admission contracts.
 //!
-//! These values carry an exact request fence from an Orchestration issuer to a
-//! later service boundary. They do not authenticate the issuer, revalidate a
-//! Forge Workspace/Activity/Agent/Writer Lease state, or consume durable
-//! authority. Authentication, scope and lease revalidation, and exactly-once
-//! durable consumption remain responsibilities of their respective service
+//! These values only carry an exact request fence. Issuer authentication, scope
+//! and lease revalidation, and exactly-once consumption belong to the service
 //! and persistence boundaries.
 
 use std::fmt;
@@ -102,18 +99,6 @@ impl ExecutionAdmissionScope {
             expected_workspace_revision,
         }
     }
-
-    pub const fn backend_id(self) -> ForgeBackendId {
-        self.backend_id
-    }
-
-    pub const fn workspace_id(self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn expected_workspace_revision(self) -> WorkspaceRevision {
-        self.expected_workspace_revision
-    }
 }
 
 /// Exact Agent/session actor fence carried by one admission request.
@@ -139,18 +124,6 @@ impl ExecutionAdmissionActor {
             expected_agent_revision,
             session_id,
         }
-    }
-
-    pub const fn agent_id(self) -> AgentInstanceId {
-        self.agent_id
-    }
-
-    pub const fn expected_agent_revision(self) -> AgentInstanceRevision {
-        self.expected_agent_revision
-    }
-
-    pub const fn session_id(self) -> AgentSessionId {
-        self.session_id
     }
 }
 
@@ -257,22 +230,6 @@ impl ExecutionAdmissionGrant {
             issued_at,
             expires_at,
         })
-    }
-
-    pub const fn issuer(self) -> OrchestrationIssuerId {
-        self.issuer
-    }
-
-    pub const fn request(self) -> ExecutionAdmissionRequest {
-        self.request
-    }
-
-    pub const fn issued_at(self) -> TimestampMillis {
-        self.issued_at
-    }
-
-    pub const fn expires_at(self) -> TimestampMillis {
-        self.expires_at
     }
 
     /// Validate only the immutable grant envelope against an already-authenticated issuer.

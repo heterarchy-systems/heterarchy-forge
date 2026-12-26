@@ -1,9 +1,7 @@
 //! Bounded asynchronous client for the Forge HTTP command boundary.
 //!
-//! This client is deliberately a one-shot HTTP/1 transport. It owns no
-//! connection pool, retry loop, redirect policy, background task, or local
-//! authority. The caller supplies the exact delegated request and receives the
-//! authenticated effect-fact wire projection after the response identity and
+//! A one-shot HTTP/1 transport: no connection pool, retry loop, redirect policy
+//! or background task. A result is returned only after the response identity and
 //! bounded payload have been checked.
 
 #![allow(
@@ -36,9 +34,7 @@ use uuid::Uuid;
 use crate::config::{FORGE_API_VERSION, MAX_BODY_BYTES};
 use crate::ops::CommandOp;
 
-#[path = "client/dag_run.rs"]
 mod dag_run;
-#[path = "client/evaluation_evidence.rs"]
 mod evaluation_evidence;
 mod home_transfer;
 

@@ -397,8 +397,6 @@ pub enum AdmissionEnvelopeError {
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     Invalid(#[from] ExecutionAdmissionError),
-    #[error("admission envelope was replayed for a different execution identity")]
-    ReplayedForDifferentExecution,
     #[error(
         "admission envelope execution identity is already bound to different authority or payload"
     )]

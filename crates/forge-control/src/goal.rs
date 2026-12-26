@@ -21,18 +21,6 @@ pub use forge_domain::GoalLifecycleAction;
 
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GoalLifecycleRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub activity_id: ActivityId,
-    pub actor: ActivityCoordinatorActor,
-    pub goal_id: GoalId,
-    pub expected_revision: GoalRevision,
-    pub observed_at: TimestampMillis,
-    pub action: GoalLifecycleAction,
-}
-
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoalContractRevisionRequest {
     pub scope: ResolvedWorkspaceScope,
     pub activity_id: ActivityId,
@@ -82,7 +70,7 @@ impl ForgeControl {
         activity_id: ActivityId,
         goal_id: GoalId,
     ) -> Result<Option<RegisteredGoal>, ControlError> {
-        let (fresh_scope, store) = self.open_goal_workspace(scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(scope)?;
         let goal = store.get_goal(goal_id).map_err(map_goal_store_error)?;
         if goal
             .as_ref()
@@ -110,7 +98,7 @@ impl ForgeControl {
         activity_id: ActivityId,
         limit: GoalListLimit,
     ) -> Result<Vec<RegisteredGoal>, ControlError> {
-        let (fresh_scope, store) = self.open_goal_workspace(scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(scope)?;
         let goals = store
             .list_goals(fresh_scope.workspace_id(), activity_id, limit)
             .map_err(map_goal_store_error)?;
@@ -129,7 +117,7 @@ impl ForgeControl {
             session_id: request.actor.session_id(),
             principal: request.actor.principal(),
         })?;
-        let (fresh_scope, mut store) = self.open_goal_workspace(&request.scope)?;
+        let (fresh_scope, mut store) = self.open_exact_workspace(&request.scope)?;
         let current = goal_from_store(
             &store,
             request.goal_id,
@@ -157,65 +145,13 @@ impl ForgeControl {
         Ok(revised)
     }
 
-    pub(crate) fn goal_transition(
-        &self,
-        request: &GoalLifecycleRequest,
-        admitted_at: TimestampMillis,
-    ) -> Result<RegisteredGoal, ControlError> {
-        let _session = self.agent_session_resolve(crate::AgentSessionResolveRequest {
-            session_id: request.actor.session_id(),
-            principal: request.actor.principal(),
-        })?;
-        let (fresh_scope, mut store) = self.open_goal_workspace(&request.scope)?;
-        let current = goal_from_store(
-            &store,
-            request.goal_id,
-            fresh_scope.workspace_id(),
-            request.activity_id,
-        )?;
-        let updated = match &request.action {
-            GoalLifecycleAction::Pause => {
-                current.pause(request.expected_revision, request.observed_at)
-            }
-            GoalLifecycleAction::Resume => {
-                current.resume(request.expected_revision, request.observed_at)
-            }
-            GoalLifecycleAction::Block(blocker) => current.block(
-                request.expected_revision,
-                blocker.clone(),
-                request.observed_at,
-            ),
-            GoalLifecycleAction::Fail(failure) => current.fail(
-                request.expected_revision,
-                failure.clone(),
-                request.observed_at,
-            ),
-            GoalLifecycleAction::Cancel => {
-                current.cancel(request.expected_revision, request.observed_at)
-            }
-        }
-        .map_err(|error| ControlError::with_source(ControlErrorCode::GoalConflict, error))?;
-        let updated = store
-            .update_goal(
-                request.actor,
-                &updated,
-                request.expected_revision,
-                admitted_at,
-            )
-            .map_err(map_goal_store_error)?;
-        if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
-            return Err(ControlError::committed());
-        }
-        Ok(updated)
-    }
-
     pub fn goal_review(
         &self,
         scope: &ResolvedWorkspaceScope,
         activity_id: ActivityId,
         goal_id: GoalId,
     ) -> Result<GoalReview, ControlError> {
-        let (fresh_scope, layout, store) = self.open_goal_workspace_with_layout(scope)?;
+        let (fresh_scope, layout, store) = self.open_exact_workspace_with_layout(scope)?;
         let goal = goal_from_store(&store, goal_id, fresh_scope.workspace_id(), activity_id)?;
         let review = review_goal_with_files(&store, &layout, &goal)?;
         if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
@@ -234,7 +170,7 @@ impl ForgeControl {
             principal: request.actor.principal(),
         })?;
         let (fresh_scope, layout, mut store) =
-            self.open_goal_workspace_with_layout(&request.scope)?;
+            self.open_exact_workspace_with_layout(&request.scope)?;
         let current = goal_from_store(
             &store,
             request.goal_id,
@@ -285,53 +221,12 @@ impl ForgeControl {
         scope: &ResolvedWorkspaceScope,
         update: impl FnOnce(&mut WorkspaceStore) -> Result<RegisteredGoal, WorkspaceStoreError>,
     ) -> Result<RegisteredGoal, ControlError> {
-        let (fresh_scope, mut store) = self.open_goal_workspace(scope)?;
+        let (fresh_scope, mut store) = self.open_exact_workspace(scope)?;
         let goal = update(&mut store).map_err(map_goal_store_error)?;
         if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
             return Err(ControlError::committed());
         }
         Ok(goal)
-    }
-
-    pub(crate) fn open_goal_workspace(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<(ResolvedWorkspaceScope, WorkspaceStore), ControlError> {
-        let (fresh_scope, store) = self.open_resolved_workspace(
-            scope.locator().location_id(),
-            scope.locator().expected_revision(),
-            scope.locator(),
-        )?;
-        if fresh_scope != *scope {
-            return Err(ControlError::new(
-                ControlErrorCode::WorkspaceRevisionConflict,
-            ));
-        }
-        Ok((fresh_scope, store))
-    }
-
-    pub(crate) fn open_goal_workspace_with_layout(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<
-        (
-            ResolvedWorkspaceScope,
-            ExistingWorkspaceStateLayout,
-            WorkspaceStore,
-        ),
-        ControlError,
-    > {
-        let (fresh_scope, layout, store) = self.open_resolved_workspace_with_layout(
-            scope.locator().location_id(),
-            scope.locator().expected_revision(),
-            scope.locator(),
-        )?;
-        if fresh_scope != *scope {
-            return Err(ControlError::new(
-                ControlErrorCode::WorkspaceRevisionConflict,
-            ));
-        }
-        Ok((fresh_scope, layout, store))
     }
 }
 
@@ -375,7 +270,6 @@ fn unsettled_dag_revision_for_goal(
     Ok((!settled).then(|| stored_dag.revision().number()))
 }
 
-#[allow(clippy::too_many_lines)]
 pub(crate) fn review_goal_with_files(
     store: &WorkspaceStore,
     layout: &ExistingWorkspaceStateLayout,
@@ -432,12 +326,8 @@ pub(crate) fn review_goal_with_files(
                     | ConfinedFilesystemError::NonDirectoryAncestor
                     | ConfinedFilesystemError::NonRegularLeaf
                     | ConfinedFilesystemError::HardlinkRejected
-                    | ConfinedFilesystemError::PathConflict
                     | ConfinedFilesystemError::StaleWrite
                     | ConfinedFilesystemError::FileTooLarge { .. }
-                    | ConfinedFilesystemError::WriteTooLarge { .. }
-                    | ConfinedFilesystemError::InvalidPayload
-                    | ConfinedFilesystemError::AtomicCreateUnsupported
                     | ConfinedFilesystemError::LockBusy
                     | ConfinedFilesystemError::PostStateMismatch,
                 ) => GoalHardCheck::Failed {
@@ -829,34 +719,6 @@ mod tests {
             completion_error.code(),
             ControlErrorCode::GoalCompletionBlocked
         );
-        let paused = fixture.control.goal_transition(
-            &GoalLifecycleRequest {
-                scope: fixture.scope.clone(),
-                activity_id: fixture.activity_id,
-                actor: fixture.actor,
-                goal_id: goal.id(),
-                expected_revision: goal.revision(),
-                observed_at: timestamp(21)?,
-                action: GoalLifecycleAction::Pause,
-            },
-            timestamp_now()?,
-        )?;
-        assert_eq!(paused.status().kind(), GoalStatusKind::Paused);
-        let Err(stale_error) = fixture.control.goal_transition(
-            &GoalLifecycleRequest {
-                scope: fixture.scope.clone(),
-                activity_id: fixture.activity_id,
-                actor: fixture.actor,
-                goal_id: goal.id(),
-                expected_revision: goal.revision(),
-                observed_at: timestamp(22)?,
-                action: GoalLifecycleAction::Resume,
-            },
-            timestamp_now()?,
-        ) else {
-            return Err("stale Goal revision unexpectedly succeeded".into());
-        };
-        assert_eq!(stale_error.code(), ControlErrorCode::GoalConflict);
         fs::remove_dir_all(fixture.root)?;
         Ok(())
     }

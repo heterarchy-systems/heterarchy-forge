@@ -1,10 +1,8 @@
 //! Descriptor-confined source replica for Rust CI verification launches.
 //!
-//! A published verification input remains the durable source of truth.  This
-//! module creates a fresh, execution-local read-only replica so the child can
-//! run with no access to the Workspace or its durable Forge state.  The
-//! replica is intentionally not self-cleaning: runtime cleanup and quarantine
-//! decisions belong to the execution owner.
+//! The published verification input stays the source of truth; the child runs on
+//! an execution-local read-only replica. The replica is not self-cleaning: cleanup
+//! and quarantine belong to the execution owner.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -29,9 +27,10 @@ use rustix_process::fs::{
 use rustix_process::io::Errno;
 use thiserror::Error;
 
+use super::owned_tree::{filesystem_identity_from_fd, filesystem_identity_from_stat};
 use super::{
     FilesystemIdentity, RustCiDiscoveryError, RustCiRuntimePaths, directory_open_flags,
-    filesystem_identity_from_fd, filesystem_identity_from_stat, open_verified_directory_path,
+    open_verified_directory_path,
 };
 
 const VERIFICATION_SOURCE_DIRECTORY: &str = "verification-source";
@@ -988,15 +987,6 @@ mod tests {
                 restore_permissions(&entry.path());
             }
         }
-    }
-
-    #[test]
-    fn error_display_does_not_include_runtime_paths() {
-        let error = VerificationExecutionSourceError::Mismatch;
-        assert_eq!(
-            error.to_string(),
-            "verification source does not match its execution contract"
-        );
     }
 
     #[test]

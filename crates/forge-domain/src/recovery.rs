@@ -102,11 +102,6 @@ pub enum RecoveryLeaseRevisionError {
 pub struct RecoveryLeaseDurationMillis(i64);
 
 impl RecoveryLeaseDurationMillis {
-    /// Inclusive minimum duration.
-    pub const MIN: Self = Self(MIN_RECOVERY_LEASE_DURATION_MILLIS);
-    /// Inclusive maximum duration.
-    pub const MAX: Self = Self(MAX_RECOVERY_LEASE_DURATION_MILLIS);
-
     /// Validates an explicit bounded duration.
     pub const fn new(value: i64) -> Result<Self, RecoveryLeaseDurationError> {
         if value < MIN_RECOVERY_LEASE_DURATION_MILLIS || value > MAX_RECOVERY_LEASE_DURATION_MILLIS
@@ -655,30 +650,6 @@ impl RecoveryMaintenanceLease {
     }
 }
 
-/// Evaluates a recovery-lease claim without mutation.
-pub fn decide_recovery_lease_claim(
-    lease: &RecoveryMaintenanceLease,
-    command: &ClaimRecoveryLease,
-) -> Result<RecoveryLeaseClaimDecision, RecoveryLeaseTransitionError> {
-    lease.decide_claim(command)
-}
-
-/// Evaluates a recovery-lease renewal without mutation.
-pub fn decide_recovery_lease_renew(
-    lease: &RecoveryMaintenanceLease,
-    command: &RenewRecoveryLease,
-) -> Result<RecoveryLeaseRenewDecision, RecoveryLeaseTransitionError> {
-    lease.decide_renew(command)
-}
-
-/// Evaluates a recovery-lease release without mutation.
-pub fn decide_recovery_lease_release(
-    lease: &RecoveryMaintenanceLease,
-    command: &ReleaseRecoveryLease,
-) -> Result<RecoveryLeaseReleaseDecision, RecoveryLeaseTransitionError> {
-    lease.decide_release(command)
-}
-
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
@@ -737,7 +708,7 @@ mod tests {
         let acquired = released.claim(&command).expect("claim must acquire");
 
         assert_eq!(
-            decide_recovery_lease_claim(&acquired, &command),
+            acquired.decide_claim(&command),
             Ok(RecoveryLeaseClaimDecision::AlreadyOwned)
         );
         assert_eq!(acquired.claim(&command), Ok(acquired.clone()));
@@ -753,7 +724,7 @@ mod tests {
         let competing = claim(workspace(1), owner(3), 100);
 
         assert_eq!(
-            decide_recovery_lease_claim(&acquired, &competing),
+            acquired.decide_claim(&competing),
             Ok(RecoveryLeaseClaimDecision::Busy)
         );
         assert_eq!(
@@ -813,7 +784,7 @@ mod tests {
         .expect("renew command must be valid");
 
         assert_eq!(
-            decide_recovery_lease_renew(&acquired, &command),
+            acquired.decide_renew(&command),
             Ok(RecoveryLeaseRenewDecision::Renew)
         );
         let renewed = acquired.renew(&command).expect("renew must succeed");

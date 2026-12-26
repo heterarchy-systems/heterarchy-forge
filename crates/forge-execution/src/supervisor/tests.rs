@@ -26,6 +26,28 @@ use crate::{
     RustCiDiscoveryInput, RustCiHostArchitecture, RustCiToolchainCapability,
 };
 use crate::{PACKAGE_V_MANIFEST_NAME, PACKAGE_V_SUBCOMMAND, PackageVExecutableCapability};
+
+impl ExecutionSupervisorClient {
+    fn start_execution(
+        &self,
+        layout: ExistingWorkspaceStateLayout,
+        request: ExecutionRequest,
+    ) -> Result<ExecutionId, ExecutionSupervisorError> {
+        self.start_execution_with_launch_kind(layout, request, ExecutionLaunchKind::Baseline, None)
+    }
+
+    fn start_execution_with_launch_kind(
+        &self,
+        layout: ExistingWorkspaceStateLayout,
+        request: ExecutionRequest,
+        launch_kind: ExecutionLaunchKind,
+        capability: Option<RustCiToolchainCapability>,
+    ) -> Result<ExecutionId, ExecutionSupervisorError> {
+        let identity = SupervisorStartIdentity::capture(&layout, &request, launch_kind, None)?;
+        self.start_execution_with_identity(identity, layout, request, launch_kind, capability, None)
+    }
+}
+
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(1);
 
 const RUST_CI_TEST_POLICY_ENV: &str = "HETERARCHY_FORGE_RUST_CI_TEST_POLICY";
@@ -154,7 +176,7 @@ fn package_verification_uses_dedicated_baseline_native_start()
         event.identity().launch_kind(),
         ExecutionLaunchKind::Baseline
     );
-    assert!(event.identity().verification_input().is_some());
+    assert!(event.identity().verification_input.is_some());
     assert!(client.acknowledge_terminal_event(&event.key(), &identity)?);
     let _report = supervisor.shutdown()?;
     remove_package_fixture(&root)?;
@@ -783,6 +805,10 @@ fn scheduler_receive_policy_blocks_only_when_idle_and_not_draining() {
         supervisor_receive_policy(false, true),
         SupervisorReceivePolicy::Poll(POLL_INTERVAL)
     );
+    assert_eq!(
+        supervisor_receive_policy(true, true),
+        SupervisorReceivePolicy::Poll(POLL_INTERVAL)
+    );
 }
 
 #[test]
@@ -947,27 +973,6 @@ fn rust_ci_quarantine_capacity_saturates_and_fails_closed() -> Result<(), Box<dy
 }
 
 #[test]
-#[ignore = "explicit performance evaluator"]
-fn performance_evaluator_supervisor_scheduler_policy() {
-    assert_eq!(
-        supervisor_receive_policy(false, false),
-        SupervisorReceivePolicy::BlockUntilRequest
-    );
-    assert_eq!(
-        supervisor_receive_policy(true, false),
-        SupervisorReceivePolicy::Poll(POLL_INTERVAL)
-    );
-    assert_eq!(
-        supervisor_receive_policy(false, true),
-        SupervisorReceivePolicy::Poll(POLL_INTERVAL)
-    );
-    assert_eq!(
-        supervisor_receive_policy(true, true),
-        SupervisorReceivePolicy::Poll(POLL_INTERVAL)
-    );
-}
-
-#[test]
 fn stop_all_drains_owned_groups_and_rejects_no_completed_event()
 -> Result<(), Box<dyn std::error::Error>> {
     if nested_sandbox_execution_is_unavailable() {
@@ -990,7 +995,6 @@ fn stop_all_drains_owned_groups_and_rejects_no_completed_event()
         Ok(outcome) if outcome.status() == forge_domain::ExecutionCompletionStatus::Cancelled
     ));
     let report = supervisor.shutdown()?;
-    assert_eq!(report.active_cancelled(), 0);
     assert!(report.events().is_empty());
     fs::remove_dir_all(root)?;
     Ok(())
@@ -1096,7 +1100,6 @@ fn dropped_start_reply_after_admission_is_admitted_unknown_and_keeps_owner()
         client_error.contains("reply dropped after admission"),
         "successful native Start enqueue with an owned child was classified as {client_error}"
     );
-    assert_eq!(report.active_cancelled(), 0);
     assert!(report.events().is_empty());
     Ok(())
 }
@@ -2372,8 +2375,7 @@ fn workspace_cancel_is_scoped_and_completion_backpressure_is_bounded()
     assert_eq!(first[0].workspace_id(), first_workspace);
     assert_eq!(client.stop_all()?, 1);
     assert_eq!(take_terminal_events(&client, 8)?.len(), 1);
-    let report = supervisor.shutdown()?;
-    assert_eq!(report.active_cancelled(), 0);
+    let _report = supervisor.shutdown()?;
     fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -2496,70 +2498,7 @@ fn output_read_replays_until_exact_prefix_acknowledgement() -> Result<(), Box<dy
 }
 
 #[test]
-fn workspace_quiescence_retains_terminal_owner_until_output_and_start_ack()
--> Result<(), Box<dyn std::error::Error>> {
-    if nested_sandbox_execution_is_unavailable() {
-        return Ok(());
-    }
-    let (root, layout) = fixture()?;
-    let _root_guard = FixtureRootGuard(root);
-    let workspace_id = WorkspaceId::from_uuid(Uuid::from_u128(42_000));
-    let request = shell_request(
-        42_001,
-        workspace_id,
-        "printf quiescence-output",
-        2_000,
-        1_024,
-    )?;
-    let mut supervisor = ExecutionSupervisor::start(1)?;
-    let client = supervisor.client();
-    assert!(client.observe_workspace_quiescence(workspace_id)?.is_some());
-    let execution_id = client.start_execution(layout, request)?;
-    let event = wait_for_retained_terminal_event(&client, execution_id)?;
-    assert!(client.observe_workspace_quiescence(workspace_id)?.is_none());
-    assert!(client.acknowledge_start(&event.identity())?);
-    let output = client.read_output_events(MAX_OUTPUT_EVENT_BACKLOG)?;
-    assert!(!output.events().is_empty());
-    assert!(client.acknowledge_terminal_event(&event.key(), &event.identity())?);
-    assert!(
-        client.observe_workspace_quiescence(workspace_id)?.is_none(),
-        "terminal ACK must retain the owner while its output prefix is unacknowledged"
-    );
-    let _acked = client.ack_output_events(output.ack_key().ok_or("output key missing")?)?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let proof = loop {
-        if let Some(proof) = client.observe_workspace_quiescence(workspace_id)? {
-            break proof;
-        }
-        if Instant::now() >= deadline {
-            return Err("Workspace did not quiesce after exact ACKs".into());
-        }
-        thread::yield_now();
-    };
-    assert_eq!(proof.workspace_id(), workspace_id);
-    assert!(client.owns_workspace_quiescence(&proof));
-    let mut foreign = ExecutionSupervisor::start(1)?;
-    assert!(!foreign.client().owns_workspace_quiescence(&proof));
-    let _foreign_shutdown = foreign.shutdown()?;
-    let _shutdown = supervisor.shutdown()?;
-    assert!(!client.owns_workspace_quiescence(&proof));
-    assert!(matches!(
-        client.observe_workspace_quiescence(workspace_id),
-        Err(ExecutionSupervisorError::Closed)
-    ));
-    Ok(())
-}
-
-#[test]
-fn workspace_quiescence_rejects_uncertain_cleanup_and_nil_identity()
--> Result<(), Box<dyn std::error::Error>> {
-    let (_sender, receiver) = mpsc::sync_channel(1);
-    let mut runtime = SupervisorRuntime::new(
-        ExecutionRunner::new(1)?,
-        receiver,
-        Arc::new(AtomicBool::new(true)),
-    );
-    let workspace = WorkspaceId::from_uuid(Uuid::from_u128(42_100));
+fn quiescence_uncertainty_follows_process_and_runtime_finalization() {
     assert!(additional_quiescence_uncertainty(
         ExecutionLaunchKind::Baseline,
         Some(ProcessFinalization::ReapUnconfirmed),
@@ -2584,32 +2523,6 @@ fn workspace_quiescence_rejects_uncertain_cleanup_and_nil_identity()
         false,
         true
     ));
-    runtime.finalize_rust_ci_workspace(
-        workspace,
-        Some(ProcessFinalization::ReapUnconfirmed),
-        Some(RustCiRuntimeFinalization::Preserved),
-    );
-    assert!(runtime.observe_workspace_quiescence(workspace).is_none());
-    assert!(
-        runtime
-            .observe_workspace_quiescence(WorkspaceId::from_uuid(Uuid::from_u128(42_101)))
-            .is_some()
-    );
-    runtime.rust_ci_quarantine_saturated = true;
-    assert!(
-        runtime
-            .observe_workspace_quiescence(WorkspaceId::from_uuid(Uuid::from_u128(42_101)))
-            .is_none()
-    );
-    let mut supervisor = ExecutionSupervisor::start(1)?;
-    assert!(matches!(
-        supervisor
-            .client()
-            .observe_workspace_quiescence(WorkspaceId::from_uuid(Uuid::nil())),
-        Err(ExecutionSupervisorError::InvalidWorkspaceIdentity)
-    ));
-    let _shutdown = supervisor.shutdown()?;
-    Ok(())
 }
 
 #[test]

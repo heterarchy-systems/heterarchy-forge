@@ -6,11 +6,11 @@
 
 use forge_control::{ForgeControlClient, ResolvedWorkspaceScope};
 use forge_domain::{
-    ActivityId, AuthenticatedPrincipal, ChangeSetId, CheckpointId, GoalBlocker, GoalBlockerKind,
-    GoalCompletionBlocker, GoalContract, GoalEvidenceRef, GoalFailure, GoalHardCheck, GoalId,
-    GoalLifecycleAction, GoalMutationAction, GoalMutationCommand, GoalMutationDigest,
-    GoalMutationKind, GoalMutationRequestId, GoalObjective, GoalPublicReason, GoalReview,
-    GoalStatement, GoalVerificationRequirement,
+    ActivityId, ChangeSetId, CheckpointId, GoalBlocker, GoalBlockerKind, GoalCompletionBlocker,
+    GoalContract, GoalEvidenceRef, GoalFailure, GoalHardCheck, GoalId, GoalLifecycleAction,
+    GoalMutationAction, GoalMutationCommand, GoalMutationDigest, GoalMutationKind,
+    GoalMutationRequestId, GoalObjective, GoalPublicReason, GoalReview, GoalStatement,
+    GoalVerificationRequirement,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -215,8 +215,8 @@ pub(super) fn parse_readback(
     value: &Value,
 ) -> Result<forge_control::GoalMutationReadbackRequest, ForgeError> {
     let body: ReadbackBody = parse_body(value, "goal.mutation_readback payload is invalid")?;
-    require_id(body.scope.workspace_id, "scope workspace id")?;
-    require_id(body.scope.locator.location_id, "scope location id")?;
+    super::require_id(body.scope.workspace_id, "scope workspace id")?;
+    super::require_id(body.scope.locator.location_id, "scope location id")?;
     let expected_request_digest = body
         .expected_request_digest
         .as_deref()
@@ -224,12 +224,12 @@ pub(super) fn parse_readback(
         .transpose()?;
     Ok(forge_control::GoalMutationReadbackRequest {
         scope: super::decode_scope(&body.scope)?,
-        activity_id: forge_domain::ActivityId::from_uuid(require_id(
+        activity_id: forge_domain::ActivityId::from_uuid(super::require_id(
             body.activity_id,
             "activity id",
         )?),
-        goal_id: GoalId::from_uuid(require_id(body.goal_id, "goal id")?),
-        mutation_request_id: GoalMutationRequestId::from_uuid(require_id(
+        goal_id: GoalId::from_uuid(super::require_id(body.goal_id, "goal id")?),
+        mutation_request_id: GoalMutationRequestId::from_uuid(super::require_id(
             body.mutation_request_id,
             "mutation request id",
         )?),
@@ -371,10 +371,10 @@ fn build_request(
     action: GoalMutationAction,
 ) -> Result<forge_control::GoalMutationRequest, ForgeError> {
     let command = GoalMutationCommand::new(
-        GoalMutationRequestId::from_uuid(require_id(request_id, "mutation request id")?),
+        GoalMutationRequestId::from_uuid(super::require_id(request_id, "mutation request id")?),
         actor,
         scope.workspace_revision(),
-        GoalId::from_uuid(require_id(goal_id, "goal id")?),
+        GoalId::from_uuid(super::require_id(goal_id, "goal id")?),
         expected_revision.map(decode_goal_revision).transpose()?,
         decode_timestamp(observed_at_ms)?,
         action,
@@ -445,7 +445,10 @@ fn parse_verification_requirement(
             change_set_id,
             description,
         } => Ok(GoalVerificationRequirement::ChangeSetSealed {
-            change_set_id: ChangeSetId::from_uuid(require_id(change_set_id, "change set id")?),
+            change_set_id: ChangeSetId::from_uuid(super::require_id(
+                change_set_id,
+                "change set id",
+            )?),
             description: GoalStatement::new(description)
                 .map_err(|_| ForgeError::invalid_input("verification description is invalid"))?,
         }),
@@ -453,7 +456,10 @@ fn parse_verification_requirement(
             checkpoint_id,
             description,
         } => Ok(GoalVerificationRequirement::CheckpointReady {
-            checkpoint_id: CheckpointId::from_uuid(require_id(checkpoint_id, "checkpoint id")?),
+            checkpoint_id: CheckpointId::from_uuid(super::require_id(
+                checkpoint_id,
+                "checkpoint id",
+            )?),
             description: GoalStatement::new(description)
                 .map_err(|_| ForgeError::invalid_input("verification description is invalid"))?,
         }),
@@ -537,21 +543,9 @@ fn actor_json(value: forge_domain::ActivityCoordinatorActor) -> Value {
         "activity_id": value.activity_id().into_uuid(),
         "agent_id": value.agent_id().into_uuid(),
         "expected_coordinator_revision": value.expected_revision().get(),
-        "principal": principal_json(value.principal()),
+        "principal": super::encode_principal_json(value.principal()),
         "session_id": value.session_id().into_uuid(),
     })
-}
-
-pub(super) fn principal_json(value: AuthenticatedPrincipal) -> Value {
-    match value {
-        AuthenticatedPrincipal::TrustedStdio => json!({ "kind": "trusted_stdio" }),
-        AuthenticatedPrincipal::DirectToken(id) => {
-            json!({ "kind": "direct_token", "token_id": id.into_uuid() })
-        }
-        AuthenticatedPrincipal::OAuthGrant(id) => {
-            json!({ "kind": "oauth_grant", "grant_id": id.into_uuid() })
-        }
-    }
 }
 
 fn mutation_kind_json(value: GoalMutationKind) -> &'static str {
@@ -576,13 +570,4 @@ fn goal_status_json(value: forge_domain::GoalStatusKind) -> &'static str {
         forge_domain::GoalStatusKind::Failed => "failed",
         forge_domain::GoalStatusKind::Cancelled => "cancelled",
     }
-}
-
-fn require_id(value: Uuid, label: &str) -> Result<Uuid, ForgeError> {
-    if value.is_nil() {
-        return Err(ForgeError::invalid_input(format!(
-            "{label} must not be nil"
-        )));
-    }
-    Ok(value)
 }

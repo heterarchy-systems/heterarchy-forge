@@ -3,8 +3,8 @@ use forge_domain::{
     ApprovalRequestState, ApprovalRevision, AutoApprovalScope, BeginExecution,
     ExecutionActionClass, ExecutionAgentProvenance, ExecutionAuthorizationRequest, ExecutionGrant,
     ExecutionGrantId, ExecutionGrantRevision, ExecutionListLimit, ExecutionPolicyDisposition,
-    GoalWorkAttribution, PolicyRevision, ProjectCommandEvidence, RegisteredApprovalRequest,
-    RuntimeInstanceId, TimestampMillis, WorkspacePolicy,
+    GoalWorkAttribution, ProjectCommandEvidence, RegisteredApprovalRequest, RuntimeInstanceId,
+    TimestampMillis, WorkspacePolicy,
 };
 use forge_persistence::{
     AutoApprovalExecutionRecord, BeginExecutionRecord, ExecutionAdmissionContext,
@@ -62,15 +62,6 @@ pub(crate) type ApprovalExecutionGrantReadback = Option<(
     Option<forge_domain::RegisteredExecution>,
     Option<ExecutionGrant>,
 )>;
-
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspacePolicyReplaceRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub policy: WorkspacePolicy,
-    pub expected_revision: PolicyRevision,
-    pub observed_at: TimestampMillis,
-}
 
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,9 +245,6 @@ impl AutoApprovalConsumeResult {
     pub(crate) const fn journal(&self) -> &crate::execution_journal::ExecutionJournalAuthority {
         &self.journal
     }
-    pub const fn scope(&self) -> &ResolvedWorkspaceScope {
-        &self.scope
-    }
 
     pub const fn layout(&self) -> &ExistingWorkspaceStateLayout {
         &self.layout
@@ -271,16 +259,9 @@ impl ApprovalGrantConsumeResult {
     pub(crate) const fn journal(&self) -> &crate::execution_journal::ExecutionJournalAuthority {
         &self.journal
     }
-    pub const fn scope(&self) -> &ResolvedWorkspaceScope {
-        &self.scope
-    }
 
     pub const fn layout(&self) -> &ExistingWorkspaceStateLayout {
         &self.layout
-    }
-
-    pub const fn grant(&self) -> &ExecutionGrant {
-        &self.grant
     }
 
     pub const fn begin(&self) -> &BeginExecutionRecord {
@@ -294,47 +275,9 @@ impl ForgeControl {
         scope: &ResolvedWorkspaceScope,
         observed_at: TimestampMillis,
     ) -> Result<WorkspacePolicy, ControlError> {
-        let (fresh_scope, mut store) = self.open_approval_workspace(scope)?;
+        let (fresh_scope, mut store) = self.open_exact_workspace(scope)?;
         let policy = store
             .ensure_workspace_policy(observed_at)
-            .map_err(map_activity_store_error)?;
-        if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
-            return Err(ControlError::committed());
-        }
-        Ok(policy)
-    }
-
-    /// Read the current Workspace policy without creating a default policy.
-    /// Auto Approval status uses this to distinguish policy drift from a live
-    /// scope while keeping observation effect-free.
-    pub fn get_workspace_policy(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<Option<WorkspacePolicy>, ControlError> {
-        let (fresh_scope, store) = self.open_approval_workspace(scope)?;
-        let policy = store
-            .get_workspace_policy()
-            .map_err(map_activity_store_error)?;
-        if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
-            return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
-        }
-        Ok(policy)
-    }
-
-    pub fn replace_workspace_policy(
-        &self,
-        request: &WorkspacePolicyReplaceRequest,
-    ) -> Result<WorkspacePolicy, ControlError> {
-        if request.policy.workspace_id() != request.scope.workspace_id() {
-            return Err(ControlError::new(ControlErrorCode::ApprovalConflict));
-        }
-        let (fresh_scope, mut store) = self.open_approval_workspace(&request.scope)?;
-        let policy = store
-            .replace_workspace_policy(
-                &request.policy,
-                request.expected_revision,
-                request.observed_at,
-            )
             .map_err(map_activity_store_error)?;
         if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
             return Err(ControlError::committed());
@@ -431,7 +374,7 @@ impl ForgeControl {
         scope: &ResolvedWorkspaceScope,
         limit: ExecutionListLimit,
     ) -> Result<Vec<RegisteredApprovalRequest>, ControlError> {
-        let (fresh_scope, store) = self.open_approval_workspace(scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(scope)?;
         let approvals = store
             .list_pending_approvals(scope.workspace_id(), limit)
             .map_err(map_activity_store_error)?;
@@ -454,7 +397,7 @@ impl ForgeControl {
         )>,
         ControlError,
     > {
-        let (fresh_scope, store) = self.open_approval_workspace(scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(scope)?;
         let Some((approval, execution)) = store
             .get_approval_request_with_execution(approval_id)
             .map_err(map_activity_store_error)?
@@ -487,7 +430,7 @@ impl ForgeControl {
         scope: &ResolvedWorkspaceScope,
         approval_id: ApprovalRequestId,
     ) -> Result<ApprovalExecutionGrantReadback, ControlError> {
-        let (fresh_scope, store) = self.open_approval_workspace(scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(scope)?;
         let Some((approval, execution, grant)) = store
             .get_approval_request_with_execution_and_grant(approval_id)
             .map_err(map_activity_store_error)?
@@ -521,7 +464,7 @@ impl ForgeControl {
         &self,
         request: &ApprovalOnceRequest,
     ) -> Result<(RegisteredApprovalRequest, ExecutionGrant), ControlError> {
-        let (fresh_scope, mut store) = self.open_approval_workspace(&request.scope)?;
+        let (fresh_scope, mut store) = self.open_exact_workspace(&request.scope)?;
         let result = store
             .approve_once(
                 request.approval_id,
@@ -541,7 +484,7 @@ impl ForgeControl {
         &self,
         request: &ApprovalDecisionRequest,
     ) -> Result<RegisteredApprovalRequest, ControlError> {
-        let (fresh_scope, mut store) = self.open_approval_workspace(&request.scope)?;
+        let (fresh_scope, mut store) = self.open_exact_workspace(&request.scope)?;
         let approval = store
             .decide_pending_approval(
                 request.approval_id,
@@ -563,7 +506,7 @@ impl ForgeControl {
         if request.auto_scope.workspace_id() != request.scope.workspace_id() {
             return Err(ControlError::new(ControlErrorCode::ApprovalConflict));
         }
-        let (fresh_scope, mut store) = self.open_approval_workspace(&request.scope)?;
+        let (fresh_scope, mut store) = self.open_exact_workspace(&request.scope)?;
         let policy = store
             .ensure_workspace_policy(request.created_at)
             .map_err(map_activity_store_error)?;
@@ -583,7 +526,7 @@ impl ForgeControl {
         &self,
         request: &AutoApprovalScopeRevokeRequest,
     ) -> Result<AutoApprovalScope, ControlError> {
-        let (fresh_scope, mut store) = self.open_approval_workspace(&request.scope)?;
+        let (fresh_scope, mut store) = self.open_exact_workspace(&request.scope)?;
         let scope = store
             .revoke_auto_approval_scope(
                 request.auto_scope_id,
@@ -605,7 +548,7 @@ impl ForgeControl {
         scope: &ResolvedWorkspaceScope,
         id: forge_domain::AutoApprovalScopeId,
     ) -> Result<Option<AutoApprovalScope>, ControlError> {
-        let (fresh_scope, store) = self.open_approval_workspace(scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(scope)?;
         let result = store
             .get_auto_approval_scope(id)
             .map_err(map_activity_store_error)?;
@@ -798,23 +741,6 @@ impl ForgeControl {
             principal: provenance.principal(),
         })?;
         Ok(())
-    }
-
-    fn open_approval_workspace(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<(ResolvedWorkspaceScope, forge_persistence::WorkspaceStore), ControlError> {
-        let (fresh_scope, store) = self.open_resolved_workspace(
-            scope.locator().location_id(),
-            scope.locator().expected_revision(),
-            scope.locator(),
-        )?;
-        if fresh_scope != *scope {
-            return Err(ControlError::new(
-                ControlErrorCode::WorkspaceRevisionConflict,
-            ));
-        }
-        Ok((fresh_scope, store))
     }
 }
 

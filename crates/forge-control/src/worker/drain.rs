@@ -35,7 +35,6 @@ where
             | ForgeControlRequest::WorkspaceDiscover { .. }
             | ForgeControlRequest::ResolveWorkspace { .. }
             | ForgeControlRequest::WorkspaceDoctor { .. }
-            | ForgeControlRequest::WorkspaceIdentityDoctor { .. }
             | ForgeControlRequest::BootstrapActivity { .. }) => reject_queued_workspace(request),
             request @ (ForgeControlRequest::AgentSessionOpen { .. }
             | ForgeControlRequest::AgentCoordinationView { .. }
@@ -60,7 +59,6 @@ where
             | ForgeControlRequest::AgentDepartureReconcileDestination { .. }
             | ForgeControlRequest::AgentDepartureReconciliationRead { .. }
             | ForgeControlRequest::EffectFactOutboxRead { .. }
-            | ForgeControlRequest::AgentSessionProve { .. }
             | ForgeControlRequest::AgentSetFocus { .. }
             | ForgeControlRequest::AgentVerifyExecutionAuthority { .. }
             | ForgeControlRequest::AgentAssignmentMutate { .. }
@@ -90,7 +88,6 @@ where
             | ForgeControlRequest::RenewActivityLeaseBatch { response, .. }
             | ForgeControlRequest::CloseActivity { response, .. }
             | ForgeControlRequest::CloseOwnedActivityBatch { response, .. }
-            | ForgeControlRequest::ReleaseActivityLease { response, .. }
             | ForgeControlRequest::ReleaseActivityLeaseBatch { response, .. } => {
                 let _ignored =
                     response.send(Err(ControlError::new(ControlErrorCode::WorkerShuttingDown)));
@@ -143,26 +140,19 @@ where
                 );
             }
             request @ (ForgeControlRequest::ExecutionMarkRunning { .. }
-            | ForgeControlRequest::ExecutionComplete { .. }
             | ForgeControlRequest::ExecutionJournalOutput { .. }
             | ForgeControlRequest::ExecutionJournalComplete { .. }
             | ForgeControlRequest::ExecutionJournalCompleteGenerated { .. }
             | ForgeControlRequest::ExecutionJournalFail { .. }
             | ForgeControlRequest::ExecutionJournalReconcileOutput { .. }
             | ForgeControlRequest::ExecutionJournalReconcileTerminal { .. }
-            | ForgeControlRequest::ExecutionFail { .. }
-            | ForgeControlRequest::ExecutionReconcile { .. }
-            | ForgeControlRequest::ExecutionList { .. }
             | ForgeControlRequest::ExecutionGet { .. }
             | ForgeControlRequest::VerificationProjection { .. }
             | ForgeControlRequest::ExecutionEvidenceInventory { .. }
             | ForgeControlRequest::ExecutionEvidenceRead { .. }
-            | ForgeControlRequest::ExecutionGeneratedPackage { .. }
             | ForgeControlRequest::ExecutionGetEvidence { .. }
             | ForgeControlRequest::ExecutionGetAuthorized { .. }
             | ForgeControlRequest::ExecutionOutputAppendBatch { .. }
-            | ForgeControlRequest::ExecutionOutputRead { .. }
-            | ForgeControlRequest::ExecutionOutputReadAuthorized { .. }
             | ForgeControlRequest::ExecutionReadAuthorized { .. }) => {
                 reject_queued_execution(request);
             }
@@ -170,7 +160,6 @@ where
             | ForgeControlRequest::GoalReviseContract { .. }
             | ForgeControlRequest::GoalGet { .. }
             | ForgeControlRequest::GoalList { .. }
-            | ForgeControlRequest::GoalTransition { .. }
             | ForgeControlRequest::GoalReview { .. }
             | ForgeControlRequest::GoalComplete { .. }) => reject_queued_goal(request),
             request @ (ForgeControlRequest::DagGetCurrent { .. }
@@ -210,8 +199,6 @@ where
                 reject_queued_recovery(request);
             }
             request @ (ForgeControlRequest::EnsureWorkspacePolicy { .. }
-            | ForgeControlRequest::GetWorkspacePolicy { .. }
-            | ForgeControlRequest::ReplaceWorkspacePolicy { .. }
             | ForgeControlRequest::WorkspaceQueueSettingsGet { .. }
             | ForgeControlRequest::WorkspaceQueueSettingsReplace { .. }
             | ForgeControlRequest::GoalDelete { .. }
@@ -318,8 +305,7 @@ pub(super) fn reject_queued_agent_state(request: ForgeControlRequest) {
         ForgeControlRequest::AgentSessionResolve { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        ForgeControlRequest::AgentSessionProve { response, .. }
-        | ForgeControlRequest::AgentSetFocus { response, .. } => {
+        ForgeControlRequest::AgentSetFocus { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::AgentDepartureReconcile { response, .. }
@@ -425,9 +411,6 @@ pub(super) fn reject_queued_workspace(request: ForgeControlRequest) {
         ForgeControlRequest::WorkspaceDoctor { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        ForgeControlRequest::WorkspaceIdentityDoctor { response } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
         ForgeControlRequest::BootstrapActivity { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
@@ -437,11 +420,7 @@ pub(super) fn reject_queued_workspace(request: ForgeControlRequest) {
 
 pub(super) fn reject_queued_approval(request: ForgeControlRequest) {
     match request {
-        ForgeControlRequest::EnsureWorkspacePolicy { response, .. }
-        | ForgeControlRequest::ReplaceWorkspacePolicy { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::GetWorkspacePolicy { response, .. } => {
+        ForgeControlRequest::EnsureWorkspacePolicy { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::WorkspaceQueueSettingsGet { response, .. } => {
@@ -518,16 +497,10 @@ pub(super) fn reject_queued_execution(request: ForgeControlRequest) {
         | ForgeControlRequest::ExecutionJournalCompleteGenerated { response, .. }
         | ForgeControlRequest::ExecutionJournalFail { response, .. }
         | ForgeControlRequest::ExecutionMarkRunning { response, .. }
-        | ForgeControlRequest::ExecutionComplete { response, .. }
-        | ForgeControlRequest::ExecutionFail { response, .. }
         | ForgeControlRequest::ExecutionGetAuthorized { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::ExecutionGetEvidence { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ExecutionReconcile { response, .. }
-        | ForgeControlRequest::ExecutionList { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::ExecutionGet { response, .. } => {
@@ -542,15 +515,8 @@ pub(super) fn reject_queued_execution(request: ForgeControlRequest) {
         ForgeControlRequest::ExecutionEvidenceRead { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        ForgeControlRequest::ExecutionGeneratedPackage { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
         ForgeControlRequest::ExecutionJournalOutput { response, .. }
         | ForgeControlRequest::ExecutionOutputAppendBatch { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ExecutionOutputRead { response, .. }
-        | ForgeControlRequest::ExecutionOutputReadAuthorized { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::ExecutionReadAuthorized { response, .. } => {
@@ -564,7 +530,6 @@ pub(super) fn reject_queued_goal(request: ForgeControlRequest) {
     match request {
         ForgeControlRequest::GoalCreate { response, .. }
         | ForgeControlRequest::GoalReviseContract { response, .. }
-        | ForgeControlRequest::GoalTransition { response, .. }
         | ForgeControlRequest::GoalComplete { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }

@@ -1,11 +1,11 @@
 use std::fmt;
 
 use forge_domain::{
-    ActivityId, ActivityLeaseBatchLimit, ActivityLeaseProjection, ActivityLeaseRevision,
-    ActivityListLimit, ActivityProjection, BootstrapActivity as BootstrapActivityCommand,
-    BootstrapActivityDecision, CloseActivity, LocationId, LocationListLimit, LocationRevision,
-    RegisteredActivity, RegisteredLocation, ReleaseActivityLease, RenewActivityLease,
-    RuntimeInstanceId, SetLocationState, TimestampMillis, WorkspaceId, WorkspaceRevision,
+    ActivityId, ActivityLeaseBatchLimit, ActivityLeaseRevision, ActivityListLimit,
+    ActivityProjection, BootstrapActivity as BootstrapActivityCommand, BootstrapActivityDecision,
+    CloseActivity, LocationId, LocationListLimit, LocationRevision, RegisteredActivity,
+    RegisteredLocation, ReleaseActivityLease, RenewActivityLease, RuntimeInstanceId,
+    SetLocationState, TimestampMillis, WorkspaceId, WorkspaceRevision,
 };
 use forge_persistence::{GlobalRegistry, WorkspaceStore, WorkspaceStoreError};
 use forge_workspace::{
@@ -219,7 +219,6 @@ pub enum ActivityOperationStatus {
     Renewed,
     Closed,
     Released,
-    AlreadyTerminal,
     /// The transaction committed, but fresh scope revalidation could not
     /// confirm the resulting projection.
     CommittedButUnconfirmed,
@@ -229,11 +228,7 @@ impl ActivityOperationStatus {
     pub const fn is_committed(self) -> bool {
         matches!(
             self,
-            Self::Renewed
-                | Self::Closed
-                | Self::Released
-                | Self::AlreadyTerminal
-                | Self::CommittedButUnconfirmed
+            Self::Renewed | Self::Closed | Self::Released | Self::CommittedButUnconfirmed
         )
     }
 
@@ -325,10 +320,6 @@ impl ActivityOperation {
         }
     }
 
-    pub fn lease(&self) -> Option<&ActivityLeaseProjection> {
-        self.activity().map(RegisteredActivity::lease)
-    }
-
     pub fn activities(&self) -> &[RegisteredActivity] {
         match self {
             Self::Single { .. } => &[],
@@ -397,10 +388,6 @@ impl OwnedActivityLease {
     pub const fn expected_lease_revision(&self) -> ActivityLeaseRevision {
         self.expected_lease_revision
     }
-
-    pub const fn observed_at(&self) -> TimestampMillis {
-        self.observed_at
-    }
 }
 
 /// Remote/UI-neutral result of bootstrapping one Activity lease.
@@ -431,21 +418,6 @@ impl ActivityBootstrap {
 
     pub const fn activity(&self) -> Option<&RegisteredActivity> {
         self.activity.as_ref()
-    }
-
-    pub fn lease(&self) -> Option<&ActivityLeaseProjection> {
-        self.activity.as_ref().map(RegisteredActivity::lease)
-    }
-
-    /// Derive caller-time liveness without reading a clock or mutating the
-    /// durable row.
-    pub fn projection(
-        &self,
-        observed_at: TimestampMillis,
-    ) -> Option<forge_domain::ActivityProjection> {
-        self.activity
-            .clone()
-            .map(|activity| forge_domain::ActivityProjection::from_activity(activity, observed_at))
     }
 
     pub const fn status(&self) -> ActivityBootstrapStatus {
@@ -479,22 +451,16 @@ pub struct ForgeControl {
     pub(crate) session_authority: Box<dyn crate::AgentSessionAuthority>,
     pub(crate) node_worktrees_root: std::path::PathBuf,
     pub(crate) dag_run_worktrees_root: std::path::PathBuf,
-    pub(crate) verification_timeouts: std::sync::Mutex<forge_execution::VerificationTimeoutPolicy>,
 }
 
 impl fmt::Debug for ForgeControl {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let tracked_windows = self
-            .verification_timeouts
-            .lock()
-            .map_or(0, |policy| policy.tracked_window_count());
         formatter
             .debug_struct("ForgeControl")
             .field("locations", &self.locations)
             .field("session_authority", &"<injected>")
             .field("node_worktrees_root", &self.node_worktrees_root)
             .field("dag_run_worktrees_root", &self.dag_run_worktrees_root)
-            .field("verification_timeout_windows", &tracked_windows)
             .finish()
     }
 }
@@ -515,9 +481,6 @@ impl ForgeControl {
             session_authority: authority,
             node_worktrees_root: worktrees.node_worktrees_root,
             dag_run_worktrees_root: worktrees.dag_run_worktrees_root,
-            verification_timeouts: std::sync::Mutex::new(
-                forge_execution::VerificationTimeoutPolicy::new(),
-            ),
         }
     }
 
@@ -909,6 +872,14 @@ impl ForgeControl {
             && workspace.root().as_path() == candidate.absolute_root()
     }
 
+    pub(crate) fn open_exact_workspace(
+        &self,
+        scope: &ResolvedWorkspaceScope,
+    ) -> Result<(ResolvedWorkspaceScope, WorkspaceStore), ControlError> {
+        let (fresh_scope, _, store) = self.open_exact_workspace_with_layout(scope)?;
+        Ok((fresh_scope, store))
+    }
+
     pub(crate) fn open_exact_workspace_with_layout(
         &self,
         scope: &ResolvedWorkspaceScope,
@@ -1205,7 +1176,6 @@ pub(crate) fn map_location_error(error: LocationServiceError) -> ControlError {
         }
         LocationServiceError::Discovery(_) => ControlErrorCode::LocationUnavailable,
         LocationServiceError::WorkspaceKey(_)
-        | LocationServiceError::WorkspaceResolve(_)
         | LocationServiceError::WorkspaceLocator(_)
         | LocationServiceError::InvalidName(_)
         | LocationServiceError::InvalidRoot(_)
@@ -1423,8 +1393,7 @@ fn map_activity_store_code(error: WorkspaceStoreError) -> ControlError {
                 ControlErrorCode::PersistenceFailure
             }
             forge_persistence::AdmissionEnvelopeError::Invalid(_)
-            | forge_persistence::AdmissionEnvelopeError::IdentityConflict
-            | forge_persistence::AdmissionEnvelopeError::ReplayedForDifferentExecution => {
+            | forge_persistence::AdmissionEnvelopeError::IdentityConflict => {
                 ControlErrorCode::ExecutionConflict
             }
         },

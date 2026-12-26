@@ -364,10 +364,6 @@ impl DagNodeCandidateRecord {
         self.gate_execution_id
     }
 
-    pub const fn completion_request_id(&self) -> Option<Uuid> {
-        self.completion_request_id
-    }
-
     pub const fn accepted_at(&self) -> Option<TimestampMillis> {
         self.accepted_at
     }
@@ -447,10 +443,6 @@ impl DagNodeCandidateVerificationBinding {
 
     pub const fn candidate_file_count(&self) -> u64 {
         self.candidate_file_count
-    }
-
-    pub const fn bound_at(&self) -> TimestampMillis {
-        self.bound_at
     }
 }
 

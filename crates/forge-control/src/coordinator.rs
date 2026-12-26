@@ -8,9 +8,7 @@ use forge_domain::{
     AgentInstanceId, AuthenticatedPrincipal, ClaimActivityCoordinator, TimestampMillis,
     TransferActivityCoordinator,
 };
-use forge_persistence::{
-    AgentStoreError, CoordinatorStoreError, WorkspaceStore, WorkspaceStoreError,
-};
+use forge_persistence::{AgentStoreError, CoordinatorStoreError, WorkspaceStoreError};
 
 use crate::error::{ControlError, ControlErrorCode};
 use crate::service::{ForgeControl, ResolvedWorkspaceScope};
@@ -59,7 +57,7 @@ impl ForgeControl {
         &self,
         request: &CoordinatorGetRequest,
     ) -> Result<Option<ActivityCoordinatorBinding>, ControlError> {
-        let (scope, store) = self.open_coordinator_workspace(&request.scope)?;
+        let (scope, store) = self.open_exact_workspace(&request.scope)?;
         let result = store
             .get_activity_coordinator(request.activity_id)
             .map_err(map_coordinator_store_error)?;
@@ -76,7 +74,7 @@ impl ForgeControl {
         &self,
         request: &CoordinatorActorRequest,
     ) -> Result<Option<ActivityCoordinatorActor>, ControlError> {
-        let (scope, store) = self.open_coordinator_workspace(&request.scope)?;
+        let (scope, store) = self.open_exact_workspace(&request.scope)?;
         let binding = store
             .get_activity_coordinator(request.activity_id)
             .map_err(map_coordinator_store_error)?;
@@ -143,7 +141,7 @@ impl ForgeControl {
             session_id: request.session_id,
             principal: request.principal,
         })?;
-        let (scope, mut store) = self.open_coordinator_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         let result = store
             .claim_activity_coordinator(
                 ClaimActivityCoordinator::new(
@@ -157,7 +155,7 @@ impl ForgeControl {
                 admitted_at,
             )
             .map_err(map_coordinator_store_error)?;
-        self.confirm_coordinator_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
     }
 
@@ -170,7 +168,7 @@ impl ForgeControl {
             session_id: request.current_session_id,
             principal: request.principal,
         })?;
-        let (scope, mut store) = self.open_coordinator_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         let actor = ActivityCoordinatorActor::new(
             scope.workspace_id(),
             request.activity_id,
@@ -185,37 +183,8 @@ impl ForgeControl {
                 admitted_at,
             )
             .map_err(map_coordinator_store_error)?;
-        self.confirm_coordinator_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
-    }
-
-    fn open_coordinator_workspace(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<(ResolvedWorkspaceScope, WorkspaceStore), ControlError> {
-        let (fresh_scope, store) = self.open_resolved_workspace(
-            scope.locator().location_id(),
-            scope.locator().expected_revision(),
-            scope.locator(),
-        )?;
-        if fresh_scope != *scope {
-            return Err(ControlError::new(
-                ControlErrorCode::WorkspaceRevisionConflict,
-            ));
-        }
-        Ok((fresh_scope, store))
-    }
-
-    fn confirm_coordinator_write(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        store: &WorkspaceStore,
-    ) -> Result<(), ControlError> {
-        if self.committed_scope_matches_with_store(scope, store) {
-            Ok(())
-        } else {
-            Err(ControlError::committed())
-        }
     }
 }
 
@@ -244,15 +213,11 @@ pub(crate) fn map_coordinator_store_error(error: WorkspaceStoreError) -> Control
             | CoordinatorStoreError::ActiveExecution(_)
             | CoordinatorStoreError::CoordinationRevisionConflict
             | CoordinatorStoreError::Agent(
-                AgentStoreError::SessionAttachmentConflict
-                | AgentStoreError::SessionPrincipalConflict
-                | AgentStoreError::SessionBindingConflict
+                AgentStoreError::SessionBindingConflict
                 | AgentStoreError::PrincipalConflict
                 | AgentStoreError::UnresolvedLegacy(_)
                 | AgentStoreError::AgentDetached(_)
                 | AgentStoreError::CurrentCoordinatorCannotDetach(_)
-                | AgentStoreError::ActiveWriterLease(_)
-                | AgentStoreError::ActiveExecution(_)
                 | AgentStoreError::ActivityNotFound(_)
                 | AgentStoreError::ActivityWorkspaceMismatch { .. }
                 | AgentStoreError::ActivityAgentMismatch { .. }

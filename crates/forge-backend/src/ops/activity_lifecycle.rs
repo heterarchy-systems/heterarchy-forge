@@ -58,7 +58,7 @@ fn parse_read(payload: &Value) -> Result<ActivityLifecycleRequest, ForgeError> {
 
     let body: Body = parse_body(payload, "activity.get payload is invalid")?;
     let scope = decode_scope_checked(&body.scope, "activity.get")?;
-    let activity_id = ActivityId::from_uuid(require_id(body.activity_id, "activity id")?);
+    let activity_id = ActivityId::from_uuid(super::require_id(body.activity_id, "activity id")?);
     Ok(ActivityLifecycleRequest::Read(ActivityReadRequest {
         scope,
         activity_id,
@@ -77,8 +77,8 @@ fn parse_close(payload: &Value) -> Result<ActivityLifecycleRequest, ForgeError> 
 
     let body: Body = parse_body(payload, "activity.close payload is invalid")?;
     let scope = decode_scope_checked(&body.scope, "activity.close")?;
-    let activity_id = ActivityId::from_uuid(require_id(body.activity_id, "activity id")?);
-    let runtime_instance_id = RuntimeInstanceId::from_uuid(require_id(
+    let activity_id = ActivityId::from_uuid(super::require_id(body.activity_id, "activity id")?);
+    let runtime_instance_id = RuntimeInstanceId::from_uuid(super::require_id(
         body.runtime_instance_id,
         "activity runtime instance id",
     )?);
@@ -96,21 +96,12 @@ fn decode_scope_checked(
     scope: &ScopeDto,
     operation: &str,
 ) -> Result<ResolvedWorkspaceScope, ForgeError> {
-    require_id(scope.workspace_id, &format!("{operation} Workspace id"))?;
-    require_id(
+    super::require_id(scope.workspace_id, &format!("{operation} Workspace id"))?;
+    super::require_id(
         scope.locator.location_id,
         &format!("{operation} Location id"),
     )?;
     decode_scope(scope)
-}
-
-fn require_id(value: Uuid, label: &str) -> Result<Uuid, ForgeError> {
-    if value.is_nil() {
-        return Err(ForgeError::invalid_input(format!(
-            "{label} must not be nil"
-        )));
-    }
-    Ok(value)
 }
 
 /// Execute one parsed Activity operation through the existing control client.
@@ -232,7 +223,7 @@ pub(super) fn registered_activity_json(activity: &RegisteredActivity) -> Value {
     })
 }
 
-const fn activity_state_name(state: ActivityState) -> &'static str {
+pub(super) const fn activity_state_name(state: ActivityState) -> &'static str {
     match state {
         ActivityState::Open => "open",
         ActivityState::Closed => "closed",
@@ -247,7 +238,6 @@ pub(super) const fn activity_operation_status_name(
         ActivityOperationStatus::Renewed => "renewed",
         ActivityOperationStatus::Closed => "closed",
         ActivityOperationStatus::Released => "released",
-        ActivityOperationStatus::AlreadyTerminal => "already_terminal",
         ActivityOperationStatus::CommittedButUnconfirmed => "committed_but_unconfirmed",
     }
 }

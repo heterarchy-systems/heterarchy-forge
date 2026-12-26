@@ -1,10 +1,7 @@
-//! Typed HTTP adapter for caller-owned Activity lease renewal and release.
+//! HTTP adapter for caller-owned Activity lease renewal and release.
 //!
-//! The dedicated `ActivityLeaseClient` owns the narrow native worker lane and
-//! the existing Forge control service owns scope, owner, expiry, uniqueness,
-//! and transaction semantics. This module only decodes bounded wire values,
-//! submits a single command through the native batch-of-one path, and proves
-//! the returned rows before projecting a confirmed result.
+//! Forge control owns scope, owner, expiry, uniqueness and transactions. This
+//! module proves the returned rows before projecting a confirmed result.
 
 use forge_control::{
     ActivityLeaseClient, ActivityLeaseOperation, ActivityOperationStatus, ResolvedWorkspaceScope,

@@ -1,6 +1,6 @@
 use super::*;
 use forge_control::{
-    AgentContextRequest, AgentExecutionAuthorityRequest, DagNodeUpdateRequest, FileActivityScope,
+    AgentExecutionAuthorityRequest, DagNodeUpdateRequest, FileActivityScope,
     SubmitExecutionForApproval,
 };
 use forge_domain::{
@@ -18,44 +18,12 @@ struct VerifiedDagFixture {
     provider_snapshot_b: Uuid,
 }
 
-fn scope_payload(fixture: &Fixture) -> Value {
-    json!({
-        "workspace_id": fixture.scope.workspace_id().into_uuid(),
-        "workspace_revision": fixture.scope.workspace_revision().get(),
-        "locator": {
-            "location_id": fixture.scope.locator().location_id().into_uuid(),
-            "expected_revision": fixture.scope.locator().expected_revision().get(),
-            "relative_root": fixture.scope.locator().relative_root().to_string_lossy(),
-        },
-    })
-}
-
 fn actor_payload(fixture: &Fixture) -> Value {
     json!({
         "workspace_id": fixture.scope.workspace_id().into_uuid(),
         "session_id": fixture.session_id.into_uuid(),
         "principal": {"kind": "trusted_stdio"},
     })
-}
-
-async fn post_command_with_request_id(
-    address: SocketAddr,
-    op: &str,
-    request_id: Uuid,
-    payload: Value,
-) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-    let body = json!({
-        "forge_api": 1,
-        "request_id": request_id,
-        "op": op,
-        "payload": payload,
-    })
-    .to_string();
-    let request = format!(
-        "POST /api/v1/commands/{op} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {SECRET}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    exchange_json(address, &request).await
 }
 
 fn install_rust_ci_capability(fixture: &mut Fixture) -> Result<(), Box<dyn std::error::Error>> {
@@ -90,28 +58,6 @@ fn install_rust_ci_capability(fixture: &mut Fixture) -> Result<(), Box<dyn std::
     fixture.approval =
         ForgeApprovalCoordinator::start(fixture.client.clone(), fixture.execution.client())?;
     Ok(())
-}
-
-fn next_work_update_sequence(fixture: &Fixture) -> Result<i64, Box<dyn std::error::Error>> {
-    let context = fixture
-        .client
-        .agent_get_context(AgentContextRequest {
-            scope: fixture.scope.clone(),
-            activity_id: fixture.activity_id,
-            agent_id: fixture.agent_id,
-            now: timestamp_now()?,
-            focus_event_limit: AgentListLimit::DEFAULT,
-            work_update_limit: AgentListLimit::DEFAULT,
-        })?
-        .ok_or("fixture Agent context is missing")?;
-    context
-        .work_updates()
-        .iter()
-        .map(|update| update.sequence().get())
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or_else(|| "Agent work update sequence overflow".into())
 }
 
 fn focus_agent_on_node(

@@ -1,8 +1,6 @@
 use forge_domain::{
-    ActivityId, AuthorizedExecutionRead, CompleteExecution, ExecutionId, ExecutionListLimit,
-    ExecutionOutputCursor, ExecutionOutputEvent, ExecutionOutputRead, FailExecution,
-    GeneratedPackageManifest, MarkExecutionRunning, RegisteredExecution, TimestampMillis,
-    VerificationProjection,
+    AuthorizedExecutionRead, ExecutionId, ExecutionListLimit, ExecutionOutputCursor,
+    ExecutionOutputEvent, MarkExecutionRunning, RegisteredExecution, VerificationProjection,
 };
 use forge_persistence::AuthorizedExecutionSnapshot;
 
@@ -19,46 +17,12 @@ impl ForgeControl {
         self.update_execution(scope, |store| store.mark_execution_running(command))
     }
 
-    pub fn execution_complete(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        command: &CompleteExecution,
-    ) -> Result<RegisteredExecution, ControlError> {
-        let record = self.update_execution(scope, |store| store.complete_execution(command))?;
-        self.observe_completed_verification_execution(&record);
-        Ok(record)
-    }
-
-    pub fn execution_fail(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        command: FailExecution,
-    ) -> Result<RegisteredExecution, ControlError> {
-        self.update_execution(scope, |store| store.fail_execution(command))
-    }
-
-    pub fn reconcile_interrupted_executions(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-        limit: ExecutionListLimit,
-    ) -> Result<Vec<RegisteredExecution>, ControlError> {
-        let (fresh_scope, mut store) = self.open_execution_workspace(scope)?;
-        let records = store
-            .reconcile_interrupted_executions(observed_at, limit)
-            .map_err(map_activity_store_error)?;
-        if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
-            return Err(ControlError::committed());
-        }
-        Ok(records)
-    }
-
     pub fn execution_get(
         &self,
         scope: &ResolvedWorkspaceScope,
         id: ExecutionId,
     ) -> Result<Option<RegisteredExecution>, ControlError> {
-        let (fresh_scope, store) = self.open_execution_workspace(scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(scope)?;
         let record = store.get_execution(id).map_err(map_activity_store_error)?;
         if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
             return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
@@ -70,7 +34,7 @@ impl ForgeControl {
         &self,
         scope: &ResolvedWorkspaceScope,
     ) -> Result<VerificationProjection, ControlError> {
-        let (fresh_scope, store) = self.open_execution_workspace(scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(scope)?;
         let projection = store
             .verification_projection()
             .map_err(map_activity_store_error)?;
@@ -88,7 +52,7 @@ impl ForgeControl {
         selection: forge_domain::ExecutionObservationSelection,
         limit: ExecutionListLimit,
     ) -> Result<forge_persistence::ExecutionEvidenceInventory, ControlError> {
-        let (fresh_scope, store) = self.open_execution_workspace(scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(scope)?;
         let result = store
             .execution_evidence_inventory(selection, limit)
             .map_err(map_activity_store_error)?;
@@ -107,7 +71,7 @@ impl ForgeControl {
         max_bytes: u64,
         max_events: usize,
     ) -> Result<forge_persistence::ExecutionEvidenceRead, ControlError> {
-        let (fresh_scope, store) = self.open_execution_workspace(scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(scope)?;
         let result = store
             .execution_evidence_read(selection, id, cursor, max_bytes, max_events)
             .map_err(map_activity_store_error)?;
@@ -115,21 +79,6 @@ impl ForgeControl {
             return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
         }
         Ok(result)
-    }
-
-    pub fn execution_generated_package_manifest(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        execution_id: ExecutionId,
-    ) -> Result<Option<GeneratedPackageManifest>, ControlError> {
-        let (fresh_scope, store) = self.open_execution_workspace(scope)?;
-        let manifest = store
-            .generated_package_manifest(execution_id)
-            .map_err(map_activity_store_error)?;
-        if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
-            return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
-        }
-        Ok(manifest)
     }
 
     /// Read one Agent-originated execution through the single persistence
@@ -144,7 +93,7 @@ impl ForgeControl {
             session_id: request.session_id,
             principal: request.principal,
         })?;
-        let (fresh_scope, store) = self.open_execution_workspace(&request.scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(&request.scope)?;
         let provenance = request.provenance(execution_id);
         let record = store
             .get_execution_authorized(
@@ -171,7 +120,7 @@ impl ForgeControl {
             session_id: request.session_id,
             principal: request.principal,
         })?;
-        let (fresh_scope, store) = self.open_execution_workspace(&request.scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(&request.scope)?;
         let provenance = request.provenance(execution_id);
         let result = store
             .get_execution_authorized_with_generated_package(
@@ -187,29 +136,13 @@ impl ForgeControl {
         Ok(result)
     }
 
-    pub fn execution_list(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        limit: ExecutionListLimit,
-    ) -> Result<Vec<RegisteredExecution>, ControlError> {
-        let (fresh_scope, store) = self.open_execution_workspace(scope)?;
-        let records = store
-            .list_executions(activity_id, limit)
-            .map_err(map_activity_store_error)?;
-        if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
-            return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
-        }
-        Ok(records)
-    }
-
     /// Persist a bounded output prefix in one Workspace transaction.
     pub fn execution_output_append_batch(
         &self,
         scope: &ResolvedWorkspaceScope,
         events: &[ExecutionOutputEvent],
     ) -> Result<(), ControlError> {
-        let (fresh_scope, mut store) = self.open_execution_workspace(scope)?;
+        let (fresh_scope, mut store) = self.open_exact_workspace(scope)?;
         store
             .append_execution_output_events(events)
             .map_err(map_activity_store_error)?;
@@ -217,52 +150,6 @@ impl ForgeControl {
             return Err(ControlError::committed());
         }
         Ok(())
-    }
-
-    /// Read a bounded durable output prefix without consuming it.
-    pub fn execution_output_read(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        cursor: ExecutionOutputCursor,
-        max_bytes: u64,
-        max_events: usize,
-    ) -> Result<ExecutionOutputRead, ControlError> {
-        let (fresh_scope, store) = self.open_execution_workspace(scope)?;
-        let result = store
-            .read_execution_output_events(cursor, max_bytes, max_events)
-            .map_err(map_activity_store_error)?;
-        if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
-            return Err(ControlError::committed());
-        }
-        Ok(result)
-    }
-
-    /// Read one Agent-owned output prefix through the same persistence
-    /// snapshot that verifies its immutable provenance and current focus.
-    pub fn execution_output_read_authorized(
-        &self,
-        request: &AgentExecutionAuthorityRequest,
-        execution_id: ExecutionId,
-        cursor: ExecutionOutputCursor,
-        max_bytes: u64,
-        max_events: usize,
-    ) -> Result<ExecutionOutputRead, ControlError> {
-        let (fresh_scope, store) = self.open_execution_workspace(&request.scope)?;
-        let provenance = request.provenance(execution_id);
-        let result = store
-            .read_execution_output_events_authorized(
-                request.activity_id,
-                execution_id,
-                &provenance,
-                cursor,
-                max_bytes,
-                max_events,
-            )
-            .map_err(map_activity_store_error)?;
-        if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
-            return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
-        }
-        Ok(result)
     }
 
     /// Read one Agent-owned execution record and bounded output through one
@@ -281,7 +168,7 @@ impl ForgeControl {
             session_id: request.session_id,
             principal: request.principal,
         })?;
-        let (fresh_scope, store) = self.open_execution_workspace(&request.scope)?;
+        let (fresh_scope, store) = self.open_exact_workspace(&request.scope)?;
         let provenance = request.provenance(execution_id);
         let result = store
             .read_execution_authorized(
@@ -307,28 +194,11 @@ impl ForgeControl {
         )
             -> Result<RegisteredExecution, forge_persistence::WorkspaceStoreError>,
     ) -> Result<RegisteredExecution, ControlError> {
-        let (fresh_scope, mut store) = self.open_execution_workspace(scope)?;
+        let (fresh_scope, mut store) = self.open_exact_workspace(scope)?;
         let record = update(&mut store).map_err(map_activity_store_error)?;
         if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
             return Err(ControlError::committed());
         }
         Ok(record)
-    }
-
-    fn open_execution_workspace(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<(ResolvedWorkspaceScope, forge_persistence::WorkspaceStore), ControlError> {
-        let (fresh_scope, store) = self.open_resolved_workspace(
-            scope.locator().location_id(),
-            scope.locator().expected_revision(),
-            scope.locator(),
-        )?;
-        if fresh_scope != *scope {
-            return Err(ControlError::new(
-                ControlErrorCode::WorkspaceRevisionConflict,
-            ));
-        }
-        Ok((fresh_scope, store))
     }
 }

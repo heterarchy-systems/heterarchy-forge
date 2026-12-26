@@ -111,7 +111,7 @@ impl ForgeControl {
                 request.observed_at,
             )
             .map_err(map_delegation_error)?;
-        self.confirm_agent_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
     }
 
@@ -190,7 +190,7 @@ impl ForgeControl {
                 request.observed_at,
             )
             .map_err(map_activation_error)?;
-        self.confirm_agent_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
     }
 
@@ -285,7 +285,7 @@ impl ForgeControl {
         let result = store
             .reconcile_agent_departure(&delegation, reconciliation, admitted_at)
             .map_err(map_departure_error)?;
-        self.confirm_agent_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
     }
 

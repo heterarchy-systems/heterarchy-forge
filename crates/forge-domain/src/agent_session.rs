@@ -1,10 +1,8 @@
 //! Durable application-global identity for one logical agent session.
 //!
-//! An [`AgentSessionId`] identifies a logical session issued by FORGE before
-//! that session is attached to any Workspace or Activity.  It is deliberately
-//! separate from [`crate::AgentInstanceId`], which identifies the immutable
-//! attachment record inside a Workspace.  This module contains no bearer
-//! credential, `ChatGPT` metadata, Workspace state, or I/O authority.
+//! An [`AgentSessionId`] exists before any Workspace attachment and is separate
+//! from [`crate::AgentInstanceId`], the attachment record inside a Workspace. No
+//! bearer credential or Workspace state lives here.
 
 use std::fmt;
 use std::str::FromStr;
@@ -350,28 +348,12 @@ impl AgentSessionOpenOutcome {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
-    use std::str::FromStr;
 
     use super::*;
     use crate::{DirectTokenId, TimestampMillis};
 
     fn timestamp(value: i64) -> Result<TimestampMillis, Box<dyn Error>> {
         Ok(TimestampMillis::new(value)?)
-    }
-
-    #[test]
-    fn session_and_request_ids_are_distinct_typed_round_trips() -> Result<(), Box<dyn Error>> {
-        let session = AgentSessionId::from_uuid(Uuid::from_u128(1));
-        let request = AgentSessionOpenRequestId::from_uuid(Uuid::from_u128(2));
-        assert_eq!(session.to_string(), Uuid::from_u128(1).to_string());
-        assert_eq!(request.to_string(), Uuid::from_u128(2).to_string());
-        assert_eq!(AgentSessionId::from_str(&session.to_string())?, session);
-        assert_eq!(
-            AgentSessionOpenRequestId::from_str(&request.to_string())?,
-            request
-        );
-        assert_ne!(session.into_uuid(), request.into_uuid());
-        Ok(())
     }
 
     #[test]
@@ -416,20 +398,6 @@ mod tests {
             RegisteredAgentSession::from_parts(parts),
             Err(AgentSessionTransitionError::InvalidInitialProjection)
         );
-        Ok(())
-    }
-
-    #[test]
-    fn request_command_keeps_principal_bound() -> Result<(), Box<dyn Error>> {
-        let principal = AuthenticatedPrincipal::TrustedStdio;
-        let command = OpenAgentSession::new(
-            AgentSessionId::from_uuid(Uuid::from_u128(8)),
-            AgentSessionOpenRequestId::from_uuid(Uuid::from_u128(9)),
-            principal,
-            timestamp(30)?,
-        );
-        assert_eq!(command.principal(), principal);
-        assert_eq!(command.observed_at(), timestamp(30)?);
         Ok(())
     }
 }

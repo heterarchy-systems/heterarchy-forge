@@ -116,19 +116,6 @@ async fn remove(
     post_command(address, "location.remove", payload).await
 }
 
-async fn post_without_auth(
-    address: SocketAddr,
-    operation: &str,
-    payload: Value,
-) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-    let body = super::envelope(operation, &payload);
-    let request = format!(
-        "POST /api/v1/commands/{operation} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    super::exchange_json(address, &request).await
-}
-
 fn assert_failure(status: u16, response: &Value) {
     assert_ne!(
         status, 200,
@@ -347,20 +334,6 @@ async fn real_http_location_removal_rejects_identity_fences_and_auth()
     Ok(())
 }
 
-async fn read_raw_response(
-    stream: &mut tokio::net::TcpStream,
-) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-    let raw = super::read_response_bounded(stream).await?;
-    let text = String::from_utf8(raw)?;
-    let status = text
-        .split_whitespace()
-        .nth(1)
-        .ok_or("HTTP status missing")?
-        .parse::<u16>()?;
-    let body = text.split_once("\r\n\r\n").ok_or("HTTP body missing")?.1;
-    Ok((status, serde_json::from_str(body)?))
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_http_location_removal_deadline_reads_original_keys()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -373,7 +346,7 @@ async fn real_http_location_removal_deadline_reads_original_keys()
             open_command_without_read(running.address, "location.remove", payload).await?;
         timeout(Duration::from_secs(5), admitted).await??;
         let (status, response) =
-            timeout(Duration::from_secs(5), read_raw_response(&mut stream)).await??;
+            timeout(Duration::from_secs(5), read_http_response(&mut stream)).await??;
         assert_eq!(status, 202, "removal deadline response: {response}");
         assert_eq!(response["error"]["code"], "UNKNOWN_OUTCOME");
         assert_eq!(response["error"]["readback"]["kind"], "location_removal");
@@ -457,7 +430,7 @@ async fn real_http_location_delete_state_deadline_reads_original_keys()
         .await?;
         timeout(Duration::from_secs(5), admitted).await??;
         let (status, response) =
-            timeout(Duration::from_secs(5), read_raw_response(&mut stream)).await??;
+            timeout(Duration::from_secs(5), read_http_response(&mut stream)).await??;
         assert_eq!(status, 202, "delete-state deadline response: {response}");
         assert_delete_readback(&response, &target);
         drop(stream);

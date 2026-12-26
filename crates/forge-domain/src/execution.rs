@@ -361,30 +361,6 @@ impl ExecutionOutputGapParts {
             cause,
         }
     }
-
-    pub const fn first_missing(self) -> ExecutionOutputSequence {
-        self.first_missing
-    }
-
-    pub const fn last_missing(self) -> ExecutionOutputSequence {
-        self.last_missing
-    }
-
-    pub const fn stream(self) -> Option<ExecutionOutputStream> {
-        self.stream
-    }
-
-    pub const fn omitted_bytes(self) -> u64 {
-        self.omitted_bytes
-    }
-
-    pub const fn omitted_chunks(self) -> u64 {
-        self.omitted_chunks
-    }
-
-    pub const fn cause(self) -> ExecutionOutputGapCause {
-        self.cause
-    }
 }
 
 impl ExecutionOutputGap {
@@ -1080,10 +1056,6 @@ impl ExecutionPermissions {
             && (!requested.workspace_write || self.workspace_write)
             && (!requested.network || self.network)
     }
-
-    pub const fn is_empty(self) -> bool {
-        !self.workspace_read && !self.workspace_write && !self.network
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1335,10 +1307,6 @@ impl BeginExecution {
             runtime_owner: None,
             provenance: None,
         }
-    }
-
-    pub const fn attribution(&self) -> ExecutionAttribution {
-        self.attribution
     }
 
     pub const fn id(&self) -> ExecutionId {
@@ -1729,28 +1697,6 @@ impl ExecutionRecordLifecycle {
 }
 
 impl RegisteredExecution {
-    #[allow(clippy::too_many_arguments)]
-    pub fn from_parts(
-        attribution: ExecutionAttribution,
-        mode: ExecutionMode,
-        cwd: Option<WorkspaceRelativePath>,
-        limits: ExecutionLimits,
-        permissions: ExecutionPermissions,
-        request_digest: ExecutionRequestDigest,
-        state: ExecutionState,
-        timestamps: ExecutionTimestamps,
-        revision: ExecutionRevision,
-        outcome: Option<ExecutionOutcome>,
-        failure_code: Option<ExecutionFailureCode>,
-    ) -> Result<Self, ExecutionRecordError> {
-        Self::from_parts_with_provenance(
-            attribution,
-            ExecutionRecordDefinition::new(mode, cwd, limits, permissions, request_digest),
-            ExecutionRecordLifecycle::new(state, timestamps, revision, outcome, failure_code),
-            None,
-        )
-    }
-
     pub fn from_parts_with_provenance(
         attribution: ExecutionAttribution,
         definition: ExecutionRecordDefinition,

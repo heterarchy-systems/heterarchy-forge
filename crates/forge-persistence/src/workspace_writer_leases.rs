@@ -854,12 +854,6 @@ pub enum WriterLeaseStoreError {
     ActivityWorkspaceMismatch,
     #[error("Activity is not open")]
     ActivityNotOpen,
-    #[error("Activity lease is unavailable")]
-    ActivityLeaseUnavailable,
-    #[error("Activity lease owner does not match")]
-    ActivityLeaseOwnerMismatch,
-    #[error("Activity lease is expired")]
-    ActivityLeaseExpired,
     #[error("Writer Lease Agent does not exist")]
     AgentMissing,
     #[error("Writer Lease Agent is attached to another Workspace/Activity")]
@@ -868,14 +862,6 @@ pub enum WriterLeaseStoreError {
     AgentDetached,
     #[error("Writer Lease Agent revision/principal authority is stale")]
     AgentAuthorityConflict,
-    #[error("Writer Lease Agent Goal/DAG/node focus is stale")]
-    AgentFocusConflict,
-    #[error("Writer Lease revision is stale")]
-    WriterLeaseRevisionConflict,
-    #[error("Writer Lease expired and requires explicit recovery")]
-    ExpiredRecoveryRequired,
-    #[error("Writer Lease scope does not cover every requested source path")]
-    ScopeNotCovered,
     #[error("Writer Lease compare-and-set found a changed row")]
     CompareAndSwapConflict,
     #[error("Writer Lease recovery timestamp precedes the current durable update")]

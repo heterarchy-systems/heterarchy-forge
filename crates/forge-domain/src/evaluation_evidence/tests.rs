@@ -89,8 +89,6 @@ fn manifest_canonicalizes_member_order_and_binds_the_exact_cohort()
     let right = proposal(vec![second, first], t1)?;
 
     assert_eq!(left.digest(), right.digest());
-    assert!(left.validates_digest(right.digest()));
-    assert!(!left.validates_digest(digest(99)?));
     let same_identity_later_t1 = proposal(vec![second, first], TimestampMillis::new(101)?)?;
     assert_ne!(left.digest(), same_identity_later_t1.digest());
     Ok(())

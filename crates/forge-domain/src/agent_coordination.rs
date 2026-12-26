@@ -17,8 +17,6 @@ use crate::{
     DagHeadRevision, DagRevisionNumber, GoalAttribution, TimestampMillis, WorkspaceId,
 };
 
-/// Maximum number of durable participation events returned by one query.
-pub const MAX_AGENT_EVENT_RESULTS: u32 = 100;
 /// Maximum number of durable inbox entries returned by one query.
 pub const MAX_AGENT_INBOX_RESULTS: u32 = 64;
 /// Maximum length of event summary/metadata labels in bytes.
@@ -32,26 +30,9 @@ pub struct AgentEventListLimit(u32);
 impl AgentEventListLimit {
     pub const DEFAULT: Self = Self(64);
 
-    pub const fn new(value: u32) -> Result<Self, AgentEventListLimitError> {
-        if value == 0 || value > MAX_AGENT_EVENT_RESULTS {
-            Err(AgentEventListLimitError::OutOfRange {
-                actual: value,
-                maximum: MAX_AGENT_EVENT_RESULTS,
-            })
-        } else {
-            Ok(Self(value))
-        }
-    }
-
     pub const fn get(self) -> u32 {
         self.0
     }
-}
-
-#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-pub enum AgentEventListLimitError {
-    #[error("Agent event list limit {actual} is outside 1..={maximum}")]
-    OutOfRange { actual: u32, maximum: u32 },
 }
 
 /// Bounded query limit for one recipient's inbox.
@@ -62,26 +43,9 @@ pub struct AgentInboxListLimit(u32);
 impl AgentInboxListLimit {
     pub const DEFAULT: Self = Self(64);
 
-    pub const fn new(value: u32) -> Result<Self, AgentInboxListLimitError> {
-        if value == 0 || value > MAX_AGENT_INBOX_RESULTS {
-            Err(AgentInboxListLimitError::OutOfRange {
-                actual: value,
-                maximum: MAX_AGENT_INBOX_RESULTS,
-            })
-        } else {
-            Ok(Self(value))
-        }
-    }
-
     pub const fn get(self) -> u32 {
         self.0
     }
-}
-
-#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-pub enum AgentInboxListLimitError {
-    #[error("Agent inbox list limit {actual} is outside 1..={maximum}")]
-    OutOfRange { actual: u32, maximum: u32 },
 }
 
 /// Stable identity for one append-only participation event.
@@ -143,18 +107,6 @@ impl AgentEventId {
         id.copy_from_slice(&digest.as_bytes()[..16]);
         Self(Uuid::from_bytes(id))
     }
-
-    /// Derive the stable identity paired with a caller supplied handoff start
-    /// event, with a separate hash domain from ordinary lifecycle transitions.
-    pub fn for_handoff_completed(start_event_id: Self) -> Self {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"heterarchy-forge:agent-handoff-completed:v1\0");
-        hasher.update(start_event_id.into_uuid().as_bytes());
-        let digest = hasher.finalize();
-        let mut id = [0_u8; 16];
-        id.copy_from_slice(&digest.as_bytes()[..16]);
-        Self(Uuid::from_bytes(id))
-    }
 }
 
 impl fmt::Display for AgentEventId {
@@ -198,13 +150,6 @@ impl AgentMembershipRevision {
     pub const fn get(self) -> i64 {
         self.0
     }
-
-    pub const fn checked_next(self) -> Result<Self, AgentMembershipRevisionError> {
-        match self.0.checked_add(1) {
-            Some(value) => Ok(Self(value)),
-            None => Err(AgentMembershipRevisionError::Overflow { current: self.0 }),
-        }
-    }
 }
 
 impl fmt::Display for AgentMembershipRevision {
@@ -217,8 +162,6 @@ impl fmt::Display for AgentMembershipRevision {
 pub enum AgentMembershipRevisionError {
     #[error("Agent membership revision must be at least 1, got {actual}")]
     Invalid { actual: i64 },
-    #[error("Agent membership revision overflowed at {current}")]
-    Overflow { current: i64 },
 }
 
 /// Monotonic revision for explicit authenticated presence observations.
@@ -242,21 +185,12 @@ impl AgentPresenceRevision {
     pub const fn get(self) -> i64 {
         self.0
     }
-
-    pub const fn checked_next(self) -> Result<Self, AgentPresenceRevisionError> {
-        match self.0.checked_add(1) {
-            Some(value) => Ok(Self(value)),
-            None => Err(AgentPresenceRevisionError::Overflow { current: self.0 }),
-        }
-    }
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum AgentPresenceRevisionError {
     #[error("Agent presence revision must be at least 1, got {actual}")]
     Invalid { actual: i64 },
-    #[error("Agent presence revision overflowed at {current}")]
-    Overflow { current: i64 },
 }
 
 /// Durable presence partition. These values are mutually exclusive and are
@@ -322,48 +256,12 @@ impl PresenceSnapshot {
         }
     }
 
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn activity_id(&self) -> ActivityId {
-        self.activity_id
-    }
-
     pub const fn agent_id(&self) -> AgentInstanceId {
         self.agent_id
     }
 
     pub const fn session_id(&self) -> Option<AgentSessionId> {
         self.session_id
-    }
-
-    pub const fn principal(&self) -> AuthenticatedPrincipal {
-        self.principal
-    }
-
-    pub const fn display_name(&self) -> &AgentDisplayName {
-        &self.display_name
-    }
-
-    pub const fn partition(&self) -> PresencePartition {
-        self.partition
-    }
-
-    pub const fn agent_revision(&self) -> AgentInstanceRevision {
-        self.agent_revision
-    }
-
-    pub const fn membership_revision(&self) -> AgentMembershipRevision {
-        self.membership_revision
-    }
-
-    pub const fn presence_revision(&self) -> AgentPresenceRevision {
-        self.presence_revision
-    }
-
-    pub const fn last_authenticated_at(&self) -> Option<TimestampMillis> {
-        self.last_authenticated_at
     }
 }
 
@@ -490,14 +388,6 @@ impl ActivityPresenceSnapshot {
         })
     }
 
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn activity_id(&self) -> ActivityId {
-        self.activity_id
-    }
-
     pub const fn membership_revision(&self) -> Option<AgentMembershipRevision> {
         self.membership_revision
     }
@@ -512,14 +402,6 @@ impl ActivityPresenceSnapshot {
 
     pub const fn counts(&self) -> PresenceCounts {
         self.counts
-    }
-
-    pub const fn unread_count(&self) -> u32 {
-        self.unread_count
-    }
-
-    pub const fn unread_join_count(&self) -> u32 {
-        self.unread_join_count
     }
 }
 
@@ -818,13 +700,6 @@ impl InboxReceiptRevision {
     pub const fn get(self) -> i64 {
         self.0
     }
-
-    pub const fn checked_next(self) -> Result<Self, InboxReceiptRevisionError> {
-        match self.0.checked_add(1) {
-            Some(value) => Ok(Self(value)),
-            None => Err(InboxReceiptRevisionError::Overflow { current: self.0 }),
-        }
-    }
 }
 
 impl fmt::Display for InboxReceiptRevision {
@@ -837,8 +712,6 @@ impl fmt::Display for InboxReceiptRevision {
 pub enum InboxReceiptRevisionError {
     #[error("Inbox receipt revision must be at least 1, got {actual}")]
     Invalid { actual: i64 },
-    #[error("Inbox receipt revision overflowed at {current}")]
-    Overflow { current: i64 },
 }
 
 /// One inbox row addressed to an exact attached Agent/session. Reading this
@@ -867,20 +740,8 @@ impl InboxEntry {
         }
     }
 
-    pub const fn recipient(&self) -> &AgentParticipantRef {
-        &self.recipient
-    }
-
     pub const fn event(&self) -> &AgentEvent {
         &self.event
-    }
-
-    pub const fn receipt_revision(&self) -> InboxReceiptRevision {
-        self.receipt_revision
-    }
-
-    pub const fn acknowledged_at(&self) -> Option<TimestampMillis> {
-        self.acknowledged_at
     }
 
     pub const fn is_acknowledged(&self) -> bool {
@@ -960,189 +821,6 @@ impl AgentHandoff {
         self.expected_coordination
     }
 
-    pub const fn event_id(self) -> AgentEventId {
-        self.event_id
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
-    }
-}
-
-/// Exact inbox acknowledgement CAS command. A read operation never creates
-/// or acknowledges a receipt; only this command mutates the row.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct AckAgentInbox {
-    recipient_agent_id: AgentInstanceId,
-    recipient_session_id: AgentSessionId,
-    event_id: AgentEventId,
-    expected_receipt_revision: InboxReceiptRevision,
-    observed_at: TimestampMillis,
-}
-
-impl AckAgentInbox {
-    pub const fn new(
-        recipient_agent_id: AgentInstanceId,
-        recipient_session_id: AgentSessionId,
-        event_id: AgentEventId,
-        expected_receipt_revision: InboxReceiptRevision,
-        observed_at: TimestampMillis,
-    ) -> Self {
-        Self {
-            recipient_agent_id,
-            recipient_session_id,
-            event_id,
-            expected_receipt_revision,
-            observed_at,
-        }
-    }
-
-    pub const fn recipient_agent_id(self) -> AgentInstanceId {
-        self.recipient_agent_id
-    }
-
-    pub const fn recipient_session_id(self) -> AgentSessionId {
-        self.recipient_session_id
-    }
-
-    pub const fn event_id(self) -> AgentEventId {
-        self.event_id
-    }
-
-    pub const fn expected_receipt_revision(self) -> InboxReceiptRevision {
-        self.expected_receipt_revision
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
-    }
-}
-
-/// Explicit adoption of one legacy attachment by a validated logical
-/// session. The application/control layer validates the session catalog; the
-/// Workspace layer compares only the immutable values supplied here.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BindExistingAgentSession {
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-    agent_id: AgentInstanceId,
-    session_id: AgentSessionId,
-    principal: AuthenticatedPrincipal,
-    expected_agent_revision: AgentInstanceRevision,
-    observed_at: TimestampMillis,
-}
-
-impl BindExistingAgentSession {
-    pub const fn new(
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-        agent_id: AgentInstanceId,
-        session_id: AgentSessionId,
-        principal: AuthenticatedPrincipal,
-        expected_agent_revision: AgentInstanceRevision,
-        observed_at: TimestampMillis,
-    ) -> Self {
-        Self {
-            workspace_id,
-            activity_id,
-            agent_id,
-            session_id,
-            principal,
-            expected_agent_revision,
-            observed_at,
-        }
-    }
-
-    pub const fn workspace_id(self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn activity_id(self) -> ActivityId {
-        self.activity_id
-    }
-
-    pub const fn agent_id(self) -> AgentInstanceId {
-        self.agent_id
-    }
-
-    pub const fn session_id(self) -> AgentSessionId {
-        self.session_id
-    }
-
-    pub const fn principal(self) -> AuthenticatedPrincipal {
-        self.principal
-    }
-
-    pub const fn expected_agent_revision(self) -> AgentInstanceRevision {
-        self.expected_agent_revision
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
-    }
-}
-
-/// Explicit authenticated participant observation. It updates presence only;
-/// it never changes Agent focus/authority revisions or attachment state.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TouchAgentSession {
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-    agent_id: AgentInstanceId,
-    session_id: AgentSessionId,
-    principal: AuthenticatedPrincipal,
-    expected_presence_revision: AgentPresenceRevision,
-    observed_at: TimestampMillis,
-}
-
-impl TouchAgentSession {
-    pub const fn new(
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-        agent_id: AgentInstanceId,
-        session_id: AgentSessionId,
-        principal: AuthenticatedPrincipal,
-        expected_presence_revision: AgentPresenceRevision,
-        observed_at: TimestampMillis,
-    ) -> Self {
-        Self {
-            workspace_id,
-            activity_id,
-            agent_id,
-            session_id,
-            principal,
-            expected_presence_revision,
-            observed_at,
-        }
-    }
-
-    pub const fn workspace_id(self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn activity_id(self) -> ActivityId {
-        self.activity_id
-    }
-
-    pub const fn agent_id(self) -> AgentInstanceId {
-        self.agent_id
-    }
-
-    pub const fn session_id(self) -> AgentSessionId {
-        self.session_id
-    }
-
-    pub const fn principal(self) -> AuthenticatedPrincipal {
-        self.principal
-    }
-
-    pub const fn expected_presence_revision(self) -> AgentPresenceRevision {
-        self.expected_presence_revision
-    }
-
     pub const fn observed_at(self) -> TimestampMillis {
         self.observed_at
     }
@@ -1214,38 +892,5 @@ mod tests {
                 AgentEventKind::Joined,
             )
         );
-        assert_ne!(joined, AgentEventId::for_handoff_completed(joined));
-    }
-
-    #[test]
-    fn handoff_keeps_target_principal_explicit() -> Result<(), Box<dyn std::error::Error>> {
-        let workspace_id = WorkspaceId::from_uuid(Uuid::from_u128(2));
-        let activity_id = ActivityId::from_uuid(Uuid::from_u128(3));
-        let source = AgentInstanceId::from_uuid(Uuid::from_u128(4));
-        let target = AgentInstanceId::from_uuid(Uuid::from_u128(5));
-        let source_session = AgentSessionId::from_uuid(Uuid::from_u128(6));
-        let target_session = AgentSessionId::from_uuid(Uuid::from_u128(7));
-        let actor = ActivityCoordinatorActor::new(
-            workspace_id,
-            activity_id,
-            source,
-            ActivityCoordinatorRevision::INITIAL,
-            AuthenticatedPrincipal::TrustedStdio,
-            source_session,
-        );
-        let command = AgentHandoff::new(
-            actor,
-            AgentInstanceRevision::INITIAL,
-            target,
-            target_session,
-            AuthenticatedPrincipal::TrustedStdio,
-            AgentInstanceRevision::INITIAL,
-            CoordinationSnapshot::empty(),
-            AgentEventId::from_uuid(Uuid::from_u128(8)),
-            TimestampMillis::new(10)?,
-        );
-        assert_eq!(command.target_session_id(), target_session);
-        assert_eq!(command.actor().agent_id(), source);
-        Ok(())
     }
 }

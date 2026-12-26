@@ -182,7 +182,6 @@ fn detach_request(
     )?)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn handoff_request(
     request_seed: u128,
     actor: ActivityCoordinatorActor,
@@ -595,7 +594,6 @@ fn expired_activity_rejects_coordinator_handoff_without_partial_facts() -> TestR
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn delegated_handoff_fences_roll_back_without_partial_facts() -> TestResult {
     let fixture = fixture("handoff-fence")?;
     let mut store = reopen(&fixture)?;

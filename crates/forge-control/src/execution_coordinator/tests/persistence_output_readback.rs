@@ -172,10 +172,14 @@ fn install_native_output(
     let (mut runtime, _coordinator_client) = runtime_and_client_with_control(control)?;
     let native_identity =
         SupervisorStartIdentity::capture(&layout, &request, ExecutionLaunchKind::Baseline, None)?;
-    runtime
-        .supervisor
-        .client()
-        .start_execution(layout, request)?;
+    runtime.supervisor.client().start_execution_with_identity(
+        native_identity,
+        layout,
+        request,
+        ExecutionLaunchKind::Baseline,
+        None,
+        None,
+    )?;
     let native_start_acknowledged = runtime
         .supervisor
         .client()
@@ -184,7 +188,6 @@ fn install_native_output(
         fixture.execution_id,
         ActiveExecution {
             workspace_id: fixture.workspace.scope.workspace_id(),
-            activity_id: fixture.authority.activity_id,
             running: before.clone(),
             identity,
             native_identity: Some(native_identity),

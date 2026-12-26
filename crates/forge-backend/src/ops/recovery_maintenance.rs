@@ -7,7 +7,7 @@
 
 use forge_control::{RecoveryMaintenanceOutcome, ResolvedWorkspaceScope};
 use forge_domain::{
-    ActivityListLimit, ActivityState, ExecutionListLimit, ForgeBackendId, OrchestrationIssuerId,
+    ActivityListLimit, ExecutionListLimit, ForgeBackendId, OrchestrationIssuerId,
     RecoveryLeaseDurationMillis, RecoveryMaintenanceLease, RuntimeInstanceId,
 };
 use serde::Deserialize;
@@ -379,7 +379,7 @@ fn activity_fact_json(fact: &forge_persistence::RecoveryActivityFact) -> Value {
         "ordinal": fact.ordinal(),
         "activity_id": fact.activity_id().into_uuid(),
         "workspace_id": fact.workspace_id().into_uuid(),
-        "before_state": activity_state_name(fact.before_state()),
+        "before_state": super::activity_lifecycle::activity_state_name(fact.before_state()),
         "before_revision": fact.before_revision().get(),
         "before_created_at_ms": fact.before_created_at().get(),
         "before_updated_at_ms": fact.before_updated_at().get(),
@@ -405,7 +405,7 @@ fn execution_fact_json(fact: &forge_persistence::RecoveryExecutionFact) -> Value
         "after_revision": fact.after_revision().get(),
         "after_updated_at_ms": fact.after_updated_at().get(),
         "eligibility_activity_id": fact.eligibility_activity_id().into_uuid(),
-        "eligibility_activity_state": activity_state_name(fact.eligibility_activity_state()),
+        "eligibility_activity_state": super::activity_lifecycle::activity_state_name(fact.eligibility_activity_state()),
         "eligibility_activity_revision": fact.eligibility_activity_revision().get(),
         "eligibility_activity_updated_at_ms": fact.eligibility_activity_updated_at().get(),
         "eligibility_activity_lease_owner_id": fact.eligibility_activity_lease_owner().map(RuntimeInstanceId::into_uuid),
@@ -414,14 +414,6 @@ fn execution_fact_json(fact: &forge_persistence::RecoveryExecutionFact) -> Value
         "terminal_semantic_sequence": fact.terminal_semantic_sequence(),
         "effect_outbox_sequence": fact.effect_outbox_sequence(),
     })
-}
-
-const fn activity_state_name(state: ActivityState) -> &'static str {
-    match state {
-        ActivityState::Open => "open",
-        ActivityState::Closed => "closed",
-        ActivityState::Interrupted => "interrupted",
-    }
 }
 
 fn recovery_outcome_name(outcome: RecoveryMaintenanceOutcome) -> &'static str {

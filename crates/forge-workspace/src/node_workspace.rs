@@ -70,26 +70,6 @@ pub struct NodeWorkspaceCandidateReceipt {
 }
 
 impl NodeWorkspaceCandidateReceipt {
-    pub const fn goal_id(&self) -> GoalId {
-        self.goal_id
-    }
-
-    pub const fn dag_revision(&self) -> DagRevisionNumber {
-        self.dag_revision
-    }
-
-    pub const fn node_id(&self) -> DagNodeId {
-        self.node_id
-    }
-
-    pub fn worktree_path(&self) -> &Path {
-        &self.worktree_path
-    }
-
-    pub fn upstream_node_ids(&self) -> &[DagNodeId] {
-        &self.upstream_node_ids
-    }
-
     pub fn input_commit_oid(&self) -> &str {
         &self.input_commit_oid
     }
@@ -112,10 +92,6 @@ impl NodeWorkspaceCandidateReceipt {
 
     pub const fn candidate_file_count(&self) -> u64 {
         self.candidate_file_count
-    }
-
-    pub const fn sealed_at(&self) -> TimestampMillis {
-        self.sealed_at
     }
 }
 
@@ -499,7 +475,7 @@ impl From<GitTreeStoreError> for NodeWorkspaceError {
 }
 
 /// Provision an isolated working tree for `node_id` under an explicit external worktrees root.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub fn provision_node_workspace_in(
     layout: &ExistingWorkspaceStateLayout,
     external_worktrees_root: &Path,
@@ -723,7 +699,6 @@ pub fn complete_and_handoff_node_workspace_in(
 /// Seal an active node's isolated working tree into an unverified private
 /// candidate commit and `candidate.manifest` without writing `completed.manifest`
 /// or provisioning any downstream node worktrees.
-#[allow(clippy::too_many_arguments)]
 pub fn seal_node_workspace_candidate_in(
     layout: &ExistingWorkspaceStateLayout,
     goal_id: GoalId,
@@ -984,7 +959,6 @@ pub fn promote_verified_candidate_manifest_in(
 
 /// Provision newly ready downstream isolated worktrees after upstream node
 /// verification and durable acceptance proof have already committed.
-#[allow(clippy::too_many_arguments)]
 pub fn handoff_verified_node_downstreams_in(
     layout: &ExistingWorkspaceStateLayout,
     external_worktrees_root: &Path,
@@ -1633,7 +1607,6 @@ fn pin_or_load_dag_baseline(
     Ok(baseline)
 }
 
-#[allow(clippy::too_many_lines)]
 fn resolve_and_merge_upstream_commits(
     layout: &ExistingWorkspaceStateLayout,
     goal_id: GoalId,

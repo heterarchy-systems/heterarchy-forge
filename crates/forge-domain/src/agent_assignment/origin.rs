@@ -60,27 +60,6 @@ pub struct AgentAssignmentHomeHandoffOrigin {
 }
 
 impl AgentAssignmentHomeHandoffOrigin {
-    pub fn new(
-        preparation_id: Uuid,
-        handoff_id: Uuid,
-        predecessor_id: AgentAssignmentId,
-        root_assignment_id: AgentAssignmentId,
-    ) -> Result<Self, AgentAssignmentTransitionError> {
-        if preparation_id.is_nil()
-            || handoff_id.is_nil()
-            || predecessor_id.into_uuid().is_nil()
-            || root_assignment_id.into_uuid().is_nil()
-        {
-            return Err(AgentAssignmentTransitionError::InvalidHomeHandoffOrigin);
-        }
-        Ok(Self {
-            preparation_id,
-            handoff_id,
-            predecessor: predecessor_id,
-            root_assignment: root_assignment_id,
-        })
-    }
-
     pub const fn preparation_id(self) -> Uuid {
         self.preparation_id
     }

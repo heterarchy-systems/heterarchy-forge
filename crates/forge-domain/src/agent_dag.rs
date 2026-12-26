@@ -402,10 +402,6 @@ impl AgentDagPlanReceipt {
         self.request_id
     }
 
-    pub const fn digest(self) -> AgentDagDraftDigest {
-        self.digest
-    }
-
     pub const fn dag_revision_id(self) -> DagRevisionId {
         self.dag_revision_id
     }

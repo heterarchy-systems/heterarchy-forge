@@ -39,7 +39,7 @@ impl ForgeControl {
         let result = store
             .freeze_agent_operations(&native)
             .map_err(map_store_error)?;
-        self.confirm_agent_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
     }
 
@@ -121,7 +121,7 @@ impl ForgeControl {
         {
             return Err(agent_conflict());
         }
-        self.confirm_agent_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
     }
 }
@@ -130,7 +130,7 @@ fn open_migration_scope(
     control: &ForgeControl,
     requested: &ResolvedWorkspaceScope,
 ) -> Result<(ResolvedWorkspaceScope, WorkspaceStore), ControlError> {
-    let (scope, store) = control.open_agent_workspace(requested)?;
+    let (scope, store) = control.open_exact_workspace(requested)?;
     if scope != *requested {
         return Err(ControlError::new(
             ControlErrorCode::WorkspaceRevisionConflict,

@@ -5,7 +5,6 @@ use std::thread;
 
 use forge_domain::{
     ActivityId, AgentInstanceId, AgentInstanceRevision, AgentSessionId, ApprovalRequestId,
-    AutoApprovalScope, AutoApprovalScopeRevision, AutoApprovalScopeState, AutoApprovalUseLimit,
     EstablishWorkspace, ExecutionActionClass, ExecutionAttribution, ExecutionCommandId,
     ExecutionId, ExecutionLimits, ExecutionListLimit, ExecutionOutputLimit, ExecutionPermissions,
     ExecutionProgram, ExecutionRequest, ExecutionRequestDigest, ExecutionTimeoutMillis,
@@ -742,86 +741,6 @@ fn scripted_shutdown_error_combiner_preserves_each_independent_phase() {
             ForgeExecutionCoordinatorError::JournalTimeout
         ))
     ));
-}
-
-#[test]
-fn auto_approval_status_reports_live_ttl_and_hard_limits() -> Result<(), Box<dyn std::error::Error>>
-{
-    let workspace_id = WorkspaceId::from_uuid(id(0xB1));
-    let active = AutoApprovalScope::from_parts(
-        forge_domain::AutoApprovalScopeId::from_uuid(id(0xB2)),
-        workspace_id,
-        None,
-        ExecutionActionClass::DiscoveredProjectCommand,
-        ExecutionPermissions::new(true, false, false),
-        PolicyRevision::INITIAL,
-        TimestampMillis::new(10_000)?,
-        AutoApprovalUseLimit::new(2)?,
-        1,
-        AutoApprovalScopeState::Active,
-        AutoApprovalScopeRevision::INITIAL,
-    )?;
-    let live = super::AutoApprovalActionStatus::from_scope(
-        &active,
-        TimestampMillis::new(5_000)?,
-        Some(PolicyRevision::INITIAL),
-    );
-    assert_eq!(
-        live.runtime_state(),
-        super::AutoApprovalRuntimeState::Active
-    );
-    assert_eq!(live.locality(), super::AutoApprovalScopeLocality::Local);
-    assert!(live.scope_active());
-    assert_eq!(live.remaining_ttl_millis(), Some(5_000));
-    assert_eq!(live.used_count(), 1);
-    assert_eq!(live.remaining_uses(), Some(1));
-
-    let expired = super::AutoApprovalActionStatus::from_scope(
-        &active,
-        TimestampMillis::new(10_000)?,
-        Some(PolicyRevision::INITIAL),
-    );
-    assert_eq!(
-        expired.runtime_state(),
-        super::AutoApprovalRuntimeState::Expired
-    );
-    assert!(!expired.scope_active());
-
-    let exhausted = AutoApprovalScope::from_parts(
-        active.id(),
-        workspace_id,
-        None,
-        active.action(),
-        active.permission_ceiling(),
-        active.policy_revision(),
-        active.expires_at(),
-        active.max_uses(),
-        2,
-        AutoApprovalScopeState::Active,
-        active.revision(),
-    )?;
-    let exhausted = super::AutoApprovalActionStatus::from_scope(
-        &exhausted,
-        TimestampMillis::new(5_000)?,
-        Some(PolicyRevision::INITIAL),
-    );
-    assert_eq!(
-        exhausted.runtime_state(),
-        super::AutoApprovalRuntimeState::Exhausted
-    );
-    assert_eq!(exhausted.remaining_uses(), Some(0));
-
-    let changed_policy = super::AutoApprovalActionStatus::from_scope(
-        &active,
-        TimestampMillis::new(5_000)?,
-        Some(PolicyRevision::new(2)?),
-    );
-    assert_eq!(
-        changed_policy.runtime_state(),
-        super::AutoApprovalRuntimeState::PolicyChanged
-    );
-    assert!(!changed_policy.scope_active());
-    Ok(())
 }
 
 #[test]

@@ -113,42 +113,6 @@ impl DagNodeCompletionReceiptWrite {
     pub const fn request_id(&self) -> Uuid {
         self.request_id
     }
-
-    pub const fn request_digest(&self) -> &[u8; DIGEST_BYTES] {
-        &self.request_digest
-    }
-
-    pub const fn goal_created_at(&self) -> TimestampMillis {
-        self.goal_created_at
-    }
-
-    pub const fn workspace_revision(&self) -> WorkspaceRevision {
-        self.workspace_revision
-    }
-
-    pub const fn execution_id(&self) -> Option<ExecutionId> {
-        self.execution_id
-    }
-
-    pub const fn provider_snapshot_id(&self) -> Option<Uuid> {
-        self.provider_snapshot_id
-    }
-
-    pub fn input_commit_oid(&self) -> &str {
-        &self.input_commit_oid
-    }
-
-    pub fn input_tree_blake3(&self) -> &str {
-        &self.input_tree_blake3
-    }
-
-    pub const fn input_file_count(&self) -> u64 {
-        self.input_file_count
-    }
-
-    pub const fn observed_at(&self) -> TimestampMillis {
-        self.observed_at
-    }
 }
 
 #[must_use]
@@ -164,7 +128,6 @@ pub struct DagNodeCompletionHandoff {
 }
 
 impl DagNodeCompletionHandoff {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         input_commit_oid: String,
         input_tree_blake3: String,
@@ -192,34 +155,6 @@ impl DagNodeCompletionHandoff {
             output_file_count,
             completed_at,
         })
-    }
-
-    pub fn input_commit_oid(&self) -> &str {
-        &self.input_commit_oid
-    }
-
-    pub fn input_tree_blake3(&self) -> &str {
-        &self.input_tree_blake3
-    }
-
-    pub const fn input_file_count(&self) -> u64 {
-        self.input_file_count
-    }
-
-    pub fn output_commit_oid(&self) -> &str {
-        &self.output_commit_oid
-    }
-
-    pub fn output_tree_blake3(&self) -> &str {
-        &self.output_tree_blake3
-    }
-
-    pub const fn output_file_count(&self) -> u64 {
-        self.output_file_count
-    }
-
-    pub const fn completed_at(&self) -> TimestampMillis {
-        self.completed_at
     }
 }
 

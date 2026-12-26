@@ -27,9 +27,7 @@ mod runtime;
 use runtime::{SupervisorRuntime, launch_uses_rust_ci};
 
 use native_closure::SupervisorOwnerToken;
-pub use native_closure::{
-    NativeExecutionClosure, NativeWorkspaceQuiescence, ProcessDisposition, RuntimeDisposition,
-};
+pub use native_closure::{NativeExecutionClosure, ProcessDisposition, RuntimeDisposition};
 pub use pre_spawn_rejection::NativePreSpawnRejection;
 use pre_spawn_rejection::PreSpawnRejectionPhase;
 
@@ -164,14 +162,6 @@ impl SupervisorStartIdentity {
         self.launch_kind
     }
 
-    pub const fn root_fingerprint(self) -> WorkspaceRootFingerprint {
-        self.root_fingerprint
-    }
-
-    pub const fn verification_input(self) -> Option<VerificationInputEvidence> {
-        self.verification_input
-    }
-
     fn validate_semantic_against(
         self,
         request: &ExecutionRequest,
@@ -293,10 +283,6 @@ enum SupervisorReceive {
 
 #[derive(Debug)]
 enum SupervisorRequest {
-    ObserveWorkspaceQuiescence {
-        workspace_id: WorkspaceId,
-        response: Response<Option<NativeWorkspaceQuiescence>>,
-    },
     ObserveNativeRejection {
         identity: Box<SupervisorStartIdentity>,
         response: Response<Option<NativePreSpawnRejection>>,
@@ -435,21 +421,8 @@ impl ExecutionSupervisorEvent {
         &self.result
     }
 
-    pub fn into_result(self) -> Result<ExecutionOutcome, ExecutionFailureCode> {
-        self.result
-    }
-
     pub const fn generated_package(&self) -> Option<GeneratedPackageManifest> {
         self.generated_package
-    }
-
-    pub fn into_parts(
-        self,
-    ) -> (
-        Result<ExecutionOutcome, ExecutionFailureCode>,
-        Option<GeneratedPackageManifest>,
-    ) {
-        (self.result, self.generated_package)
     }
 
     fn has_owner(&self, owner: &SupervisorOwnerToken) -> bool {
@@ -460,16 +433,11 @@ impl ExecutionSupervisorEvent {
 #[must_use]
 #[derive(Debug)]
 pub struct ExecutionSupervisorShutdown {
-    active_cancelled: usize,
     events: Vec<ExecutionSupervisorEvent>,
     output_events: Vec<ExecutionOutputEvent>,
 }
 
 impl ExecutionSupervisorShutdown {
-    pub const fn active_cancelled(&self) -> usize {
-        self.active_cancelled
-    }
-
     pub fn events(&self) -> &[ExecutionSupervisorEvent] {
         &self.events
     }
@@ -486,26 +454,6 @@ pub struct ExecutionSupervisorClient {
 }
 
 impl ExecutionSupervisorClient {
-    /// Observe this owner's empty Workspace lifecycle under the caller's fence.
-    pub fn observe_workspace_quiescence(
-        &self,
-        workspace_id: WorkspaceId,
-    ) -> Result<Option<NativeWorkspaceQuiescence>, ExecutionSupervisorError> {
-        if workspace_id.into_uuid().is_nil() {
-            return Err(ExecutionSupervisorError::InvalidWorkspaceIdentity);
-        }
-        self.submit(|response| SupervisorRequest::ObserveWorkspaceQuiescence {
-            workspace_id,
-            response,
-        })
-    }
-
-    /// Check only allocation ownership; this does not refresh a stale observation.
-    pub fn owns_workspace_quiescence(&self, proof: &NativeWorkspaceQuiescence) -> bool {
-        self.accepting.load(Ordering::Acquire)
-            && proof.has_owner(&SupervisorOwnerToken::new(Arc::clone(&self.accepting)))
-    }
-
     /// Observe one exact retained Baseline rejection that happened before any
     /// runner preparation. The receipt remains pending until its normal Start
     /// acknowledgement, so a dropped reply is retried with the same identity.
@@ -523,49 +471,6 @@ impl ExecutionSupervisorClient {
     pub fn owns_native_rejection(&self, proof: &NativePreSpawnRejection) -> bool {
         self.accepting.load(Ordering::Acquire)
             && proof.has_owner(&SupervisorOwnerToken::new(Arc::clone(&self.accepting)))
-    }
-
-    pub fn start_execution(
-        &self,
-        layout: ExistingWorkspaceStateLayout,
-        request: ExecutionRequest,
-    ) -> Result<ExecutionId, ExecutionSupervisorError> {
-        let identity = SupervisorStartIdentity::capture(
-            &layout,
-            &request,
-            ExecutionLaunchKind::Baseline,
-            None,
-        )?;
-        self.start_execution_with_identity(
-            identity,
-            layout,
-            request,
-            ExecutionLaunchKind::Baseline,
-            None,
-            None,
-        )
-    }
-
-    /// Start an execution with an explicit launch policy. Rust CI starts
-    /// require the discovered capability and one healthy process lifecycle per
-    /// Workspace; an uncertain lifecycle quarantines that Workspace until the
-    /// supervisor is restarted.
-    pub fn start_execution_with_launch_kind(
-        &self,
-        layout: ExistingWorkspaceStateLayout,
-        request: ExecutionRequest,
-        launch_kind: ExecutionLaunchKind,
-        rust_ci_capability: Option<RustCiToolchainCapability>,
-    ) -> Result<ExecutionId, ExecutionSupervisorError> {
-        let identity = SupervisorStartIdentity::capture(&layout, &request, launch_kind, None)?;
-        self.start_execution_with_identity(
-            identity,
-            layout,
-            request,
-            launch_kind,
-            rust_ci_capability,
-            None,
-        )
     }
 
     /// Submit a Start with the exact identity captured by the trusted caller.
@@ -835,8 +740,6 @@ impl Drop for ExecutionSupervisor {
 
 #[derive(Debug, Error)]
 pub enum ExecutionSupervisorError {
-    #[error("workspace quiescence requires a non-nil Workspace identity")]
-    InvalidWorkspaceIdentity,
     #[error("execution supervisor queue is full")]
     QueueFull,
     #[error("execution supervisor is closed")]
@@ -847,8 +750,6 @@ pub enum ExecutionSupervisorError {
     Draining,
     #[error("execution completion backlog is full")]
     CompletionBacklog,
-    #[error("Execution {0} is already active")]
-    DuplicateExecution(ExecutionId),
     #[error("execution supervisor start receipt capacity is full")]
     StartReceiptCapacity,
     #[error("execution {id} start identity does not match the retained owner")]

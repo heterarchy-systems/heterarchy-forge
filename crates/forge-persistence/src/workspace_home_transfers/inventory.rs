@@ -2362,10 +2362,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one real Prepared retirement proves current projection and preserved original fences"
-    )]
     fn captures_current_reservation_retirement_without_rewriting_prepared_source()
     -> Result<(), Box<dyn Error>> {
         let (_root, layout, mut store, activity) = store_with_activity()?;

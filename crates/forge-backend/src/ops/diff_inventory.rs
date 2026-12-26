@@ -82,10 +82,10 @@ fn inventory_json(evidence: &RegisteredDiffEvidence) -> Result<Value, ForgeError
         "diff_id": evidence.id().into_uuid(),"workspace_id":evidence.workspace_id().into_uuid(),
         "activity_id":evidence.activity_id().into_uuid(),"change_set_id":evidence.change_set_id().into_uuid(),
         "origin":origin,"origin_mutation_id":mutation_id,"revision":evidence.revision().get(),
-        "entry_count":evidence.entries().len(),"first_entry":super::diff_entry_json(first),
-        "uniform_change_kind":uniform_kind.map(super::diff_change_kind_json),
+        "entry_count":evidence.entries().len(),"first_entry":super::diff_read::diff_entry_json(first),
+        "uniform_change_kind":uniform_kind.map(super::diff_read::diff_change_kind_json),
         "additions":additions,"deletions":deletions,
-        "state":super::diff_state_json(evidence.state()),"render_kind":super::diff_render_kind_json(evidence.payload().render_kind()),
+        "state":super::diff_read::diff_state_json(evidence.state()),"render_kind":super::diff_read::diff_render_kind_json(evidence.payload().render_kind()),
     }))
 }
 
@@ -125,7 +125,7 @@ mod tests {
             DiffContractVersions::V2,
             DiffRevision::new(2)?,
         );
-        let wire = super::super::diff_evidence_json(&evidence);
+        let wire = super::super::diff_read::diff_evidence_json(&evidence);
         assert_eq!(
             wire["relative_path_base64"],
             base64::engine::general_purpose::URL_SAFE_NO_PAD

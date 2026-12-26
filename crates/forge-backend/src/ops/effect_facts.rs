@@ -38,10 +38,10 @@ pub struct EffectFactOutboxCommand {
 pub(super) fn parse(value: &Value) -> Result<EffectFactOutboxCommand, ForgeError> {
     let body: EffectFactOutboxBody =
         super::parse_body(value, "effect_fact.outbox payload is invalid")?;
-    require_id(body.scope.workspace_id, "scope workspace id")?;
-    require_id(body.scope.locator.location_id, "scope location id")?;
-    let migration_id = require_id(body.migration_id, "migration id")?;
-    let destination_id = require_id(body.destination_id, "destination id")?;
+    super::require_id(body.scope.workspace_id, "scope workspace id")?;
+    super::require_id(body.scope.locator.location_id, "scope location id")?;
+    let migration_id = super::require_id(body.migration_id, "migration id")?;
+    let destination_id = super::require_id(body.destination_id, "destination id")?;
     if body.after > i64::MAX as u64 {
         return Err(ForgeError::invalid_input(
             "effect fact outbox cursor exceeds the supported range",
@@ -91,13 +91,4 @@ pub(super) fn execute(
     )
     .map_err(|_| ForgeError::internal())?;
     serde_json::to_value(response).map_err(|_| ForgeError::internal())
-}
-
-fn require_id(value: Uuid, label: &str) -> Result<Uuid, ForgeError> {
-    if value.is_nil() {
-        return Err(ForgeError::invalid_input(format!(
-            "{label} must not be nil"
-        )));
-    }
-    Ok(value)
 }

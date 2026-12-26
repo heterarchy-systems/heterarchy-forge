@@ -31,11 +31,6 @@ impl ActivityReadSnapshot {
         Self { scope, activity }
     }
 
-    /// Return the exact Workspace scope used for this observation.
-    pub const fn scope(&self) -> &ResolvedWorkspaceScope {
-        &self.scope
-    }
-
     /// Return the Activity row when the requested identity is registered.
     pub const fn activity(&self) -> Option<&RegisteredActivity> {
         self.activity.as_ref()

@@ -1,10 +1,8 @@
 //! Bounded read-only inventory of registered Workspaces at one Location.
 //!
-//! This projection is deliberately distinct from [`ForgeControl::workspace_list`]:
-//! the existing list contract remains root-only, while this operation walks the
-//! already bounded root/direct-child discovery candidates and reports each
-//! registered child independently.  No candidate is initialized, migrated, or
-//! opened through a write-capable Workspace connection.
+//! Unlike the root-only [`ForgeControl::workspace_list`], this walks the bounded
+//! root/direct-child candidates. No candidate is initialized, migrated, or opened
+//! through a write-capable connection.
 
 use std::collections::HashMap;
 
@@ -83,13 +81,6 @@ impl WorkspaceInventoryEntry {
     pub const fn registered_scope(&self) -> Option<&ResolvedWorkspaceScope> {
         match self {
             Self::Registered { scope, .. } => Some(scope),
-            Self::Unavailable { .. } => None,
-        }
-    }
-
-    pub fn display_name(&self) -> Option<&str> {
-        match self {
-            Self::Registered { display_name, .. } => Some(display_name),
             Self::Unavailable { .. } => None,
         }
     }

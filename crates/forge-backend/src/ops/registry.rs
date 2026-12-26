@@ -1,11 +1,7 @@
-//! Location topology and workspace-level observability ops.
+//! Location topology and Workspace observability ops.
 //!
-//! `location.register` / `location.state` expose the existing operator
-//! `LocationService` semantics at the backend boundary; the single-owner
-//! control worker keeps exclusive durable access. `workspace.doctor` and
-//! `verification.projection` are read-only Forge observability projections.
-//! All four are issuer-only in this slice: the remote session authority is
-//! never consulted and no Orchestration policy is interpreted here.
+//! All of them are issuer-only: the remote session authority is never consulted
+//! and no Orchestration policy is interpreted here.
 
 use serde::Deserialize;
 use serde_json::{Value, json};

@@ -438,7 +438,7 @@ fn parse_reservation_get(payload: &Value) -> Result<BindingLifecycleCommand, For
         issuer_id,
         destination_id,
         request: BindingLifecycleRequest::AgentBindingReservationGet {
-            request_id: require_id(body.request_id, "reservation request id")?,
+            request_id: super::require_id(body.request_id, "reservation request id")?,
             session_id: decode_session_id(body.session_id, "reservation session id")?,
             principal: decode_principal(&body.principal)?,
         },
@@ -478,7 +478,7 @@ fn parse_activation_get(payload: &Value) -> Result<BindingLifecycleCommand, Forg
         issuer_id,
         destination_id,
         request: BindingLifecycleRequest::AgentBindingActivationGet {
-            request_id: require_id(body.request_id, "activation request id")?,
+            request_id: super::require_id(body.request_id, "activation request id")?,
             session_id: decode_session_id(body.session_id, "activation session id")?,
             principal: decode_principal(&body.principal)?,
         },
@@ -514,7 +514,7 @@ fn parse_departure_reconciliation_get(
         issuer_id,
         destination_id,
         request: BindingLifecycleRequest::AgentDepartureReconciliationGet {
-            request_id: require_id(body.request_id, "departure reconciliation request id")?,
+            request_id: super::require_id(body.request_id, "departure reconciliation request id")?,
             session_id: decode_session_id(body.session_id, "departure session id")?,
             principal: decode_principal(&body.principal)?,
         },
@@ -537,10 +537,10 @@ fn decode_common(
     issuer_id: Uuid,
     destination_id: Uuid,
 ) -> Result<(ResolvedWorkspaceScope, OrchestrationIssuerId, Uuid), ForgeError> {
-    require_id(scope.workspace_id, "scope workspace id")?;
-    require_id(scope.locator.location_id, "scope location id")?;
-    let issuer_id = require_id(issuer_id, "issuer id")?;
-    let destination_id = require_id(destination_id, "destination id")?;
+    super::require_id(scope.workspace_id, "scope workspace id")?;
+    super::require_id(scope.locator.location_id, "scope location id")?;
+    let issuer_id = super::require_id(issuer_id, "issuer id")?;
+    let destination_id = super::require_id(destination_id, "destination id")?;
     Ok((
         decode_scope(scope)?,
         OrchestrationIssuerId::from_uuid(issuer_id),
@@ -554,7 +554,7 @@ fn decode_freeze_reference(
 ) -> Result<AgentOperationsFreezeReference, ForgeError> {
     let expected_revision = decode_freeze_revision(value.expected_freeze_revision)?;
     Ok(AgentOperationsFreezeReference {
-        migration_id: require_id(value.migration_id, "migration id")?,
+        migration_id: super::require_id(value.migration_id, "migration id")?,
         destination_id,
         expected_revision,
     })
@@ -566,7 +566,7 @@ fn decode_delegation_reference(
 ) -> Result<AgentOperationsDelegationReference, ForgeError> {
     Ok(AgentOperationsDelegationReference {
         freeze: AgentOperationsFreezeReference {
-            migration_id: require_id(value.migration_id, "migration id")?,
+            migration_id: super::require_id(value.migration_id, "migration id")?,
             destination_id,
             expected_revision: decode_freeze_revision(value.expected_freeze_revision)?,
         },
@@ -578,7 +578,7 @@ fn decode_reservation(
     value: &ReservationDto,
 ) -> Result<AgentBindingReservationRequest, ForgeError> {
     AgentBindingReservationRequest::new(
-        require_id(value.request_id, "reservation request id")?,
+        super::require_id(value.request_id, "reservation request id")?,
         decode_activity_id(value.activity_id, "reservation activity id")?,
         decode_agent_id(value.agent_id, "reservation agent id")?,
         decode_session_id(value.session_id, "reservation session id")?,
@@ -590,7 +590,7 @@ fn decode_reservation(
 
 fn decode_activation(value: ActivationDto) -> Result<AgentBindingActivationRequest, ForgeError> {
     AgentBindingActivationRequest::new(
-        require_id(value.request_id, "activation request id")?,
+        super::require_id(value.request_id, "activation request id")?,
         decode_digest(&value.membership_digest, "membership digest")?,
         AgentDisplayName::new(value.display_name)
             .map_err(|_| ForgeError::invalid_input("activation display name is invalid"))?,
@@ -651,13 +651,13 @@ fn decode_departure_reconciliation(
                 decode_principal(&target_principal)?,
                 decode_agent_revision(expected_target_revision)?,
                 decode_coordination_snapshot(expected_coordination)?,
-                AgentEventId::from_uuid(require_id(event_id, "handoff event id")?),
+                AgentEventId::from_uuid(super::require_id(event_id, "handoff event id")?),
                 decode_timestamp(observed_at_ms)?,
             )))
         }
     };
     AgentDepartureReconciliationRequest::new(
-        require_id(value.request_id, "departure reconciliation request id")?,
+        super::require_id(value.request_id, "departure reconciliation request id")?,
         command,
         session_id,
         principal,
@@ -673,7 +673,7 @@ fn decode_coordination_snapshot(
         .goal
         .map(|goal| {
             Ok(GoalAttribution::new(
-                GoalId::from_uuid(require_id(goal.goal_id, "coordination goal id")?),
+                GoalId::from_uuid(super::require_id(goal.goal_id, "coordination goal id")?),
                 GoalRevision::new(goal.expected_revision).map_err(|_| {
                     ForgeError::invalid_input("coordination goal revision is invalid")
                 })?,
@@ -698,7 +698,7 @@ fn decode_coordination_snapshot(
         .node
         .map(|node| {
             Ok(AgentFocusNode::new(
-                DagNodeId::from_uuid(require_id(node.node_id, "coordination node id")?),
+                DagNodeId::from_uuid(super::require_id(node.node_id, "coordination node id")?),
                 DagNodeRevision::new(node.expected_revision).map_err(|_| {
                     ForgeError::invalid_input("coordination node revision is invalid")
                 })?,
@@ -728,15 +728,15 @@ fn decode_freeze_revision(value: i64) -> Result<u64, ForgeError> {
 }
 
 fn decode_activity_id(value: Uuid, label: &'static str) -> Result<ActivityId, ForgeError> {
-    Ok(ActivityId::from_uuid(require_id(value, label)?))
+    Ok(ActivityId::from_uuid(super::require_id(value, label)?))
 }
 
 fn decode_agent_id(value: Uuid, label: &'static str) -> Result<AgentInstanceId, ForgeError> {
-    Ok(AgentInstanceId::from_uuid(require_id(value, label)?))
+    Ok(AgentInstanceId::from_uuid(super::require_id(value, label)?))
 }
 
 fn decode_session_id(value: Uuid, label: &'static str) -> Result<AgentSessionId, ForgeError> {
-    Ok(AgentSessionId::from_uuid(require_id(value, label)?))
+    Ok(AgentSessionId::from_uuid(super::require_id(value, label)?))
 }
 
 fn decode_agent_revision(value: i64) -> Result<AgentInstanceRevision, ForgeError> {
@@ -788,15 +788,6 @@ fn hex_nibble(value: u8) -> Option<u8> {
         b'a'..=b'f' => Some(value - b'a' + 10),
         _ => None,
     }
-}
-
-fn require_id(value: Uuid, label: &'static str) -> Result<Uuid, ForgeError> {
-    if value.is_nil() {
-        return Err(ForgeError::invalid_input(format!(
-            "{label} must not be nil"
-        )));
-    }
-    Ok(value)
 }
 
 /// Execute one parsed lifecycle command through the existing control facade.
@@ -1161,7 +1152,10 @@ fn project_reservation(
         "session_id".to_owned(),
         json!(request.session_id().into_uuid()),
     );
-    result.insert("principal".to_owned(), principal_json(request.principal()));
+    result.insert(
+        "principal".to_owned(),
+        super::encode_principal_json(request.principal()),
+    );
     result.insert(
         "requested_at_ms".to_owned(),
         json!(request.requested_at().get()),
@@ -1202,7 +1196,10 @@ fn project_activation(
         "session_id".to_owned(),
         json!(request.session_id().into_uuid()),
     );
-    result.insert("principal".to_owned(), principal_json(request.principal()));
+    result.insert(
+        "principal".to_owned(),
+        super::encode_principal_json(request.principal()),
+    );
     result.insert(
         "requested_at_ms".to_owned(),
         json!(request.requested_at().get()),
@@ -1355,20 +1352,6 @@ fn transport_name(value: AgentTransportKind) -> &'static str {
         AgentTransportKind::Stdio => "stdio",
         AgentTransportKind::StreamableHttp => "streamable_http",
         AgentTransportKind::Other => "other",
-    }
-}
-
-fn principal_json(value: AuthenticatedPrincipal) -> Value {
-    match value {
-        AuthenticatedPrincipal::TrustedStdio => json!({ "kind": "trusted_stdio" }),
-        AuthenticatedPrincipal::DirectToken(id) => json!({
-            "kind": "direct_token",
-            "token_id": id.into_uuid(),
-        }),
-        AuthenticatedPrincipal::OAuthGrant(id) => json!({
-            "kind": "oauth_grant",
-            "grant_id": id.into_uuid(),
-        }),
     }
 }
 

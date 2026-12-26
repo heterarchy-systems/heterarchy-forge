@@ -1,10 +1,8 @@
 //! Reference based control composition for delegated Agent operations.
 //!
-//! The wire boundary carries stable scalar references, while the native
-//! binding operations continue to receive the opaque persistence values they
-//! own.  A reference is resolved against the current Workspace immediately
-//! before the existing native owner is called; it never rehydrates or creates
-//! a freeze or delegation.
+//! A wire reference is resolved against the current Workspace immediately before
+//! the native owner is called; it never rehydrates or creates a freeze or
+//! delegation.
 
 use forge_domain::{AgentSessionId, AuthenticatedPrincipal, TimestampMillis};
 use forge_persistence::{
@@ -205,7 +203,7 @@ fn resolve_freeze(
     requested_scope: &ResolvedWorkspaceScope,
     reference: AgentOperationsFreezeReference,
 ) -> Result<(ResolvedWorkspaceScope, AgentOperationsFreeze), ControlError> {
-    let (scope, store) = control.open_agent_workspace(requested_scope)?;
+    let (scope, store) = control.open_exact_workspace(requested_scope)?;
     let freeze = store
         .agent_operations_freeze(reference.migration_id)
         .map_err(crate::service::map_store_error)?;
@@ -229,7 +227,7 @@ fn resolve_delegation(
     requested_scope: &ResolvedWorkspaceScope,
     reference: AgentOperationsDelegationReference,
 ) -> Result<(ResolvedWorkspaceScope, AgentOperationsDelegation), ControlError> {
-    let (scope, store) = control.open_agent_workspace(requested_scope)?;
+    let (scope, store) = control.open_exact_workspace(requested_scope)?;
     let delegation = store
         .agent_operations_delegation()
         .map_err(crate::service::map_store_error)?;
@@ -255,7 +253,7 @@ fn resolve_delegation_destination(
     requested_scope: &ResolvedWorkspaceScope,
     destination_id: Uuid,
 ) -> Result<(ResolvedWorkspaceScope, AgentOperationsDelegation), ControlError> {
-    let (scope, store) = control.open_agent_workspace(requested_scope)?;
+    let (scope, store) = control.open_exact_workspace(requested_scope)?;
     let delegation = store
         .agent_operations_delegation()
         .map_err(crate::service::map_store_error)?;

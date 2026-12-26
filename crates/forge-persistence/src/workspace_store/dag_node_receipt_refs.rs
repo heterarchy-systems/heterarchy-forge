@@ -99,10 +99,6 @@ pub struct CurrentDagNodeReceiptRefsSnapshot {
 }
 
 impl CurrentDagNodeReceiptRefsSnapshot {
-    pub const fn scope(&self) -> CurrentDagNodeReceiptRefScope {
-        self.scope
-    }
-
     pub fn nodes(&self) -> &[DagNodeCompletionReceiptRef] {
         &self.nodes
     }

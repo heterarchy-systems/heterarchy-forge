@@ -87,11 +87,6 @@ pub enum RecoveryStoreError {
     Sqlite(#[from] rusqlite::Error),
     #[error("recovery-maintenance lease row is missing")]
     RecordMissing,
-    #[error("recovery-maintenance lease Workspace mismatch: expected {expected}, actual {actual}")]
-    WorkspaceMismatch {
-        expected: WorkspaceId,
-        actual: WorkspaceId,
-    },
     #[error("recovery-maintenance lease compare-and-swap found a changed row")]
     CompareAndSwapConflict,
     #[error("recovery-maintenance schema is damaged: {0}")]

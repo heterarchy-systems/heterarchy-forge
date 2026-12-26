@@ -297,7 +297,7 @@ pub(super) fn execute_diff_list(
     let diffs = result
         .diffs()
         .iter()
-        .map(super::diff_evidence_json)
+        .map(super::diff_read::diff_evidence_json)
         .collect::<Vec<_>>();
     Ok(json!({
         "diffs": diffs,
@@ -335,8 +335,8 @@ pub(super) fn execute_diff_doctor(
         .map_err(|error| super::forge_error_of_client(&error))?;
     Ok(json!({
         "diff_id": result.evidence().id().into_uuid(),
-        "health": super::diff_health_json(result.health()),
-        "evidence": super::diff_evidence_json(result.evidence()),
+        "health": super::diff_read::diff_health_json(result.health()),
+        "evidence": super::diff_read::diff_evidence_json(result.evidence()),
     }))
 }
 
@@ -373,7 +373,7 @@ pub(super) fn execute_diff_retention_plan(
     let candidates = plan
         .candidates()
         .iter()
-        .map(super::diff_evidence_json)
+        .map(super::diff_read::diff_evidence_json)
         .collect::<Vec<_>>();
     Ok(json!({
         "keep_recent": plan.keep_recent().get(),

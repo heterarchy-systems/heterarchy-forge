@@ -4,7 +4,6 @@ use std::sync::atomic::AtomicBool;
 
 use forge_domain::{
     ExecutionFailureCode, ExecutionOutcome, ExecutionOutputCursor, GeneratedPackageManifest,
-    WorkspaceId,
 };
 
 use crate::ExecutionLaunchKind;
@@ -30,30 +29,6 @@ pub enum ProcessDisposition {
 pub enum RuntimeDisposition {
     NotApplicable,
     Cleaned,
-}
-
-/// One live owner's quiescence observation, not durable stop or release authority.
-/// The caller must preserve its serialized admission fence while consuming it.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NativeWorkspaceQuiescence {
-    workspace_id: WorkspaceId,
-    owner: SupervisorOwnerToken,
-}
-
-impl NativeWorkspaceQuiescence {
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.workspace_id
-    }
-    pub(super) fn new(workspace_id: WorkspaceId, owner: SupervisorOwnerToken) -> Self {
-        Self {
-            workspace_id,
-            owner,
-        }
-    }
-    pub(super) fn has_owner(&self, owner: &SupervisorOwnerToken) -> bool {
-        self.owner.same_owner(owner)
-    }
 }
 
 /// Opaque proof that one exact native terminal event has closed.

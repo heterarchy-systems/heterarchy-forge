@@ -1443,15 +1443,11 @@ impl WorkspaceStore {
         self.claim_recovery_maintenance_lease_with_hook(command, |_| {})
     }
 
-    /// Claim the Workspace recovery-maintenance lease with a runtime-owned
-    /// observation sampled after the IMMEDIATE transaction has acquired its
-    /// SQLite writer lock and immediately before the durable decision.
+    /// Claim the Workspace recovery-maintenance lease.
     ///
-    /// The caller supplies only the bounded lease duration and identity.  The
-    /// clock callback is deliberately typed as a Workspace-store result so a
-    /// failed observation remains part of the persistence error provenance.
-    /// It must be a bounded time-only observation; filesystem and network work
-    /// do not belong inside the transaction callback.
+    /// The clock is sampled after the IMMEDIATE transaction holds the writer
+    /// lock and immediately before the durable decision. The callback must be a
+    /// bounded time-only observation: no filesystem or network work.
     pub fn claim_recovery_maintenance_lease_with_clock<F>(
         &mut self,
         workspace_id: WorkspaceId,

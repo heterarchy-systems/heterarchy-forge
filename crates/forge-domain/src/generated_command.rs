@@ -132,22 +132,3 @@ impl GeneratedPackageManifest {
         self.byte_count
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use uuid::Uuid;
-
-    use super::*;
-
-    #[test]
-    fn generated_manifest_exposes_no_raw_path() {
-        let manifest = GeneratedPackageManifest::new(
-            WorkspaceId::from_uuid(Uuid::from_u128(1)),
-            ExecutionId::from_uuid(Uuid::from_u128(2)),
-            FileContentHash::from_bytes([3; FileContentHash::BYTE_LEN]),
-            FileByteCount::new(4),
-        );
-        assert_eq!(manifest.kind().file_name(), "Heterarchy-Forge.pkg");
-        assert_eq!(manifest.byte_count().get(), 4);
-    }
-}

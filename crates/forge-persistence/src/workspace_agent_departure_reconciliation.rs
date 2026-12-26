@@ -774,7 +774,6 @@ fn validate_columns(connection: &Connection) -> Result<(), AgentDepartureReconci
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)]
 fn validate_foreign_keys(connection: &Connection) -> Result<(), AgentDepartureReconciliationError> {
     let mut statement =
         connection.prepare("PRAGMA foreign_key_list(agent_departure_reconciliations)")?;

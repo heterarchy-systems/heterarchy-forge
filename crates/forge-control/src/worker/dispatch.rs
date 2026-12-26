@@ -15,8 +15,7 @@ use super::{
     ReleaseActivityLease, ReleaseRecoveryLease, RenewActivityLease, RenewRecoveryLease,
     ResolvedWorkspaceScope, Response, RuntimeInstanceId, SetLocationState, ShutdownReport,
     SystemTime, TimestampMillis, UNIX_EPOCH, WorkspaceDoctorRequest, WorkspaceDoctorResult,
-    WorkspaceIdentityDoctorReport, WorkspaceLocator, WorkspacePolicyReplaceRequest,
-    WorkspaceStoreError, WriterLeaseAcquireRequest, WriterLeaseReleaseRequest,
+    WorkspaceLocator, WorkspaceStoreError, WriterLeaseAcquireRequest, WriterLeaseReleaseRequest,
     WriterLeaseRenewRequest, drain_queued_queue, drain_queued_requests, reject_queued_execution,
     send_response,
 };
@@ -261,7 +260,6 @@ pub(super) fn dispatch_agent_or_activity_request(
         | ForgeControlRequest::AgentDepartureReconcileDestination { .. }
         | ForgeControlRequest::AgentDepartureReconciliationRead { .. }
         | ForgeControlRequest::EffectFactOutboxRead { .. }
-        | ForgeControlRequest::AgentSessionProve { .. }
         | ForgeControlRequest::AgentSetFocus { .. }
         | ForgeControlRequest::AgentVerifyExecutionAuthority { .. }
         | ForgeControlRequest::AgentAssignmentMutate { .. }
@@ -319,13 +317,6 @@ pub(super) fn dispatch_workspace_doctor(
     response: &Response<WorkspaceDoctorResult>,
 ) {
     let _ignored = response.send(control.workspace_doctor(request));
-}
-
-pub(super) fn dispatch_workspace_identity_doctor(
-    control: &ForgeControl,
-    response: &Response<WorkspaceIdentityDoctorReport>,
-) {
-    let _ignored = response.send(control.workspace_identity_doctor());
 }
 
 pub(super) fn dispatch_resolve_workspace(
@@ -417,9 +408,6 @@ pub(super) fn dispatch_activity_request(control: &ForgeControl, request: ForgeCo
         ForgeControlRequest::WorkspaceDoctor { request, response } => {
             dispatch_workspace_doctor(control, &request, &response);
         }
-        ForgeControlRequest::WorkspaceIdentityDoctor { response } => {
-            dispatch_workspace_identity_doctor(control, &response);
-        }
         // Location writes are owned by the general worker's exclusive control
         // access; reaching this lane proves request misuse.
         ForgeControlRequest::RegisterLocation { response, .. }
@@ -457,7 +445,6 @@ pub(super) fn dispatch_activity_request(control: &ForgeControl, request: ForgeCo
         | ForgeControlRequest::AgentDepartureReconcileDestination { .. }
         | ForgeControlRequest::AgentDepartureReconciliationRead { .. }
         | ForgeControlRequest::EffectFactOutboxRead { .. }
-        | ForgeControlRequest::AgentSessionProve { .. }
         | ForgeControlRequest::AgentSetFocus { .. }
         | ForgeControlRequest::AgentVerifyExecutionAuthority { .. }
         | ForgeControlRequest::AgentAssignmentMutate { .. }
@@ -508,7 +495,6 @@ pub(super) fn dispatch_activity_request(control: &ForgeControl, request: ForgeCo
         }
         ForgeControlRequest::RenewActivityLeaseBatch { .. }
         | ForgeControlRequest::CloseOwnedActivityBatch { .. }
-        | ForgeControlRequest::ReleaseActivityLease { .. }
         | ForgeControlRequest::ReleaseActivityLeaseBatch { .. }
         | ForgeControlRequest::ObserveActivityLeases { .. }
         | ForgeControlRequest::ListActivityProjections { .. }
@@ -521,33 +507,25 @@ pub(super) fn dispatch_activity_request(control: &ForgeControl, request: ForgeCo
         | ForgeControlRequest::GoalMutationReadback { .. }
         | ForgeControlRequest::DagPlanReadback { .. }
         | ForgeControlRequest::ExecutionMarkRunning { .. }
-        | ForgeControlRequest::ExecutionComplete { .. }
         | ForgeControlRequest::ExecutionJournalOutput { .. }
         | ForgeControlRequest::ExecutionJournalComplete { .. }
         | ForgeControlRequest::ExecutionJournalCompleteGenerated { .. }
         | ForgeControlRequest::ExecutionJournalFail { .. }
         | ForgeControlRequest::ExecutionJournalReconcileOutput { .. }
         | ForgeControlRequest::ExecutionJournalReconcileTerminal { .. }
-        | ForgeControlRequest::ExecutionFail { .. }
-        | ForgeControlRequest::ExecutionReconcile { .. }
         | ForgeControlRequest::ExecutionGet { .. }
         | ForgeControlRequest::VerificationProjection { .. }
         | ForgeControlRequest::ExecutionEvidenceInventory { .. }
         | ForgeControlRequest::ExecutionEvidenceRead { .. }
-        | ForgeControlRequest::ExecutionGeneratedPackage { .. }
         | ForgeControlRequest::ExecutionGetEvidence { .. }
         | ForgeControlRequest::ExecutionGetAuthorized { .. }
-        | ForgeControlRequest::ExecutionList { .. }
         | ForgeControlRequest::ExecutionOutputAppendBatch { .. }
-        | ForgeControlRequest::ExecutionOutputRead { .. }
-        | ForgeControlRequest::ExecutionOutputReadAuthorized { .. }
         | ForgeControlRequest::ExecutionReadAuthorized { .. }
         | ForgeControlRequest::GoalCreate { .. }
         | ForgeControlRequest::GoalMutation { .. }
         | ForgeControlRequest::GoalGet { .. }
         | ForgeControlRequest::GoalList { .. }
         | ForgeControlRequest::GoalReviseContract { .. }
-        | ForgeControlRequest::GoalTransition { .. }
         | ForgeControlRequest::GoalReview { .. }
         | ForgeControlRequest::GoalComplete { .. }
         | ForgeControlRequest::DagGetCurrent { .. }
@@ -583,8 +561,6 @@ pub(super) fn dispatch_activity_request(control: &ForgeControl, request: ForgeCo
         | ForgeControlRequest::RecoveryMaintenanceDurable { .. }
         | ForgeControlRequest::RecoveryMaintenanceGet { .. }
         | ForgeControlRequest::EnsureWorkspacePolicy { .. }
-        | ForgeControlRequest::GetWorkspacePolicy { .. }
-        | ForgeControlRequest::ReplaceWorkspacePolicy { .. }
         | ForgeControlRequest::WorkspaceQueueSettingsGet { .. }
         | ForgeControlRequest::WorkspaceQueueSettingsReplace { .. }
         | ForgeControlRequest::GoalDelete { .. }
@@ -666,24 +642,6 @@ pub(super) fn dispatch_supervisor_request(control: &ForgeControl, request: Forge
             });
             let _ignored = response.send(result);
         }
-        ForgeControlRequest::ReleaseActivityLease {
-            scope,
-            activity_id,
-            runtime_instance_id,
-            expected_lease_revision,
-            response,
-        } => {
-            let result = runtime_timestamp_millis().and_then(|observed_at| {
-                control.release_activity_lease(
-                    &scope,
-                    activity_id,
-                    runtime_instance_id,
-                    expected_lease_revision,
-                    observed_at,
-                )
-            });
-            let _ignored = response.send(result);
-        }
         ForgeControlRequest::ReleaseActivityLeaseBatch {
             scope,
             commands,
@@ -739,8 +697,6 @@ pub(super) fn dispatch_effect_request(control: &ForgeControl, request: ForgeCont
     };
     match request {
         request @ (ForgeControlRequest::EnsureWorkspacePolicy { .. }
-        | ForgeControlRequest::GetWorkspacePolicy { .. }
-        | ForgeControlRequest::ReplaceWorkspacePolicy { .. }
         | ForgeControlRequest::WorkspaceQueueSettingsGet { .. }
         | ForgeControlRequest::WorkspaceQueueSettingsReplace { .. }
         | ForgeControlRequest::GoalDelete { .. }
@@ -768,26 +724,19 @@ pub(super) fn dispatch_effect_request(control: &ForgeControl, request: ForgeCont
 pub(super) fn dispatch_effect_request_inner(control: &ForgeControl, request: ForgeControlRequest) {
     match request {
         request @ (ForgeControlRequest::ExecutionMarkRunning { .. }
-        | ForgeControlRequest::ExecutionComplete { .. }
         | ForgeControlRequest::ExecutionJournalOutput { .. }
         | ForgeControlRequest::ExecutionJournalComplete { .. }
         | ForgeControlRequest::ExecutionJournalCompleteGenerated { .. }
         | ForgeControlRequest::ExecutionJournalFail { .. }
         | ForgeControlRequest::ExecutionJournalReconcileOutput { .. }
         | ForgeControlRequest::ExecutionJournalReconcileTerminal { .. }
-        | ForgeControlRequest::ExecutionFail { .. }
-        | ForgeControlRequest::ExecutionReconcile { .. }
         | ForgeControlRequest::ExecutionGet { .. }
         | ForgeControlRequest::VerificationProjection { .. }
         | ForgeControlRequest::ExecutionEvidenceInventory { .. }
         | ForgeControlRequest::ExecutionEvidenceRead { .. }
-        | ForgeControlRequest::ExecutionGeneratedPackage { .. }
         | ForgeControlRequest::ExecutionGetEvidence { .. }
         | ForgeControlRequest::ExecutionGetAuthorized { .. }
-        | ForgeControlRequest::ExecutionList { .. }
         | ForgeControlRequest::ExecutionOutputAppendBatch { .. }
-        | ForgeControlRequest::ExecutionOutputRead { .. }
-        | ForgeControlRequest::ExecutionOutputReadAuthorized { .. }
         | ForgeControlRequest::ExecutionReadAuthorized { .. }) => {
             dispatch_execution_request(control, request);
         }
@@ -795,7 +744,6 @@ pub(super) fn dispatch_effect_request_inner(control: &ForgeControl, request: For
         | ForgeControlRequest::GoalReviseContract { .. }
         | ForgeControlRequest::GoalGet { .. }
         | ForgeControlRequest::GoalList { .. }
-        | ForgeControlRequest::GoalTransition { .. }
         | ForgeControlRequest::GoalReview { .. }
         | ForgeControlRequest::GoalComplete { .. }) => dispatch_goal_request(control, request),
         request @ (ForgeControlRequest::DagGetCurrent { .. }
@@ -880,7 +828,6 @@ pub(super) fn dispatch_agent_or_supervisor_request(
         | ForgeControlRequest::AgentDepartureReconcile { .. }
         | ForgeControlRequest::AgentDepartureReconcileDestination { .. }
         | ForgeControlRequest::AgentDepartureReconciliationRead { .. }
-        | ForgeControlRequest::AgentSessionProve { .. }
         | ForgeControlRequest::AgentSetFocus { .. }
         | ForgeControlRequest::AgentVerifyExecutionAuthority { .. }
         | ForgeControlRequest::AgentAssignmentMutate { .. }
@@ -1290,9 +1237,6 @@ pub(super) fn dispatch_agent_request(control: &ForgeControl, request: ForgeContr
         ForgeControlRequest::AgentSessionResolve { request, response } => {
             let _ignored = response.send(control.agent_session_resolve(request));
         }
-        ForgeControlRequest::AgentSessionProve { request, response } => {
-            let _ignored = response.send(control.agent_session_prove(&request));
-        }
         ForgeControlRequest::AgentSetFocus { request, response } => {
             let result = runtime_timestamp_millis()
                 .and_then(|admitted_at| control.agent_set_focus(&request, admitted_at));
@@ -1399,11 +1343,9 @@ pub(super) fn dispatch_execution_request(control: &ForgeControl, request: ForgeC
             closure,
             response,
         } => {
-            let result = ForgeControl::execution_journal_complete(&authority, &command, closure);
-            if let Ok(ref record) = result {
-                control.observe_completed_verification_execution(record);
-            }
-            let _ignored = response.send(result);
+            let _ignored = response.send(ForgeControl::execution_journal_complete(
+                &authority, &command, closure,
+            ));
         }
         ForgeControlRequest::ExecutionJournalCompleteGenerated {
             authority,
@@ -1473,29 +1415,6 @@ pub(super) fn dispatch_scoped_execution_request(
         } => {
             let _ignored = response.send(control.execution_mark_running(&scope, command));
         }
-        ForgeControlRequest::ExecutionComplete {
-            scope,
-            command,
-            response,
-        } => {
-            let _ignored = response.send(control.execution_complete(&scope, &command));
-        }
-        ForgeControlRequest::ExecutionFail {
-            scope,
-            command,
-            response,
-        } => {
-            let _ignored = response.send(control.execution_fail(&scope, command));
-        }
-        ForgeControlRequest::ExecutionReconcile {
-            scope,
-            observed_at,
-            limit,
-            response,
-        } => {
-            let _ignored =
-                response.send(control.reconcile_interrupted_executions(&scope, observed_at, limit));
-        }
         ForgeControlRequest::ExecutionGet {
             scope,
             id,
@@ -1509,13 +1428,6 @@ pub(super) fn dispatch_scoped_execution_request(
         request @ (ForgeControlRequest::ExecutionEvidenceInventory { .. }
         | ForgeControlRequest::ExecutionEvidenceRead { .. }) => {
             dispatch_execution_observation(control, request);
-        }
-        ForgeControlRequest::ExecutionGeneratedPackage {
-            scope,
-            id,
-            response,
-        } => {
-            let _ignored = response.send(control.execution_generated_package_manifest(&scope, id));
         }
         ForgeControlRequest::ExecutionGetEvidence {
             request,
@@ -1532,14 +1444,6 @@ pub(super) fn dispatch_scoped_execution_request(
         } => {
             let _ignored = response.send(control.execution_get_authorized(&request, id));
         }
-        ForgeControlRequest::ExecutionList {
-            scope,
-            activity_id,
-            limit,
-            response,
-        } => {
-            let _ignored = response.send(control.execution_list(&scope, activity_id, limit));
-        }
         other => dispatch_execution_output_request(control, other),
     }
 }
@@ -1555,29 +1459,6 @@ pub(super) fn dispatch_execution_output_request(
             response,
         } => {
             let _ignored = response.send(control.execution_output_append_batch(&scope, &events));
-        }
-        ForgeControlRequest::ExecutionOutputRead {
-            scope,
-            cursor,
-            max_bytes,
-            max_events,
-            response,
-        } => {
-            let _ignored =
-                response.send(control.execution_output_read(&scope, cursor, max_bytes, max_events));
-        }
-        ForgeControlRequest::ExecutionOutputReadAuthorized {
-            request,
-            id,
-            cursor,
-            max_bytes,
-            max_events,
-            response,
-        } => {
-            let _ignored = response.send(
-                control
-                    .execution_output_read_authorized(&request, id, cursor, max_bytes, max_events),
-            );
         }
         ForgeControlRequest::ExecutionReadAuthorized {
             request,
@@ -1626,11 +1507,6 @@ pub(super) fn dispatch_goal_request(control: &ForgeControl, request: ForgeContro
         ForgeControlRequest::GoalReviseContract { request, response } => {
             let result = runtime_timestamp_millis()
                 .and_then(|admitted_at| control.goal_revise_contract(&request, admitted_at));
-            let _ignored = response.send(result);
-        }
-        ForgeControlRequest::GoalTransition { request, response } => {
-            let result = runtime_timestamp_millis()
-                .and_then(|admitted_at| control.goal_transition(&request, admitted_at));
             let _ignored = response.send(result);
         }
         ForgeControlRequest::GoalReview {
@@ -1876,14 +1752,6 @@ pub(super) fn dispatch_approval_request(control: &ForgeControl, request: ForgeCo
                 .and_then(|observed_at| control.ensure_workspace_policy(&scope, observed_at));
             let _ignored = response.send(result);
         }
-        ForgeControlRequest::GetWorkspacePolicy { scope, response } => {
-            let _ignored = response.send(control.get_workspace_policy(&scope));
-        }
-        ForgeControlRequest::ReplaceWorkspacePolicy { request, response } => {
-            let result = rebase_policy_request(request)
-                .and_then(|request| control.replace_workspace_policy(&request));
-            let _ignored = response.send(result);
-        }
         ForgeControlRequest::WorkspaceQueueSettingsGet { scope, response } => {
             let _ignored = response.send(control.workspace_queue_settings(&scope));
         }
@@ -1972,16 +1840,13 @@ pub(super) fn dispatch_approval_cleanup_request(
         ForgeControlRequest::ApprovalCleanupPermitMint {
             owner,
             scope,
-            selector,
             response,
         } => {
-            let _ignored =
-                response.send(control.mint_approval_cleanup_permit(owner, scope, selector));
+            let _ignored = response.send(control.mint_approval_cleanup_permit(owner, scope));
         }
         ForgeControlRequest::ApprovalCleanupPrepare {
             permit,
             owner,
-            selector,
             observed_at: _caller_observed_at,
             limit,
             response,
@@ -1989,13 +1854,7 @@ pub(super) fn dispatch_approval_cleanup_request(
             // Prepare owns the durable observation clock; the caller's value
             // is retained only as an untrusted request field.
             let result = runtime_timestamp_millis().and_then(|observed_at| {
-                ForgeControl::prepare_approval_cleanup_plan(
-                    &permit,
-                    owner,
-                    selector,
-                    observed_at,
-                    limit,
-                )
+                ForgeControl::prepare_approval_cleanup_plan(&permit, owner, observed_at, limit)
             });
             let _ignored = response.send(result);
         }
@@ -2136,13 +1995,6 @@ pub(super) fn dispatch_delete_orphan_diff_artifact(
     response: &Response<DeleteOrphanDiffArtifactResult>,
 ) {
     let _ignored = response.send(control.delete_orphan_diff_artifact(request));
-}
-
-pub(super) fn rebase_policy_request(
-    mut request: WorkspacePolicyReplaceRequest,
-) -> Result<WorkspacePolicyReplaceRequest, ControlError> {
-    request.observed_at = runtime_timestamp_millis()?;
-    Ok(request)
 }
 
 pub(super) fn rebase_approval_create(

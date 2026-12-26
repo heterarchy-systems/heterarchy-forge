@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::thread::{self, JoinHandle};
@@ -55,13 +55,12 @@ use runtime::{
     TerminalAckPhase, TerminalStep, classify_ack_readback,
 };
 use runtime::{ActiveExecution, CoordinatorRuntime, control_conflict, invalid_wait_timeout};
-use wait::{
-    AsyncExecutionWaitRequest, EXECUTION_WAIT_PENDING, ExecutionWaitCancellation,
-    ExecutionWaitCompletionBridge, ExecutionWaitObservation, ExecutionWaitRequest, JournalProgress,
-    PendingExecutionWait,
-};
 #[cfg(test)]
 use wait::{EXECUTION_WAIT_CANCELLED, EXECUTION_WAIT_COMPLETED};
+use wait::{
+    EXECUTION_WAIT_PENDING, ExecutionWaitCancellation, ExecutionWaitCompletionBridge,
+    ExecutionWaitObservation, ExecutionWaitRequest, JournalProgress, PendingExecutionWait,
+};
 pub use wait::{
     ExecutionWaitHandle, ExecutionWaitParameters, ExecutionWaitResult, ExecutionWaiterId,
 };
@@ -117,16 +116,11 @@ enum CoordinatorRequest {
         workspace_id: WorkspaceId,
         response: Response<usize>,
     },
-    StopActivity {
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-        response: Response<usize>,
-    },
     StopAll {
         response: Response<usize>,
     },
     WaitExecutionOutputAuthorizedAsync {
-        request: Box<AsyncExecutionWaitRequest>,
+        request: Box<ExecutionWaitRequest>,
     },
     /// Wakes the coordinator's otherwise blocking idle receive after a wait
     /// handle is cancelled.  The cancellation itself is carried by the
@@ -154,15 +148,6 @@ impl ForgeExecutionCoordinatorClient {
             request: Box::new(request),
             response,
         })
-    }
-
-    /// Start one Agent execution through the coordinator's complete durable
-    /// approval, admission, supervision, and journaling path.
-    pub fn start_approved_agent_execution(
-        &self,
-        request: ApprovedAgentExecutionRequest,
-    ) -> Result<ExecutionStartResult, ForgeExecutionCoordinatorError> {
-        self.start_execution(request.into_start_request()?)
     }
 
     pub fn cancel_execution(
@@ -193,18 +178,6 @@ impl ForgeExecutionCoordinatorClient {
     ) -> Result<usize, ForgeExecutionCoordinatorError> {
         self.submit(|response| CoordinatorRequest::StopWorkspace {
             workspace_id,
-            response,
-        })
-    }
-
-    pub fn stop_activity(
-        &self,
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-    ) -> Result<usize, ForgeExecutionCoordinatorError> {
-        self.submit(|response| CoordinatorRequest::StopActivity {
-            workspace_id,
-            activity_id,
             response,
         })
     }
@@ -263,7 +236,7 @@ impl ForgeExecutionCoordinatorClient {
             .unwrap_or_else(Instant::now);
         let completion = Arc::new(ExecutionWaitCompletionBridge::new());
         let request = CoordinatorRequest::WaitExecutionOutputAuthorizedAsync {
-            request: Box::new(AsyncExecutionWaitRequest {
+            request: Box::new(ExecutionWaitRequest {
                 waiter_id,
                 state: Arc::clone(&completion.state),
                 authority,

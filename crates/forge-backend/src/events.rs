@@ -1,13 +1,9 @@
 //! Semantic event page/snapshot queries and the resumable SSE stream.
 //!
-//! Delivery semantics (design contract A4): the durable `semantic_events`
-//! table is the only replay source. The live tail is bounded polling of the
-//! same durable read on a fixed interval — polling is delivery cadence, never
-//! authority; there is no separate in-memory event channel. SSE event ids are
-//! durable sequences; `Last-Event-ID` is the query cursor and the two must
-//! agree when both are present. Keepalives are cursor-neutral comment frames.
-//! Slow consumers get a bounded buffer; on overflow the poller emits one final
-//! `RESYNC_REQUIRED` hint and closes.
+//! The durable `semantic_events` table is the only replay source; the live tail
+//! is bounded polling of the same read. SSE event ids are durable sequences, and
+//! `Last-Event-ID` must agree with the query cursor when both are present. A slow
+//! consumer gets one final `RESYNC_REQUIRED` hint and is closed.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -184,32 +180,15 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 #[must_use]
 #[derive(Debug)]
 pub struct SubscriberGuard {
-    permits: Arc<Semaphore>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
 impl SubscriberGuard {
     pub fn acquire(permits: Arc<Semaphore>, max: usize) -> Result<Self, ForgeError> {
-        let available = permits.available_permits();
-        if available == 0 {
-            return Err(ForgeError::capacity_exceeded(&format!(
-                "sse subscriber bound ({max})"
-            )));
-        }
-        match permits.clone().try_acquire_owned() {
-            Ok(permit) => Ok(Self {
-                permits,
-                _permit: permit,
-            }),
-            Err(_) => Err(ForgeError::capacity_exceeded(&format!(
-                "sse subscriber bound ({max})"
-            ))),
-        }
-    }
-
-    #[must_use]
-    pub fn shared(&self) -> Arc<Semaphore> {
-        Arc::clone(&self.permits)
+        permits
+            .try_acquire_owned()
+            .map(|permit| Self { _permit: permit })
+            .map_err(|_| ForgeError::capacity_exceeded(&format!("sse subscriber bound ({max})")))
     }
 }
 
@@ -235,6 +214,9 @@ pub enum StreamEnd {
     UnknownWorkspace,
 }
 
+/// How often an idle subscriber thread wakes to observe stream shutdown.
+const EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(25);
+
 /// Replay + tail loop for one subscriber. Runs the durable poll on the caller
 /// context (a blocking worker); frames cross to the response stream over a
 /// bounded channel. The poll source is the durable table — polling is
@@ -242,13 +224,11 @@ pub enum StreamEnd {
 pub fn replay_and_tail(
     query: &dyn EventQuery,
     scope: &ResolvedWorkspaceScope,
-    cursor: u64,
-    frames: mpsc::Sender<Frame>,
+    mut cursor: u64,
+    frames: &mpsc::Sender<Frame>,
     poll_interval: Duration,
     exit: &dyn Fn() -> bool,
 ) -> StreamEnd {
-    #![allow(clippy::needless_pass_by_value)]
-    let mut cursor = cursor;
     let mut first_page = true;
     loop {
         if exit() {
@@ -256,86 +236,59 @@ pub fn replay_and_tail(
         }
         match query.page(scope, cursor, crate::config::MAX_EVENT_PAGE_ROWS) {
             Ok(page) => {
-                if let Some(end) = initial_cursor_error(&frames, first_page, cursor, &page) {
+                if let Some(end) = initial_cursor_error(frames, first_page, cursor, &page) {
                     return end;
                 }
                 first_page = false;
                 for event in &page.events {
                     let data = event_json(event).to_string();
-                    if let Err(end) = send_frame(
-                        &frames,
-                        Frame::Event {
-                            sequence: event.sequence,
-                            data,
-                        },
-                        exit,
-                    ) {
-                        return match end {
-                            StreamEnd::SlowConsumerClosed => {
-                                slow_consumer_close(&frames, page.high_water)
-                            }
-                            other => other,
-                        };
+                    let frame = Frame::Event {
+                        sequence: event.sequence,
+                        data,
+                    };
+                    if let Err(end) = send_frame(frames, frame, page.high_water, exit) {
+                        return end;
                     }
                     cursor = event.sequence;
                 }
-                if page.events.is_empty() && cursor < page.high_water {
-                    // Rows existed but were outside this page window; catch up
-                    // on the next tick.
-                }
-                if let Err(end) = send_frame(&frames, Frame::KeepAlive, exit) {
-                    return match end {
-                        StreamEnd::SlowConsumerClosed => {
-                            slow_consumer_close(&frames, page.high_water)
-                        }
-                        other => other,
-                    };
+                if let Err(end) = send_frame(frames, Frame::KeepAlive, page.high_water, exit) {
+                    return end;
                 }
             }
-            Err(EventQueryError::UnknownWorkspace) => {
-                let _ = frames.try_send(Frame::Resync(StreamResyncHint {
-                    resync_required: true,
-                    reason: "the requested Workspace is unknown".into(),
-                    high_water: None,
-                }));
-                return StreamEnd::UnknownWorkspace;
-            }
-            Err(EventQueryError::ResyncRequired) => {
-                let _ = frames.try_send(Frame::Resync(StreamResyncHint {
-                    resync_required: true,
-                    reason: "the Workspace scope is stale; reconnect from a fresh snapshot".into(),
-                    high_water: None,
-                }));
-                return StreamEnd::Completed;
-            }
-            Err(EventQueryError::CapacityExceeded) => {
-                let _ = frames.try_send(Frame::Resync(StreamResyncHint {
-                    resync_required: true,
-                    reason: "the durable event read is at capacity; reconnect and resynchronize"
-                        .into(),
-                    high_water: None,
-                }));
-                return StreamEnd::Completed;
-            }
-            Err(EventQueryError::Failed) => {
-                let _ = frames.try_send(Frame::Resync(StreamResyncHint {
-                    resync_required: true,
-                    reason: "the durable event read failed; resynchronize from a snapshot".into(),
-                    high_water: None,
-                }));
-                return StreamEnd::Completed;
+            Err(error) => {
+                let (reason, end) = match error {
+                    EventQueryError::UnknownWorkspace => (
+                        "the requested Workspace is unknown",
+                        StreamEnd::UnknownWorkspace,
+                    ),
+                    EventQueryError::ResyncRequired => (
+                        "the Workspace scope is stale; reconnect from a fresh snapshot",
+                        StreamEnd::Completed,
+                    ),
+                    EventQueryError::CapacityExceeded => (
+                        "the durable event read is at capacity; reconnect and resynchronize",
+                        StreamEnd::Completed,
+                    ),
+                    EventQueryError::Failed => (
+                        "the durable event read failed; resynchronize from a snapshot",
+                        StreamEnd::Completed,
+                    ),
+                };
+                send_resync(frames, reason, None);
+                return end;
             }
         }
-        let total_ms = u64::try_from(poll_interval.as_millis()).unwrap_or(1).max(1);
-        let mut waited = 0_u64;
-        while waited < total_ms {
+        let next_poll = Instant::now() + poll_interval;
+        loop {
             if exit() {
                 return StreamEnd::Completed;
             }
-            std::thread::sleep(Duration::from_millis(5));
-            waited += 5;
+            let remaining = next_poll.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(remaining.min(EXIT_CHECK_INTERVAL));
         }
-        let _ = first_page;
     }
 }
 
@@ -355,24 +308,17 @@ fn initial_cursor_error(
     } else {
         None
     }?;
-    let _ = frames.try_send(Frame::Resync(StreamResyncHint {
-        resync_required: true,
-        reason: reason.into(),
-        high_water: Some(page.high_water),
-    }));
+    send_resync(frames, reason, Some(page.high_water));
     Some(StreamEnd::Completed)
 }
 
-fn slow_consumer_close(frames: &mpsc::Sender<Frame>, high_water: u64) -> StreamEnd {
-    // The bounded buffer is full or the receiver is gone. Emit one final
-    // hint when possible; either way the stream terminates.
+/// Emit one best-effort resynchronization hint; the stream terminates either way.
+fn send_resync(frames: &mpsc::Sender<Frame>, reason: &str, high_water: Option<u64>) {
     let _ = frames.try_send(Frame::Resync(StreamResyncHint {
         resync_required: true,
-        reason: "the subscriber buffer overflowed; reconnect and replay from your last sequence"
-            .into(),
-        high_water: Some(high_water),
+        reason: reason.into(),
+        high_water,
     }));
-    StreamEnd::SlowConsumerClosed
 }
 
 const SLOW_CONSUMER_GRACE: Duration = Duration::from_secs(1);
@@ -380,6 +326,7 @@ const SLOW_CONSUMER_GRACE: Duration = Duration::from_secs(1);
 fn send_frame(
     frames: &mpsc::Sender<Frame>,
     mut frame: Frame,
+    high_water: u64,
     exit: &dyn Fn() -> bool,
 ) -> Result<(), StreamEnd> {
     let deadline = Instant::now() + SLOW_CONSUMER_GRACE;
@@ -393,6 +340,11 @@ fn send_frame(
                     return Err(StreamEnd::Completed);
                 }
                 if Instant::now() >= deadline {
+                    send_resync(
+                        frames,
+                        "the subscriber buffer overflowed; reconnect and replay from your last sequence",
+                        Some(high_water),
+                    );
                     return Err(StreamEnd::SlowConsumerClosed);
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -471,7 +423,7 @@ mod tests {
             &OneEvent,
             &test_scope()?,
             0,
-            frames,
+            &frames,
             Duration::from_millis(1),
             &|| false,
         );

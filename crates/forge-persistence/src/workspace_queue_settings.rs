@@ -56,10 +56,6 @@ impl QueueSettings {
     pub const fn capacity(self) -> QueueCapacity {
         self.capacity
     }
-
-    pub const fn slots(self) -> u16 {
-        self.capacity.slots()
-    }
 }
 
 impl Default for QueueSettings {
@@ -687,7 +683,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
     fn v32_migration_adds_empty_workspace_settings_and_read_only_is_non_mutating()
     -> Result<(), Box<dyn std::error::Error>> {
         let (root, layout, store) = open_store("migration-v32", 0x1600)?;

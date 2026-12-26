@@ -1,9 +1,10 @@
 //! Actual Linux confinement regressions; never use the outer-sandbox skip marker.
 
 use super::{
-    BWRAP_PATH, ExecutionLaunchKind, ExecutionPermissions, ExistingWorkspaceStateLayout,
-    LinuxSandboxProfile, OsString, Path, RustCiToolchainCapability,
+    BWRAP_PATH, ExecutionPermissions, ExistingWorkspaceStateLayout, LinuxSandboxProfile, OsString,
+    Path, RustCiToolchainCapability,
 };
+use crate::ExecutionLaunchKind;
 use forge_workspace::WorkspaceStateLayout;
 use std::fs;
 use std::net::{TcpListener, TcpStream};

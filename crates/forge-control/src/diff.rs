@@ -91,10 +91,6 @@ pub struct DiffDoctorResult {
 }
 
 impl DiffDoctorResult {
-    pub const fn scope(&self) -> &ResolvedWorkspaceScope {
-        &self.scope
-    }
-
     pub const fn evidence(&self) -> &RegisteredDiffEvidence {
         &self.evidence
     }

@@ -1,11 +1,9 @@
 //! Stable authenticated identities used by durable Agent and Coordinator
 //! authority.
 //!
-//! A principal is an identity, not a bearer credential.  Direct token
-//! identities and OAuth grant identities are deliberately distinct so a
-//! rotating OAuth access token can never silently replace the durable grant
-//! that owns an attachment.  No raw token, verifier, or other secret is
-//! represented here.
+//! A principal is an identity, not a credential. Direct token and OAuth grant
+//! identities stay distinct so a rotated access token cannot replace the durable
+//! grant that owns an attachment.
 
 /// Stable authentication identity for one FORGE participant.
 #[must_use]
@@ -29,15 +27,6 @@ impl AuthenticatedPrincipal {
         }
     }
 
-    /// Returns the durable OAuth grant identity, if this principal is OAuth
-    /// based.
-    pub const fn oauth_grant_id(self) -> Option<OAuthGrantId> {
-        match self {
-            Self::OAuthGrant(id) => Some(id),
-            Self::TrustedStdio | Self::DirectToken(_) => None,
-        }
-    }
-
     /// Whether this identity was established by the trusted stdio boundary.
     pub const fn is_trusted_stdio(self) -> bool {
         matches!(self, Self::TrustedStdio)
@@ -46,28 +35,6 @@ impl AuthenticatedPrincipal {
     /// Whether this identity requires a token-capable transport.
     pub const fn is_token_or_grant_authenticated(self) -> bool {
         matches!(self, Self::DirectToken(_) | Self::OAuthGrant(_))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use uuid::Uuid;
-
-    #[test]
-    fn principal_keeps_direct_and_oauth_identities_distinct() {
-        let token = DirectTokenId::from_uuid(Uuid::from_u128(1));
-        let grant = OAuthGrantId::from_uuid(Uuid::from_u128(2));
-        let direct = AuthenticatedPrincipal::DirectToken(token);
-        let oauth = AuthenticatedPrincipal::OAuthGrant(grant);
-
-        assert_eq!(direct.direct_token_id(), Some(token));
-        assert_eq!(direct.oauth_grant_id(), None);
-        assert_eq!(oauth.direct_token_id(), None);
-        assert_eq!(oauth.oauth_grant_id(), Some(grant));
-        assert!(AuthenticatedPrincipal::TrustedStdio.is_trusted_stdio());
-        assert!(!AuthenticatedPrincipal::TrustedStdio.is_token_or_grant_authenticated());
-        assert!(oauth.is_token_or_grant_authenticated());
     }
 }
 

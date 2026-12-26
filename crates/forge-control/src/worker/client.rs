@@ -13,18 +13,17 @@ use super::{
     AgentInboxListRequest, AgentListRequest, AgentOperationsDelegateReferenceRequest,
     AgentOperationsDelegationReadRequest, AgentOperationsDelegationRequest,
     AgentOperationsExportRequest, AgentOperationsFreezeReadRequest,
-    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest, AgentSessionProofRequest,
-    AgentSessionResolveRequest, AgentWorkUpdateRequest, ApprovalCleanupApplyOutcome,
-    ApprovalCleanupAttemptId, ApprovalCleanupOwner, ApprovalCleanupPermit, ApprovalCleanupPlan,
-    ApprovalCleanupReadback, ApprovalCleanupSelector, ApprovalCreateRequest,
-    ApprovalDecisionRequest, ApprovalExecutionGrantReadback, ApprovalExpiryPlan,
-    ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
-    ApprovalRequestId, Arc, AtomicBool, AuthorizedExecutionRead, AutoApprovalConsumeRequest,
-    AutoApprovalConsumeResult, AutoApprovalScope, AutoApprovalScopeCreateRequest,
-    AutoApprovalScopeId, AutoApprovalScopeRevokeRequest, ClaimRecoveryLease, CloseActivity,
-    CompleteExecution, ControlClientError, ControlError, ControlErrorCode, CoordinatorClaimRequest,
-    CoordinatorGetRequest, CoordinatorTransferRequest, DagNodeAssignmentSnapshot,
-    DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
+    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest, AgentSessionResolveRequest,
+    AgentWorkUpdateRequest, ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId,
+    ApprovalCleanupOwner, ApprovalCleanupPermit, ApprovalCleanupPlan, ApprovalCleanupReadback,
+    ApprovalCreateRequest, ApprovalDecisionRequest, ApprovalExecutionGrantReadback,
+    ApprovalExpiryPlan, ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult,
+    ApprovalOnceRequest, ApprovalRequestId, Arc, AtomicBool, AuthorizedExecutionRead,
+    AutoApprovalConsumeRequest, AutoApprovalConsumeResult, AutoApprovalScope,
+    AutoApprovalScopeCreateRequest, AutoApprovalScopeId, AutoApprovalScopeRevokeRequest,
+    ClaimRecoveryLease, CloseActivity, CompleteExecution, ControlClientError, ControlError,
+    ControlErrorCode, CoordinatorClaimRequest, CoordinatorGetRequest, CoordinatorTransferRequest,
+    DagNodeAssignmentSnapshot, DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
     DagNodeCompletionReceiptRefsListCurrentRequest,
     DagNodeCompletionReceiptRefsListCurrentSnapshot, DagNodeCompletionReceiptSnapshot,
     DagNodeEvidenceScope, DagNodeId, DagNodeStartRequest, DagNodeUpdateRequest, DagRevisionNumber,
@@ -38,12 +37,11 @@ use super::{
     DiffListRequest, DiffListResult, DiffPurgeRequest, DiffPurgeResult, DiffReadRequest,
     DiffReadResult, DiffRetentionPlanRequest, DiffRetentionPlanResult, EffectFactOutboxReadRequest,
     ExecutionGrant, ExecutionId, ExecutionListLimit, ExecutionOutputCursor, ExecutionOutputEvent,
-    ExecutionOutputRead, FailExecution, ForgeControlRequest, GoalCompletionRequest,
-    GoalContractRevisionRequest, GoalId, GoalLifecycleRequest, GoalListLimit, GoalReview,
-    LocationId, LocationRevision, MAX_ACTIVITY_LEASE_OBSERVATION_IDS, MarkExecutionRunning,
-    Ordering, PendingControl, PreparedProjectCommandVerification, ProjectCommandListRequest,
-    ProjectCommandListResult, QueueMailbox, QueueRuntimeError, QueueStatus,
-    RecoveryLeaseClaimOperation, RecoveryMaintenanceLease, RecoveryMaintenanceReport,
+    FailExecution, ForgeControlRequest, GoalCompletionRequest, GoalContractRevisionRequest, GoalId,
+    GoalListLimit, GoalReview, LocationId, LocationRevision, MAX_ACTIVITY_LEASE_OBSERVATION_IDS,
+    MarkExecutionRunning, Ordering, PendingControl, PreparedProjectCommandVerification,
+    ProjectCommandListRequest, ProjectCommandListResult, QueueMailbox, QueueRuntimeError,
+    QueueStatus, RecoveryLeaseClaimOperation, RecoveryMaintenanceLease, RecoveryMaintenanceReport,
     RecoveryMaintenanceRequest, RegisterLocationRequest, RegisteredActivity,
     RegisteredApprovalRequest, RegisteredDagNode, RegisteredExecution, RegisteredGoal,
     RegisteredLocation, ReleaseActivityLease, ReleaseRecoveryLease, RenewActivityLease,
@@ -51,8 +49,7 @@ use super::{
     StoredDagRevision, SyncSender, TimestampMillis, TrySendError, VerificationProjection,
     WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
     WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceId,
-    WorkspaceIdentityDoctorReport, WorkspaceLocator, WorkspacePolicy,
-    WorkspacePolicyReplaceRequest, WorkspaceQueueSettingsRequest, WriterLeaseAcquireRequest,
+    WorkspaceLocator, WorkspacePolicy, WorkspaceQueueSettingsRequest, WriterLeaseAcquireRequest,
     WriterLeaseGetRequest, WriterLeaseListPage, WriterLeaseListRequest,
     WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
     map_queue_enqueue_error, mpsc, queue_attribution_for_request, queue_timestamp_micros,
@@ -214,7 +211,7 @@ impl ForgeControlClient {
         &self,
         request: AgentBindingReserveRequest,
     ) -> Result<forge_persistence::AgentBindingReservation, ControlClientError> {
-        self.submit_reserve_agent_binding(request)?.recv()
+        self.submit(|response| ForgeControlRequest::AgentBindingReserve { request, response })
     }
 
     pub fn reserve_agent_binding_ref(
@@ -224,17 +221,6 @@ impl ForgeControlClient {
         self.submit(
             |response| ForgeControlRequest::AgentBindingReserveReference { request, response },
         )
-    }
-
-    pub fn submit_reserve_agent_binding(
-        &self,
-        request: AgentBindingReserveRequest,
-    ) -> Result<PendingControl<forge_persistence::AgentBindingReservation>, ControlClientError>
-    {
-        self.submit_pending(|response| ForgeControlRequest::AgentBindingReserve {
-            request,
-            response,
-        })
     }
 
     pub fn agent_binding_reservation(
@@ -250,7 +236,7 @@ impl ForgeControlClient {
         &self,
         request: AgentOperationsDelegationRequest,
     ) -> Result<forge_persistence::AgentOperationsDelegation, ControlClientError> {
-        self.submit_delegate_agent_operations(request)?.recv()
+        self.submit(|response| ForgeControlRequest::AgentOperationsDelegation { request, response })
     }
 
     pub fn delegate_agent_operations_ref(
@@ -263,17 +249,6 @@ impl ForgeControlClient {
                 response,
             },
         )
-    }
-
-    pub fn submit_delegate_agent_operations(
-        &self,
-        request: AgentOperationsDelegationRequest,
-    ) -> Result<PendingControl<forge_persistence::AgentOperationsDelegation>, ControlClientError>
-    {
-        self.submit_pending(|response| ForgeControlRequest::AgentOperationsDelegation {
-            request,
-            response,
-        })
     }
 
     pub fn agent_operations_delegation(
@@ -319,7 +294,7 @@ impl ForgeControlClient {
         &self,
         request: AgentBindingActivateRequest,
     ) -> Result<forge_persistence::AgentBindingActivation, ControlClientError> {
-        self.submit_activate_agent_binding(request)?.recv()
+        self.submit(|response| ForgeControlRequest::AgentBindingActivate { request, response })
     }
 
     pub fn activate_agent_binding_ref(
@@ -329,16 +304,6 @@ impl ForgeControlClient {
         self.submit(
             |response| ForgeControlRequest::AgentBindingActivateReference { request, response },
         )
-    }
-
-    pub fn submit_activate_agent_binding(
-        &self,
-        request: AgentBindingActivateRequest,
-    ) -> Result<PendingControl<forge_persistence::AgentBindingActivation>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::AgentBindingActivate {
-            request,
-            response,
-        })
     }
 
     pub fn agent_binding_activation(
@@ -422,12 +387,6 @@ impl ForgeControlClient {
         self.submit(|response| ForgeControlRequest::AgentSessionResolve { request, response })
     }
 
-    pub fn agent_session_prove(
-        &self,
-        request: AgentSessionProofRequest,
-    ) -> Result<forge_domain::RegisteredAgentInstance, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::AgentSessionProve { request, response })
-    }
     pub(super) fn new(sender: ControlSender, accepting: Arc<AtomicBool>) -> Self {
         Self { sender, accepting }
     }
@@ -577,13 +536,7 @@ impl ForgeControlClient {
         &self,
         request: WorkspaceDoctorRequest,
     ) -> Result<WorkspaceDoctorResult, ControlClientError> {
-        self.submit_workspace_doctor(request)?.recv()
-    }
-
-    pub fn workspace_identity_doctor(
-        &self,
-    ) -> Result<WorkspaceIdentityDoctorReport, ControlClientError> {
-        self.submit_workspace_identity_doctor()?.recv()
+        self.submit(|response| ForgeControlRequest::WorkspaceDoctor { request, response })
     }
 
     pub fn bootstrap_activity(
@@ -713,22 +666,6 @@ impl ForgeControlClient {
         self.submit_pending(|response| ForgeControlRequest::CloseOwnedActivityBatch {
             scope,
             commands,
-            response,
-        })
-    }
-
-    pub fn release_activity_lease(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        runtime_instance_id: RuntimeInstanceId,
-        expected_lease_revision: ActivityLeaseRevision,
-    ) -> Result<ActivityLeaseOperation, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ReleaseActivityLease {
-            scope,
-            activity_id,
-            runtime_instance_id,
-            expected_lease_revision,
             response,
         })
     }
@@ -994,127 +931,58 @@ impl ForgeControlClient {
         &self,
         request: crate::CoordinatorActorRequest,
     ) -> Result<Option<forge_domain::ActivityCoordinatorActor>, ControlClientError> {
-        self.submit_activity_coordinator_actor(request)?.recv()
-    }
-
-    pub fn submit_activity_coordinator_actor(
-        &self,
-        request: crate::CoordinatorActorRequest,
-    ) -> Result<PendingControl<Option<forge_domain::ActivityCoordinatorActor>>, ControlClientError>
-    {
-        self.submit_pending(|response| ForgeControlRequest::CoordinatorActor { request, response })
+        self.submit(|response| ForgeControlRequest::CoordinatorActor { request, response })
     }
 
     pub fn activity_coordinator_get(
         &self,
         request: CoordinatorGetRequest,
     ) -> Result<Option<forge_domain::ActivityCoordinatorBinding>, ControlClientError> {
-        self.submit_activity_coordinator_get(request)?.recv()
-    }
-
-    pub fn submit_activity_coordinator_get(
-        &self,
-        request: CoordinatorGetRequest,
-    ) -> Result<PendingControl<Option<forge_domain::ActivityCoordinatorBinding>>, ControlClientError>
-    {
-        self.submit_pending(|response| ForgeControlRequest::CoordinatorGet { request, response })
+        self.submit(|response| ForgeControlRequest::CoordinatorGet { request, response })
     }
 
     pub fn activity_coordinator_claim(
         &self,
         request: CoordinatorClaimRequest,
     ) -> Result<forge_domain::ActivityCoordinatorBinding, ControlClientError> {
-        self.submit_activity_coordinator_claim(request)?.recv()
-    }
-
-    pub fn submit_activity_coordinator_claim(
-        &self,
-        request: CoordinatorClaimRequest,
-    ) -> Result<PendingControl<forge_domain::ActivityCoordinatorBinding>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::CoordinatorClaim { request, response })
+        self.submit(|response| ForgeControlRequest::CoordinatorClaim { request, response })
     }
 
     pub fn activity_coordinator_transfer(
         &self,
         request: CoordinatorTransferRequest,
     ) -> Result<forge_domain::ActivityCoordinatorBinding, ControlClientError> {
-        self.submit_activity_coordinator_transfer(request)?.recv()
-    }
-
-    pub fn submit_activity_coordinator_transfer(
-        &self,
-        request: CoordinatorTransferRequest,
-    ) -> Result<PendingControl<forge_domain::ActivityCoordinatorBinding>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::CoordinatorTransfer {
-            request,
-            response,
-        })
+        self.submit(|response| ForgeControlRequest::CoordinatorTransfer { request, response })
     }
 
     pub fn agent_dag_plan_commit(
         &self,
         request: AgentDagPlanCommitRequest,
     ) -> Result<forge_persistence::AgentDagPlanCommitResult, ControlClientError> {
-        self.submit_agent_dag_plan_commit(request)?.recv()
-    }
-
-    pub fn submit_agent_dag_plan_commit(
-        &self,
-        request: AgentDagPlanCommitRequest,
-    ) -> Result<PendingControl<forge_persistence::AgentDagPlanCommitResult>, ControlClientError>
-    {
-        self.submit_pending(|response| ForgeControlRequest::AgentDagPlanCommit {
-            request,
-            response,
-        })
+        self.submit(|response| ForgeControlRequest::AgentDagPlanCommit { request, response })
     }
 
     pub fn goal_mutation(
         &self,
         request: crate::GoalMutationRequest,
     ) -> Result<forge_persistence::GoalMutationResult, ControlClientError> {
-        self.submit_goal_mutation(request)?.recv()
-    }
-    pub fn submit_goal_mutation(
-        &self,
-        request: crate::GoalMutationRequest,
-    ) -> Result<PendingControl<forge_persistence::GoalMutationResult>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::GoalMutation {
+        self.submit(|response| ForgeControlRequest::GoalMutation {
             request: Box::new(request),
             response,
         })
     }
-
     pub fn goal_mutation_readback(
         &self,
         request: crate::GoalMutationReadbackRequest,
     ) -> Result<Option<forge_domain::GoalMutationReceipt>, ControlClientError> {
-        self.submit_goal_mutation_readback(request)?.recv()
+        self.submit(|response| ForgeControlRequest::GoalMutationReadback { request, response })
     }
-    pub fn submit_goal_mutation_readback(
-        &self,
-        request: crate::GoalMutationReadbackRequest,
-    ) -> Result<PendingControl<Option<forge_domain::GoalMutationReceipt>>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::GoalMutationReadback {
-            request,
-            response,
-        })
-    }
-
     pub fn dag_plan_readback(
         &self,
         request: crate::DagPlanReadbackRequest,
     ) -> Result<Option<forge_persistence::AgentDagPlanRecord>, ControlClientError> {
-        self.submit_dag_plan_readback(request)?.recv()
+        self.submit(|response| ForgeControlRequest::DagPlanReadback { request, response })
     }
-    pub fn submit_dag_plan_readback(
-        &self,
-        request: crate::DagPlanReadbackRequest,
-    ) -> Result<PendingControl<Option<forge_persistence::AgentDagPlanRecord>>, ControlClientError>
-    {
-        self.submit_pending(|response| ForgeControlRequest::DagPlanReadback { request, response })
-    }
-
     pub fn execution_mark_running(
         &self,
         scope: ResolvedWorkspaceScope,
@@ -1224,44 +1092,6 @@ impl ForgeControlClient {
         )
     }
 
-    pub fn execution_complete(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        command: CompleteExecution,
-    ) -> Result<RegisteredExecution, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionComplete {
-            scope,
-            command,
-            response,
-        })
-    }
-
-    pub fn execution_fail(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        command: FailExecution,
-    ) -> Result<RegisteredExecution, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionFail {
-            scope,
-            command,
-            response,
-        })
-    }
-
-    pub fn reconcile_interrupted_executions(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-        limit: ExecutionListLimit,
-    ) -> Result<Vec<RegisteredExecution>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionReconcile {
-            scope,
-            observed_at,
-            limit,
-            response,
-        })
-    }
-
     pub fn execution_get(
         &self,
         scope: ResolvedWorkspaceScope,
@@ -1315,18 +1145,6 @@ impl ForgeControlClient {
         })
     }
 
-    pub fn execution_generated_package_manifest(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        id: ExecutionId,
-    ) -> Result<Option<forge_domain::GeneratedPackageManifest>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionGeneratedPackage {
-            scope,
-            id,
-            response,
-        })
-    }
-
     pub fn execution_get_authorized_with_generated_package(
         &self,
         request: AgentExecutionAuthorityRequest,
@@ -1351,20 +1169,6 @@ impl ForgeControlClient {
         })
     }
 
-    pub fn execution_list(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        limit: ExecutionListLimit,
-    ) -> Result<Vec<RegisteredExecution>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionList {
-            scope,
-            activity_id,
-            limit,
-            response,
-        })
-    }
-
     pub fn execution_output_append_batch(
         &self,
         scope: ResolvedWorkspaceScope,
@@ -1380,42 +1184,6 @@ impl ForgeControlClient {
             events,
             response,
         })
-    }
-
-    pub fn execution_output_read(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        cursor: ExecutionOutputCursor,
-        max_bytes: u64,
-        max_events: usize,
-    ) -> Result<ExecutionOutputRead, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionOutputRead {
-            scope,
-            cursor,
-            max_bytes,
-            max_events,
-            response,
-        })
-    }
-
-    pub fn execution_output_read_authorized(
-        &self,
-        request: AgentExecutionAuthorityRequest,
-        id: ExecutionId,
-        cursor: ExecutionOutputCursor,
-        max_bytes: u64,
-        max_events: usize,
-    ) -> Result<ExecutionOutputRead, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::ExecutionOutputReadAuthorized {
-                request,
-                id,
-                cursor,
-                max_bytes,
-                max_events,
-                response,
-            },
-        )
     }
 
     /// Read an Agent-owned execution record and bounded output from one
@@ -1444,16 +1212,7 @@ impl ForgeControlClient {
         actor: ActivityCoordinatorActor,
         goal: RegisteredGoal,
     ) -> Result<RegisteredGoal, ControlClientError> {
-        self.submit_goal_create(scope, actor, goal)?.recv()
-    }
-
-    pub fn submit_goal_create(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        actor: ActivityCoordinatorActor,
-        goal: RegisteredGoal,
-    ) -> Result<PendingControl<RegisteredGoal>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::GoalCreate {
+        self.submit(|response| ForgeControlRequest::GoalCreate {
             scope,
             actor,
             goal,
@@ -1467,16 +1226,7 @@ impl ForgeControlClient {
         activity_id: ActivityId,
         goal_id: GoalId,
     ) -> Result<Option<RegisteredGoal>, ControlClientError> {
-        self.submit_goal_get(scope, activity_id, goal_id)?.recv()
-    }
-
-    pub fn submit_goal_get(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        goal_id: GoalId,
-    ) -> Result<PendingControl<Option<RegisteredGoal>>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::GoalGet {
+        self.submit(|response| ForgeControlRequest::GoalGet {
             scope,
             activity_id,
             goal_id,
@@ -1490,16 +1240,7 @@ impl ForgeControlClient {
         activity_id: ActivityId,
         limit: GoalListLimit,
     ) -> Result<Vec<RegisteredGoal>, ControlClientError> {
-        self.submit_goal_list(scope, activity_id, limit)?.recv()
-    }
-
-    pub fn submit_goal_list(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        limit: GoalListLimit,
-    ) -> Result<PendingControl<Vec<RegisteredGoal>>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::GoalList {
+        self.submit(|response| ForgeControlRequest::GoalList {
             scope,
             activity_id,
             limit,
@@ -1511,31 +1252,7 @@ impl ForgeControlClient {
         &self,
         request: GoalContractRevisionRequest,
     ) -> Result<RegisteredGoal, ControlClientError> {
-        self.submit_goal_revise_contract(request)?.recv()
-    }
-
-    pub fn submit_goal_revise_contract(
-        &self,
-        request: GoalContractRevisionRequest,
-    ) -> Result<PendingControl<RegisteredGoal>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::GoalReviseContract {
-            request,
-            response,
-        })
-    }
-
-    pub fn goal_transition(
-        &self,
-        request: GoalLifecycleRequest,
-    ) -> Result<RegisteredGoal, ControlClientError> {
-        self.submit_goal_transition(request)?.recv()
-    }
-
-    pub fn submit_goal_transition(
-        &self,
-        request: GoalLifecycleRequest,
-    ) -> Result<PendingControl<RegisteredGoal>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::GoalTransition { request, response })
+        self.submit(|response| ForgeControlRequest::GoalReviseContract { request, response })
     }
 
     pub fn goal_review(
@@ -1544,16 +1261,7 @@ impl ForgeControlClient {
         activity_id: ActivityId,
         goal_id: GoalId,
     ) -> Result<GoalReview, ControlClientError> {
-        self.submit_goal_review(scope, activity_id, goal_id)?.recv()
-    }
-
-    pub fn submit_goal_review(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        goal_id: GoalId,
-    ) -> Result<PendingControl<GoalReview>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::GoalReview {
+        self.submit(|response| ForgeControlRequest::GoalReview {
             scope,
             activity_id,
             goal_id,
@@ -1565,14 +1273,7 @@ impl ForgeControlClient {
         &self,
         request: GoalCompletionRequest,
     ) -> Result<RegisteredGoal, ControlClientError> {
-        self.submit_goal_complete(request)?.recv()
-    }
-
-    pub fn submit_goal_complete(
-        &self,
-        request: GoalCompletionRequest,
-    ) -> Result<PendingControl<RegisteredGoal>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::GoalComplete { request, response })
+        self.submit(|response| ForgeControlRequest::GoalComplete { request, response })
     }
 
     pub fn dag_get_current(
@@ -1580,15 +1281,7 @@ impl ForgeControlClient {
         scope: ResolvedWorkspaceScope,
         goal_id: GoalId,
     ) -> Result<Option<StoredDagRevision>, ControlClientError> {
-        self.submit_dag_get_current(scope, goal_id)?.recv()
-    }
-
-    pub fn submit_dag_get_current(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        goal_id: GoalId,
-    ) -> Result<PendingControl<Option<StoredDagRevision>>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DagGetCurrent {
+        self.submit(|response| ForgeControlRequest::DagGetCurrent {
             scope,
             goal_id,
             response,
@@ -1600,16 +1293,7 @@ impl ForgeControlClient {
         scope: ResolvedWorkspaceScope,
         node_scope: DagNodeEvidenceScope,
     ) -> Result<Option<DagNodeAssignmentSnapshot>, ControlClientError> {
-        self.submit_dag_node_assignment_snapshot(scope, node_scope)?
-            .recv()
-    }
-
-    pub fn submit_dag_node_assignment_snapshot(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        node_scope: DagNodeEvidenceScope,
-    ) -> Result<PendingControl<Option<DagNodeAssignmentSnapshot>>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DagNodeAssignmentSnapshot {
+        self.submit(|response| ForgeControlRequest::DagNodeAssignmentSnapshot {
             scope,
             node_scope,
             response,
@@ -1622,16 +1306,7 @@ impl ForgeControlClient {
         goal_id: GoalId,
         number: DagRevisionNumber,
     ) -> Result<Option<StoredDagRevision>, ControlClientError> {
-        self.submit_dag_get_revision(scope, goal_id, number)?.recv()
-    }
-
-    pub fn submit_dag_get_revision(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        goal_id: GoalId,
-        number: DagRevisionNumber,
-    ) -> Result<PendingControl<Option<StoredDagRevision>>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DagGetRevision {
+        self.submit(|response| ForgeControlRequest::DagGetRevision {
             scope,
             goal_id,
             number,
@@ -1680,73 +1355,35 @@ impl ForgeControlClient {
         &self,
         request: DagNodeStartRequest,
     ) -> Result<RegisteredDagNode, ControlClientError> {
-        self.submit_dag_node_start(request)?.recv()
-    }
-
-    pub fn submit_dag_node_start(
-        &self,
-        request: DagNodeStartRequest,
-    ) -> Result<PendingControl<RegisteredDagNode>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DagNodeStart { request, response })
+        self.submit(|response| ForgeControlRequest::DagNodeStart { request, response })
     }
 
     pub fn dag_node_seal_candidate(
         &self,
         request: crate::DagNodeSealCandidateRequest,
     ) -> Result<forge_persistence::DagNodeCandidateRecord, ControlClientError> {
-        self.submit_dag_node_seal_candidate(request)?.recv()
-    }
-
-    pub fn submit_dag_node_seal_candidate(
-        &self,
-        request: crate::DagNodeSealCandidateRequest,
-    ) -> Result<PendingControl<forge_persistence::DagNodeCandidateRecord>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DagNodeSealCandidate {
-            request,
-            response,
-        })
+        self.submit(|response| ForgeControlRequest::DagNodeSealCandidate { request, response })
     }
 
     pub fn dag_node_complete(
         &self,
         request: DagNodeCompleteRequest,
     ) -> Result<RegisteredDagNode, ControlClientError> {
-        self.submit_dag_node_complete(request)?.recv()
-    }
-
-    pub fn submit_dag_node_complete(
-        &self,
-        request: DagNodeCompleteRequest,
-    ) -> Result<PendingControl<RegisteredDagNode>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DagNodeComplete { request, response })
+        self.submit(|response| ForgeControlRequest::DagNodeComplete { request, response })
     }
 
     pub fn dag_node_update(
         &self,
         request: DagNodeUpdateRequest,
     ) -> Result<RegisteredDagNode, ControlClientError> {
-        self.submit_dag_node_update(request)?.recv()
-    }
-
-    pub fn submit_dag_node_update(
-        &self,
-        request: DagNodeUpdateRequest,
-    ) -> Result<PendingControl<RegisteredDagNode>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DagNodeUpdate { request, response })
+        self.submit(|response| ForgeControlRequest::DagNodeUpdate { request, response })
     }
 
     pub fn dag_settle(
         &self,
         request: DagSettleRequest,
     ) -> Result<forge_workspace::DagSettlementReceipt, ControlClientError> {
-        self.submit_dag_settle(request)?.recv()
-    }
-
-    pub fn submit_dag_settle(
-        &self,
-        request: DagSettleRequest,
-    ) -> Result<PendingControl<forge_workspace::DagSettlementReceipt>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DagSettle { request, response })
+        self.submit(|response| ForgeControlRequest::DagSettle { request, response })
     }
 
     pub fn dag_run_workspace_provision(
@@ -1912,20 +1549,6 @@ impl ForgeControlClient {
         self.submit(|response| ForgeControlRequest::EnsureWorkspacePolicy { scope, response })
     }
 
-    pub fn get_workspace_policy(
-        &self,
-        scope: ResolvedWorkspaceScope,
-    ) -> Result<Option<WorkspacePolicy>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::GetWorkspacePolicy { scope, response })
-    }
-
-    pub fn replace_workspace_policy(
-        &self,
-        request: WorkspacePolicyReplaceRequest,
-    ) -> Result<WorkspacePolicy, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ReplaceWorkspacePolicy { request, response })
-    }
-
     pub fn create_pending_approval(
         &self,
         request: ApprovalCreateRequest,
@@ -2028,12 +1651,10 @@ impl ForgeControlClient {
         &self,
         owner: ApprovalCleanupOwner,
         scope: ResolvedWorkspaceScope,
-        selector: ApprovalCleanupSelector,
     ) -> Result<ApprovalCleanupPermit, ControlClientError> {
         self.submit(|response| ForgeControlRequest::ApprovalCleanupPermitMint {
             owner,
             scope,
-            selector,
             response,
         })
     }
@@ -2042,14 +1663,12 @@ impl ForgeControlClient {
         &self,
         permit: ApprovalCleanupPermit,
         owner: ApprovalCleanupOwner,
-        selector: ApprovalCleanupSelector,
         observed_at: TimestampMillis,
         limit: ExecutionListLimit,
     ) -> Result<ApprovalCleanupPlan, ControlClientError> {
         self.submit(|response| ForgeControlRequest::ApprovalCleanupPrepare {
             permit,
             owner,
-            selector,
             observed_at,
             limit,
             response,
@@ -2119,117 +1738,49 @@ impl ForgeControlClient {
         &self,
         request: DiffListRequest,
     ) -> Result<DiffListResult, ControlClientError> {
-        self.submit_diff_list(request)?.recv()
-    }
-
-    pub fn submit_diff_list(
-        &self,
-        request: DiffListRequest,
-    ) -> Result<PendingControl<DiffListResult>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DiffList { request, response })
+        self.submit(|response| ForgeControlRequest::DiffList { request, response })
     }
 
     pub fn diff_read(
         &self,
         request: DiffReadRequest,
     ) -> Result<DiffReadResult, ControlClientError> {
-        self.submit_diff_read(request)?.recv()
-    }
-
-    pub fn submit_diff_read(
-        &self,
-        request: DiffReadRequest,
-    ) -> Result<PendingControl<DiffReadResult>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DiffRead { request, response })
+        self.submit(|response| ForgeControlRequest::DiffRead { request, response })
     }
 
     pub fn diff_doctor(
         &self,
         request: DiffDoctorRequest,
     ) -> Result<DiffDoctorResult, ControlClientError> {
-        self.submit_diff_doctor(request)?.recv()
-    }
-
-    pub fn submit_diff_doctor(
-        &self,
-        request: DiffDoctorRequest,
-    ) -> Result<PendingControl<DiffDoctorResult>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DiffDoctor { request, response })
+        self.submit(|response| ForgeControlRequest::DiffDoctor { request, response })
     }
 
     pub fn plan_diff_retention(
         &self,
         request: DiffRetentionPlanRequest,
     ) -> Result<DiffRetentionPlanResult, ControlClientError> {
-        self.submit_diff_retention_plan(request)?.recv()
-    }
-
-    pub fn submit_diff_retention_plan(
-        &self,
-        request: DiffRetentionPlanRequest,
-    ) -> Result<PendingControl<DiffRetentionPlanResult>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DiffRetentionPlan { request, response })
+        self.submit(|response| ForgeControlRequest::DiffRetentionPlan { request, response })
     }
 
     pub fn purge_diff(
         &self,
         request: DiffPurgeRequest,
     ) -> Result<DiffPurgeResult, ControlClientError> {
-        self.submit_diff_purge(request)?.recv()
-    }
-
-    pub fn submit_diff_purge(
-        &self,
-        request: DiffPurgeRequest,
-    ) -> Result<PendingControl<DiffPurgeResult>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DiffPurge { request, response })
+        self.submit(|response| ForgeControlRequest::DiffPurge { request, response })
     }
 
     pub fn diff_artifact_doctor(
         &self,
         request: DiffArtifactDoctorRequest,
     ) -> Result<DiffArtifactDoctorResult, ControlClientError> {
-        self.submit_diff_artifact_doctor(request)?.recv()
-    }
-
-    pub fn submit_diff_artifact_doctor(
-        &self,
-        request: DiffArtifactDoctorRequest,
-    ) -> Result<PendingControl<DiffArtifactDoctorResult>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DiffArtifactDoctor {
-            request,
-            response,
-        })
+        self.submit(|response| ForgeControlRequest::DiffArtifactDoctor { request, response })
     }
 
     pub fn delete_orphan_diff_artifact(
         &self,
         request: DeleteOrphanDiffArtifactRequest,
     ) -> Result<DeleteOrphanDiffArtifactResult, ControlClientError> {
-        self.submit_delete_orphan_diff_artifact(request)?.recv()
-    }
-
-    pub fn submit_delete_orphan_diff_artifact(
-        &self,
-        request: DeleteOrphanDiffArtifactRequest,
-    ) -> Result<PendingControl<DeleteOrphanDiffArtifactResult>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::DeleteOrphanDiffArtifact {
-            request,
-            response,
-        })
-    }
-
-    pub fn submit_workspace_doctor(
-        &self,
-        request: WorkspaceDoctorRequest,
-    ) -> Result<PendingControl<WorkspaceDoctorResult>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::WorkspaceDoctor { request, response })
-    }
-
-    pub fn submit_workspace_identity_doctor(
-        &self,
-    ) -> Result<PendingControl<WorkspaceIdentityDoctorReport>, ControlClientError> {
-        self.submit_pending(|response| ForgeControlRequest::WorkspaceIdentityDoctor { response })
+        self.submit(|response| ForgeControlRequest::DeleteOrphanDiffArtifact { request, response })
     }
 
     pub(super) fn submit<T, Build>(&self, build: Build) -> Result<T, ControlClientError>
@@ -2270,13 +1821,8 @@ impl ForgeControlClient {
     }
 }
 
-/// Narrow client for Activity lease lifecycle operations.
-///
-/// This type intentionally does not expose the general control request
-/// surface.  It is created only by [`ForgeControlWorker::start_activity_lease`]
-/// and must be backed by the separately owned worker returned alongside it.
-/// Scope, owner, and lease revisions continue to be validated by the same
-/// durable [`ForgeControl`] service and Workspace CAS as general requests.
+/// Narrow client for Activity lease lifecycle operations, backed by the
+/// separately owned worker of [`ForgeControlWorker::start_activity_lease`].
 #[derive(Debug, Clone)]
 pub struct ActivityLeaseClient {
     pub(super) client: ForgeControlClient,
@@ -2341,10 +1887,5 @@ impl ActivityLeaseClient {
         commands: Vec<CloseActivity>,
     ) -> Result<ActivityLeaseOperation, ControlClientError> {
         self.client.close_owned_activity_batch(scope, commands)
-    }
-
-    /// Report whether the dedicated worker is still accepting lease work.
-    pub fn is_accepting(&self) -> bool {
-        self.client.accepting.load(Ordering::Acquire)
     }
 }

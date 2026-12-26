@@ -4,7 +4,7 @@
 //! bounded, identity-fenced cleanup manifest and journal in the caller's
 //! `IMMEDIATE` transaction, removes rows in foreign-key leaf order, and lets a
 //! filesystem owner prove the derived artifact outcomes through
-//! [`finish_cleanup`].  No filesystem, Git, process, or network effect is
+//! [`record_cleanup_progress`].  No filesystem, Git, process, or network effect is
 //! performed here.
 
 use std::collections::HashSet;
@@ -185,9 +185,6 @@ impl GoalDeletionStage {
     pub const fn cleanup_id(&self) -> Option<Uuid> {
         self.cleanup_id
     }
-    pub const fn target(&self) -> GoalDeletionTarget {
-        self.target
-    }
     pub fn artifacts(&self) -> &[GoalDeletionArtifact] {
         &self.artifacts
     }
@@ -324,8 +321,6 @@ pub enum GoalDeletionStoreError {
     DagHeadConflict { goal_id: GoalId },
     #[error("DAG deletion requires an explicit DAG head revision fence")]
     DagHeadFenceRequired,
-    #[error("Goal {goal_id} has no current DAG head")]
-    DagHeadMissing { goal_id: GoalId },
     #[error("Goal deletion cleanup journal is still pending for Goal {goal_id}")]
     CleanupJournalPending { goal_id: GoalId },
     #[error("Goal deletion artifact closure exceeds the {maximum}-artifact bound")]
@@ -360,13 +355,6 @@ pub enum GoalDeletionStoreError {
     CleanupJournalMissing { cleanup_id: Uuid },
     #[error("Goal deletion cleanup journal {cleanup_id} does not match the exact request fence")]
     CleanupRequestConflict { cleanup_id: Uuid },
-    #[error("Goal deletion cleanup journal still owns artifact identity {kind:?} {id:?}")]
-    ArtifactIdentityPending {
-        kind: GoalDeletionArtifactKind,
-        id: Vec<u8>,
-    },
-    #[error("Goal deletion cleanup proof is incomplete for ordinal {ordinal}")]
-    CleanupProofMissing { ordinal: u16 },
     #[error("Goal deletion cleanup proof contains unknown ordinal {ordinal}")]
     CleanupProofUnknown { ordinal: u16 },
     #[error("Goal deletion cleanup proof contains duplicate ordinal {ordinal}")]
@@ -594,17 +582,6 @@ pub(crate) fn stage_delete_in_transaction(
         artifacts: closure.artifacts,
         next_goal_revision,
     })
-}
-
-/// Finish the external cleanup proof.  Rows remain durable when any
-/// filesystem artifact is incomplete; they are removed only after every
-/// required ordinal is reported as deleted or already missing.
-pub(crate) fn finish_cleanup(
-    connection: &mut Connection,
-    cleanup_id: Uuid,
-    proofs: &[GoalDeletionArtifactProof],
-) -> Result<GoalDeletionCleanupOutcome, GoalDeletionStoreError> {
-    record_cleanup_progress(connection, cleanup_id, proofs)
 }
 
 /// Persist a bounded batch of filesystem cleanup proofs. Missing ordinals are
@@ -1393,10 +1370,6 @@ fn load_goal_evidence(
     Ok(())
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "four typed evidence kinds share one bounded ownership fence"
-)]
 fn resolve_direct_evidence(
     transaction: &Transaction<'_>,
     closure: &mut Closure,
@@ -3191,14 +3164,6 @@ mod tests {
     }
 
     #[test]
-    fn journal_schema_is_reopenable_and_validated() -> Result<(), Box<dyn Error>> {
-        let connection = setup()?;
-        validate_schema(&connection)?;
-        validate_schema(&connection)?;
-        Ok(())
-    }
-
-    #[test]
     fn stale_created_at_fence_rolls_back_without_rows() -> Result<(), Box<dyn Error>> {
         let connection = setup()?;
         insert_goal(&connection)?;
@@ -3361,7 +3326,7 @@ mod tests {
         let mut connection = setup()?;
         let request = request(GoalDeletionTarget::Goal, None)?;
         let cleanup_id = insert_journal_fixture(&connection, request)?;
-        let pending = finish_cleanup(
+        let pending = record_cleanup_progress(
             &mut connection,
             cleanup_id,
             &[GoalDeletionArtifactProof::new(
@@ -3373,7 +3338,7 @@ mod tests {
             pending.status(),
             GoalDeletionCleanupStatus::Pending { remaining: 1 }
         );
-        let complete = finish_cleanup(
+        let complete = record_cleanup_progress(
             &mut connection,
             cleanup_id,
             &[GoalDeletionArtifactProof::new(
@@ -3383,7 +3348,7 @@ mod tests {
         )?;
         assert_eq!(complete.status(), GoalDeletionCleanupStatus::Complete);
         let deleted_cleanup_id = insert_journal_fixture(&connection, request)?;
-        let deleted = finish_cleanup(
+        let deleted = record_cleanup_progress(
             &mut connection,
             deleted_cleanup_id,
             &[GoalDeletionArtifactProof::new(
@@ -3393,7 +3358,7 @@ mod tests {
         )?;
         assert_eq!(deleted.status(), GoalDeletionCleanupStatus::Complete);
         assert!(matches!(
-            finish_cleanup(&mut connection, cleanup_id, &[]),
+            record_cleanup_progress(&mut connection, cleanup_id, &[]),
             Err(GoalDeletionStoreError::CleanupJournalMissing { .. })
         ));
         Ok(())

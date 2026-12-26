@@ -10,7 +10,7 @@ use forge_domain::{
     AgentDagPlanRequestId, AgentDeclaredRole, AgentDisplayName, AgentEventId, AgentFocus,
     AgentFocusNode, AgentInstanceId, AgentInstanceRevision, AgentSessionId,
     AgentSessionOpenRequestId, AgentTransportKind, AgentWorkUpdateId, AgentWorkUpdateSequence,
-    AuthenticatedPrincipal, ChangeSetId, ChangeSetState, DagAcceptanceCriterion, DagHeadRevision,
+    AuthenticatedPrincipal, ChangeSetId, DagAcceptanceCriterion, DagHeadRevision,
     DagNodeDefinition, DagNodeId, DagNodeObjective, DagNodeOrdinal, DagNodeTitle, DagRevision,
     DagRevisionId, DagRevisionNumber, DiffArtifactHealth, DiffEvidenceState, DiffId, DiffListLimit,
     DiffPayloadProjection, EstablishWorkspace, FileContentHash, FileMutationId, GoalAttribution,
@@ -871,14 +871,13 @@ impl<'a> SourceUpdate<'a> {
 
 fn apply_source_update(
     fixture: &Fixture,
-    authority: SourceWriteAuthority,
     update: SourceUpdate<'_>,
 ) -> Result<DiffId, Box<dyn std::error::Error>> {
     assert_eq!(
         fs::read(workspace_root(fixture).join(update.path))?,
         update.before
     );
-    let record = crate::filesystem::source_write_test_support::seed_applied_file_diff(
+    crate::filesystem::source_write_test_support::seed_applied_file_diff(
         &fixture.control,
         &fixture.scope,
         FileActivityScope {
@@ -887,13 +886,11 @@ fn apply_source_update(
             observed_at: timestamp(20)?,
         },
         Some(update.goal),
-        authority,
         update.change_set_id,
         update.mutation_id,
-        WorkspaceRelativePath::new(PathBuf::from(update.path))?,
+        &WorkspaceRelativePath::new(PathBuf::from(update.path))?,
         update.after,
     )?;
-    assert_eq!(record.change_set().state(), ChangeSetState::Applied);
     assert_eq!(
         fs::read(workspace_root(fixture).join(update.path))?,
         update.after
@@ -1100,7 +1097,6 @@ fn goal_delete_removes_owned_source_diff_but_preserves_source_bytes_and_other_go
 
     let owned_diff = apply_source_update(
         &fixture,
-        authority,
         SourceUpdate::new(
             GoalWorkAttribution::from(authority.attribution()),
             "src/owned.rs",
@@ -1113,7 +1109,6 @@ fn goal_delete_removes_owned_source_diff_but_preserves_source_bytes_and_other_go
     .map_err(|error| std::io::Error::other(format!("owned source update: {error:?}")))?;
     let other_diff = apply_source_update(
         &fixture,
-        authority,
         SourceUpdate::new(
             GoalWorkAttribution::from(GoalAttribution::new(other_goal.id(), other_goal.revision())),
             "src/other.rs",
@@ -1189,7 +1184,6 @@ fn interrupted_goal_cleanup_reads_back_hash_and_root_fences_then_resumes_after_r
         .ok_or("source writer Goal was not persisted")?;
     let diff_id = apply_source_update(
         &fixture,
-        authority,
         SourceUpdate::new(
             GoalWorkAttribution::from(authority.attribution()),
             "src/recovery.rs",

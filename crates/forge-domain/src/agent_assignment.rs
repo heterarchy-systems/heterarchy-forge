@@ -370,17 +370,6 @@ impl AgentAssignmentTarget {
         }
     }
 
-    /// Compare the stable Agent, Session, and principal identity only.
-    ///
-    /// This does not authorize an operation or establish a current binding.
-    /// Owners that require freshness must independently compare
-    /// `agent_revision` with their current Agent readback.
-    pub fn has_same_identity(self, other: Self) -> bool {
-        self.agent_id == other.agent_id
-            && self.session_id == other.session_id
-            && self.principal == other.principal
-    }
-
     pub const fn agent_id(self) -> AgentInstanceId {
         self.agent_id
     }
@@ -1426,16 +1415,6 @@ pub enum AgentAssignmentTransitionError {
     InvalidContinuationOrigin,
     #[error("Agent assignment Home handoff origin is invalid")]
     InvalidHomeHandoffOrigin,
-    #[error("Home handoff cannot derive root lineage from a cut continuation")]
-    HomeHandoffLineageUnsupported,
-    #[error("Home handoff successor must differ from its predecessor and root assignment")]
-    HomeHandoffIdentityConflict,
-    #[error("Home handoff Coordinator scope conflicts with the predecessor")]
-    HomeHandoffCoordinatorScopeConflict,
-    #[error("Home handoff recipient must use a different Agent and Session")]
-    HomeHandoffRecipientConflict,
-    #[error("Home handoff Node revision moved backwards")]
-    HomeHandoffNodeRevisionConflict,
     #[error("Agent assignment requires exact cut-continuation authority")]
     ContinuationAuthorityRequired,
     #[error("Agent assignment revision conflicts")]
@@ -1448,8 +1427,6 @@ pub enum AgentAssignmentTransitionError {
     RevisionOverflow(#[source] AgentAssignmentRevisionError),
     #[error("Agent assignment target fence conflicts")]
     TargetConflict,
-    #[error("Agent assignment Coordinator fence conflicts")]
-    CoordinatorConflict,
     #[error("Agent assignment Coordinator and target must be distinct")]
     CoordinatorTargetSameAgent,
     #[error("Agent assignment cancellation was not requested")]
@@ -1584,53 +1561,5 @@ mod tests {
         assert!(AgentAssignmentSourceUrl::new("https://example.test/ref".to_owned()).is_ok());
         assert!(AgentAssignmentResult::new("report".to_owned(), Vec::new(), None,).is_ok());
         assert!(AgentAssignmentResult::new(String::new(), Vec::new(), None,).is_err());
-    }
-
-    #[test]
-    fn target_identity_ignores_revision_but_includes_agent_session_and_principal()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (_, _, _, _, agent_id, session_id, other_agent_id, other_session_id) = ids();
-        let principal = AuthenticatedPrincipal::TrustedStdio;
-        let proposal_target = AgentAssignmentTarget::new(
-            agent_id,
-            session_id,
-            principal,
-            AgentInstanceRevision::INITIAL,
-        );
-        let take_target = AgentAssignmentTarget::new(
-            agent_id,
-            session_id,
-            principal,
-            AgentInstanceRevision::INITIAL.checked_next()?,
-        );
-
-        assert!(proposal_target.has_same_identity(take_target));
-        assert!(
-            !proposal_target.has_same_identity(AgentAssignmentTarget::new(
-                other_agent_id,
-                session_id,
-                principal,
-                take_target.agent_revision(),
-            ))
-        );
-        assert!(
-            !proposal_target.has_same_identity(AgentAssignmentTarget::new(
-                agent_id,
-                other_session_id,
-                principal,
-                take_target.agent_revision(),
-            ))
-        );
-        assert!(
-            !proposal_target.has_same_identity(AgentAssignmentTarget::new(
-                agent_id,
-                session_id,
-                AuthenticatedPrincipal::OAuthGrant(crate::OAuthGrantId::from_uuid(
-                    Uuid::from_u128(10,)
-                )),
-                take_target.agent_revision(),
-            ))
-        );
-        Ok(())
     }
 }

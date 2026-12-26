@@ -108,7 +108,7 @@ impl ForgeControl {
             session_id: request.actor.session_id(),
             principal: request.actor.principal(),
         })?;
-        let (scope, mut store) = self.open_agent_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         if request.actor.activity_id() != request.activity_id {
             return Err(ControlError::new(ControlErrorCode::CoordinatorConflict));
         }
@@ -125,7 +125,7 @@ impl ForgeControl {
         if result.workspace_id() != scope.workspace_id() {
             return Err(ControlError::new(ControlErrorCode::AgentConflict));
         }
-        self.confirm_agent_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
     }
 
@@ -140,7 +140,7 @@ impl ForgeControl {
             session_id: request.session_id,
             principal: request.principal,
         })?;
-        let (scope, mut store) = self.open_agent_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         if request.activity_id != request.update.activity_id()
             || request.update.workspace_id() != scope.workspace_id()
         {
@@ -161,7 +161,7 @@ impl ForgeControl {
                 admitted_at,
             )
             .map_err(map_agent_store_error)?;
-        self.confirm_agent_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
     }
 
@@ -176,7 +176,7 @@ impl ForgeControl {
         {
             return Err(ControlError::new(ControlErrorCode::CapacityExceeded));
         }
-        let (scope, store) = self.open_agent_workspace(&request.scope)?;
+        let (scope, store) = self.open_exact_workspace(&request.scope)?;
         let result = store
             .list_agent_attachments(request.activity_id, request.now, request.limit)
             .map_err(map_agent_store_error)?;
@@ -198,7 +198,7 @@ impl ForgeControl {
         {
             return Err(ControlError::new(ControlErrorCode::CapacityExceeded));
         }
-        let (scope, store) = self.open_agent_workspace(&request.scope)?;
+        let (scope, store) = self.open_exact_workspace(&request.scope)?;
         let result = store
             .get_agent_context(
                 request.agent_id,
@@ -224,7 +224,7 @@ impl ForgeControl {
             session_id: request.session_id,
             principal: request.principal,
         })?;
-        let (scope, store) = self.open_agent_workspace(&request.scope)?;
+        let (scope, store) = self.open_exact_workspace(&request.scope)?;
         let agent = store
             .get_agent(request.agent_id)
             .map_err(map_agent_store_error)?
@@ -262,35 +262,6 @@ impl ForgeControl {
             return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
         }
         Ok(())
-    }
-
-    pub(crate) fn open_agent_workspace(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<(ResolvedWorkspaceScope, WorkspaceStore), ControlError> {
-        let (fresh_scope, store) = self.open_resolved_workspace(
-            scope.locator().location_id(),
-            scope.locator().expected_revision(),
-            scope.locator(),
-        )?;
-        if fresh_scope != *scope {
-            return Err(ControlError::new(
-                ControlErrorCode::WorkspaceRevisionConflict,
-            ));
-        }
-        Ok((fresh_scope, store))
-    }
-
-    pub(crate) fn confirm_agent_write(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        store: &WorkspaceStore,
-    ) -> Result<(), ControlError> {
-        if self.committed_scope_matches_with_store(scope, store) {
-            Ok(())
-        } else {
-            Err(ControlError::committed())
-        }
     }
 
     pub(crate) fn confirm_agent_read(
@@ -346,10 +317,7 @@ pub(crate) fn map_agent_store_error(error: WorkspaceStoreError) -> ControlError 
             ControlErrorCode::AgentNotFound
         }
         WorkspaceStoreError::Agent(
-            AgentStoreError::SessionAttachmentConflict
-            | AgentStoreError::SessionPrincipalConflict
-            | AgentStoreError::SessionBindingConflict
-            | AgentStoreError::PrincipalConflict,
+            AgentStoreError::SessionBindingConflict | AgentStoreError::PrincipalConflict,
         ) => ControlErrorCode::AgentSessionConflict,
         WorkspaceStoreError::Agent(AgentStoreError::UnresolvedLegacy(_)) => {
             ControlErrorCode::AgentSessionUnresolved
@@ -365,9 +333,7 @@ pub(crate) fn map_agent_store_error(error: WorkspaceStoreError) -> ControlError 
         ) => ControlErrorCode::AgentFocusConflict,
         WorkspaceStoreError::Agent(
             AgentStoreError::CurrentCoordinatorCannotDetach(_)
-            | AgentStoreError::ActivityNotLive(_)
-            | AgentStoreError::ActiveWriterLease(_)
-            | AgentStoreError::ActiveExecution(_),
+            | AgentStoreError::ActivityNotLive(_),
         ) => ControlErrorCode::CoordinatorConflict,
         WorkspaceStoreError::Agent(AgentStoreError::ActivityLeaseNotLive(_)) => {
             ControlErrorCode::ActivityLeaseConflict
@@ -551,7 +517,7 @@ mod tests {
     fn binding_scope_fences_distinguish_read_resync_from_committed_uncertainty()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut fixture = fixture()?;
-        let (_, store) = fixture.control.open_agent_workspace(&fixture.scope)?;
+        let (_, store) = fixture.control.open_exact_workspace(&fixture.scope)?;
         assert!(
             fixture
                 .control
@@ -571,7 +537,7 @@ mod tests {
         assert!(
             matches!(read, Err(error) if error.code() == ControlErrorCode::ProjectionResyncRequired && !error.is_committed())
         );
-        let write = fixture.control.confirm_agent_write(&fixture.scope, &store);
+        let write = fixture.control.confirm_scope_write(&fixture.scope, &store);
         assert!(matches!(write, Err(error) if error.is_committed()));
         drop(store);
         fs::remove_dir_all(fixture.root)?;

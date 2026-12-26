@@ -45,7 +45,7 @@ fn agent_context_summary(agent: &forge_domain::RegisteredAgentInstance) -> Value
         "attachment_state": format!("{:?}", agent.attachment_state()).to_ascii_lowercase(),
         "revision": agent.revision().get(),
         "session_id": agent.session_id().map(forge_domain::AgentSessionId::into_uuid),
-        "principal": super::goals::principal_json(agent.principal()),
+        "principal": super::encode_principal_json(agent.principal()),
     })
 }
 
@@ -244,7 +244,7 @@ pub(super) fn execute_activity_coordinator_actor_get(
             "activity_id": actor.activity_id().into_uuid(),
             "agent_id": actor.agent_id().into_uuid(),
             "expected_coordinator_revision": actor.expected_revision().get(),
-            "principal": super::goals::principal_json(actor.principal()),
+            "principal": super::encode_principal_json(actor.principal()),
             "session_id": actor.session_id().into_uuid(),
         },
     }))
@@ -746,7 +746,6 @@ mod tests {
     use uuid::Uuid;
 
     use super::{agent_context_summary, agent_summary};
-    use crate::ops::goals::principal_json;
 
     #[test]
     fn agent_context_summary_widens_session_and_principal_without_mutating_agent_summary()
@@ -777,10 +776,6 @@ mod tests {
         assert_eq!(
             context_bound["session_id"],
             serde_json::json!(session_id.into_uuid())
-        );
-        assert_eq!(
-            context_bound["principal"],
-            principal_json(AuthenticatedPrincipal::DirectToken(token_id))
         );
         assert_eq!(
             context_bound["principal"],

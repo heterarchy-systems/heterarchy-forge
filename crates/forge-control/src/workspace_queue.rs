@@ -52,7 +52,7 @@ impl ForgeControl {
         &self,
         request: &WorkspaceQueueSettingsRequest,
     ) -> Result<RegisteredQueueSettings, ControlError> {
-        let (scope, mut store) = self.open_agent_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         let saved = store
             .replace_workspace_queue_settings(
                 request.settings,
@@ -60,7 +60,7 @@ impl ForgeControl {
                 request.observed_at,
             )
             .map_err(map_queue_store_error)?;
-        self.confirm_agent_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(saved)
     }
 }

@@ -21,10 +21,6 @@ impl ExecutionWaiterId {
             None => None,
         }
     }
-
-    pub const fn get(self) -> u64 {
-        self.0.get()
-    }
 }
 
 /// Fully typed parameters for one authorization-scoped execution wait.
@@ -254,11 +250,9 @@ impl Drop for ExecutionWaitHandle {
 
 /// Result of one bounded execution long-poll.
 ///
-/// The output is the existing non-destructive durable read.  `state` and
-/// `revision` are read through the same authorization-scoped control boundary,
-/// while `changed` tells the caller whether output or lifecycle advanced
-/// relative to the observation that opened the wait.  A timeout is reported as
-/// a normal, typed result and is always preceded by one final durable read.
+/// `changed` tells whether output or lifecycle advanced relative to the
+/// observation that opened the wait. A timeout is a normal result and is always
+/// preceded by one final durable read.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionWaitResult {
@@ -338,34 +332,6 @@ impl fmt::Debug for ExecutionWaitRequest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ExecutionWaitRequest")
-            .field("waiter_id", &self.waiter_id)
-            .field("state", &self.state.load(Ordering::Acquire))
-            .field("authority", &self.authority)
-            .field("id", &self.id)
-            .field("cursor", &self.cursor)
-            .field("max_bytes", &self.max_bytes)
-            .field("max_events", &self.max_events)
-            .field("deadline", &self.deadline)
-            .finish_non_exhaustive()
-    }
-}
-
-pub(super) struct AsyncExecutionWaitRequest {
-    pub(super) waiter_id: ExecutionWaiterId,
-    pub(super) state: Arc<AtomicU8>,
-    pub(super) authority: AgentExecutionAuthorityRequest,
-    pub(super) id: ExecutionId,
-    pub(super) cursor: ExecutionOutputCursor,
-    pub(super) max_bytes: u64,
-    pub(super) max_events: usize,
-    pub(super) deadline: Instant,
-    pub(super) completion: Arc<ExecutionWaitCompletionBridge>,
-}
-
-impl fmt::Debug for AsyncExecutionWaitRequest {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("AsyncExecutionWaitRequest")
             .field("waiter_id", &self.waiter_id)
             .field("state", &self.state.load(Ordering::Acquire))
             .field("authority", &self.authority)

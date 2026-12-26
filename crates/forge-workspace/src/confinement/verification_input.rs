@@ -302,10 +302,6 @@ impl std::fmt::Debug for StagedVerificationInput {
 }
 
 impl StagedVerificationInput {
-    pub const fn id(&self) -> VerificationInputId {
-        self.id
-    }
-
     pub const fn manifest(&self) -> &VerificationInputManifest {
         &self.manifest
     }

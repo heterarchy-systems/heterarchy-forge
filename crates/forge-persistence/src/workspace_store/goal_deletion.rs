@@ -141,23 +141,6 @@ impl GoalDeletionStore<'_> {
         Ok(pending)
     }
 
-    /// Proofs are supplied only by the confined filesystem cleanup owner.
-    /// No public transport may accept arbitrary proof values from its caller.
-    pub fn finish_cleanup(
-        &mut self,
-        cleanup_id: Uuid,
-        proofs: &[GoalDeletionArtifactProof],
-    ) -> Result<GoalDeletionCleanupOutcome, WorkspaceStoreError> {
-        self.ensure_binding()?;
-        let result = workspace_goal_deletion::finish_cleanup(
-            &mut self.store.connection,
-            cleanup_id,
-            proofs,
-        )?;
-        self.confirm_commit()?;
-        Ok(result)
-    }
-
     fn confirm_commit(&mut self) -> Result<(), WorkspaceStoreError> {
         self.store
             .capture_sidecar_identities()

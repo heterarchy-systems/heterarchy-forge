@@ -7,7 +7,6 @@ mod rust_ci;
 mod sandbox;
 mod sandbox_linux;
 mod supervisor;
-mod verification_timeout;
 
 pub use digest::execution_request_digest;
 pub use forge_domain::{
@@ -19,7 +18,7 @@ pub use forge_domain::{
 pub use package_v::{
     PACKAGE_V_COMMAND_ID, PACKAGE_V_CONTRACT_VERSION, PACKAGE_V_MANIFEST_NAME,
     PACKAGE_V_SUBCOMMAND, PackageVExecutableCapability, PackageVExecutableError, PackageVResult,
-    PackageVValidationError, validate_package_root, validate_published_input,
+    PackageVValidationError, validate_package_root,
 };
 pub use runner::{
     ExecutionCompletionResult, ExecutionError, ExecutionRunner, MAX_OUTPUT_EVENT_BACKLOG,
@@ -32,22 +31,14 @@ pub use rust_ci::{
     RustCiDiscoveryInput, RustCiDiscoveryInputError, RustCiDiskError, RustCiDiskUsage,
     RustCiGeneratedPackageOutput, RustCiHostArchitecture, RustCiInputPath, RustCiPreparedStorage,
     RustCiRuntimePaths, RustCiSourceComponent, RustCiStorageError, RustCiStoragePolicy,
-    RustCiStorageSelection, RustCiToolchainAvailability, RustCiToolchainCapability,
-    RustCiToolchainView, VerificationExecutionSourceError, inspect_rust_ci_disk,
+    RustCiStorageSelection, RustCiToolchainCapability, RustCiToolchainView,
+    VerificationExecutionSourceError, inspect_rust_ci_disk,
     inspect_rust_ci_disk_with_generated_output,
 };
 pub use sandbox::{MacOsSandboxProfile, SandboxBackendError, SandboxBackendStatus};
 pub use supervisor::{
     ExecutionSupervisor, ExecutionSupervisorClient, ExecutionSupervisorError,
     ExecutionSupervisorEvent, ExecutionSupervisorShutdown, NativeExecutionClosure,
-    NativePreSpawnRejection, NativeWorkspaceQuiescence, ProcessDisposition, RuntimeDisposition,
-    SupervisorStartIdentity, SupervisorStartOutcome, SupervisorStartReceipt, TerminalEventKey,
-};
-pub use verification_timeout::{
-    COLD_START_VERIFICATION_TIMEOUT_MS, DEFAULT_MAX_TRACKED_VERIFICATION_WINDOWS,
-    DEFAULT_VERIFICATION_LATENCY_WINDOW_CAPACITY, MAX_VERIFICATION_TIMEOUT_MS,
-    MIN_VERIFICATION_LATENCY_SAMPLES, MIN_VERIFICATION_TIMEOUT_MS,
-    VERIFICATION_TIMEOUT_P95_MULTIPLIER, VerificationLatencyWindow, VerificationTimeoutDecision,
-    VerificationTimeoutError, VerificationTimeoutKey, VerificationTimeoutPolicy,
-    VerificationTimeoutSource,
+    NativePreSpawnRejection, ProcessDisposition, RuntimeDisposition, SupervisorStartIdentity,
+    SupervisorStartOutcome, SupervisorStartReceipt, TerminalEventKey,
 };

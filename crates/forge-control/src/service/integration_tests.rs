@@ -2479,7 +2479,6 @@ fn bounded_auto_approval_starts_discovered_and_analyzed_shell_and_leaves_audit()
     cleanup
 }
 
-#[allow(clippy::too_many_lines)]
 fn exercise_auto_approval_audit(fixture: Fixture) -> Result<(), Box<dyn std::error::Error>> {
     let workspace_root = fixture.workspaces[0].clone();
     let locator = locator_for(&fixture.control, fixture.location_id, "workspace-0")?;

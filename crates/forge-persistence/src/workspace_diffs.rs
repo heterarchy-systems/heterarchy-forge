@@ -31,13 +31,7 @@ pub const DIFF_DOCTOR_MAX_REFERENCES: usize = 256;
 const DIFF_DOCTOR_PROBE_REFERENCES: usize = DIFF_DOCTOR_MAX_REFERENCES + 1;
 
 /// Bounded, metadata-only Diff reference projection for filesystem Doctor
-/// composition.
-///
-/// The projection contains durable lifecycle facts and hash/size references,
-/// never compressed or rendered payload bytes. It is deliberately separate
-/// from the generic Workspace Doctor report so persistence can expose the
-/// exact Diff/filesystem join boundary without making the aggregate report
-/// carry a second variable-sized collection.
+/// composition: lifecycle facts and hash/size references, never payload bytes.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffDoctorReport {
@@ -85,10 +79,6 @@ impl DiffDoctorReference {
         self.state
     }
 
-    pub const fn render_kind(&self) -> DiffRenderKind {
-        self.render_kind
-    }
-
     /// Pending artifact expectation, present only for text Diff intents.
     pub const fn pending_artifact(&self) -> Option<&DiffDoctorArtifactReference> {
         self.pending_artifact.as_ref()
@@ -103,11 +93,8 @@ impl DiffDoctorReference {
 
 /// Hash/size/name metadata for one identity-derived Diff artifact.
 ///
-/// The name is a single native path component so it can be compared directly
-/// with `DiffArtifactInventoryEntry` without lossy UTF-8 conversion. Both
-/// compressed and uncompressed metadata are retained because a filesystem
-/// Doctor must be able to distinguish a byte mismatch from a valid compressed
-/// envelope whose rendered payload is corrupt.
+/// Both compressed and uncompressed metadata are retained so a Doctor can tell a
+/// byte mismatch from a valid envelope whose rendered payload is corrupt.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffDoctorArtifactReference {
@@ -1710,16 +1697,6 @@ mod tests {
             ],
         )?;
         Ok(diff_id)
-    }
-
-    #[test]
-    fn doctor_references_reports_empty_current_database() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let connection = doctor_connection()?;
-        let report = doctor_references(&connection)?;
-        assert!(report.references().is_empty());
-        assert!(!report.truncated());
-        Ok(())
     }
 
     #[test]

@@ -146,7 +146,7 @@ async fn standalone_prepares_real_rust_ci_and_fences_the_selected_cache()
                 architecture,
                 forge_domain::RuntimeInstanceId::from_uuid(Uuid::now_v7()),
             )?;
-            let observed = forge_execution::RustCiToolchainCapability::discover(&input);
+            let observed = forge_execution::RustCiToolchainCapability::prepare(&input);
             return Err(format!("{error}; native local capability diagnosis: {observed:?}").into());
         }
     };

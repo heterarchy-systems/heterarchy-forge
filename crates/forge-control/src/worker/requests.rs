@@ -11,18 +11,17 @@ use super::{
     AgentInboxListRequest, AgentListRequest, AgentOperationsDelegateReferenceRequest,
     AgentOperationsDelegationReadRequest, AgentOperationsDelegationRequest,
     AgentOperationsExportRequest, AgentOperationsFreezeReadRequest,
-    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest, AgentSessionProofRequest,
-    AgentSessionResolveRequest, AgentWorkUpdateRequest, ApprovalCleanupApplyOutcome,
-    ApprovalCleanupAttemptId, ApprovalCleanupOwner, ApprovalCleanupPermit, ApprovalCleanupPlan,
-    ApprovalCleanupReadback, ApprovalCleanupSelector, ApprovalCreateRequest,
-    ApprovalDecisionRequest, ApprovalExecutionGrantReadback, ApprovalExpiryPlan,
-    ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
-    ApprovalRequestId, Arc, AtomicBool, AuthorizedExecutionRead, AutoApprovalConsumeRequest,
-    AutoApprovalConsumeResult, AutoApprovalScope, AutoApprovalScopeCreateRequest,
-    AutoApprovalScopeId, AutoApprovalScopeRevokeRequest, ClaimRecoveryLease, CloseActivity,
-    CompleteExecution, ControlError, ControlErrorCode, ControlErrorView, CoordinatorClaimRequest,
-    CoordinatorGetRequest, CoordinatorTransferRequest, DagNodeAssignmentSnapshot,
-    DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
+    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest, AgentSessionResolveRequest,
+    AgentWorkUpdateRequest, ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId,
+    ApprovalCleanupOwner, ApprovalCleanupPermit, ApprovalCleanupPlan, ApprovalCleanupReadback,
+    ApprovalCreateRequest, ApprovalDecisionRequest, ApprovalExecutionGrantReadback,
+    ApprovalExpiryPlan, ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult,
+    ApprovalOnceRequest, ApprovalRequestId, Arc, AtomicBool, AuthorizedExecutionRead,
+    AutoApprovalConsumeRequest, AutoApprovalConsumeResult, AutoApprovalScope,
+    AutoApprovalScopeCreateRequest, AutoApprovalScopeId, AutoApprovalScopeRevokeRequest,
+    ClaimRecoveryLease, CloseActivity, CompleteExecution, ControlError, ControlErrorCode,
+    ControlErrorView, CoordinatorClaimRequest, CoordinatorGetRequest, CoordinatorTransferRequest,
+    DagNodeAssignmentSnapshot, DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
     DagNodeCompletionReceiptRefsListCurrentRequest,
     DagNodeCompletionReceiptRefsListCurrentSnapshot, DagNodeCompletionReceiptSnapshot,
     DagNodeEvidenceScope, DagNodeId, DagNodeStartRequest, DagNodeUpdateRequest, DagRevisionNumber,
@@ -36,19 +35,18 @@ use super::{
     DiffListRequest, DiffListResult, DiffPurgeRequest, DiffPurgeResult, DiffReadRequest,
     DiffReadResult, DiffRetentionPlanRequest, DiffRetentionPlanResult, EffectFactOutboxReadRequest,
     ExecutionGrant, ExecutionId, ExecutionListLimit, ExecutionOutputCursor, ExecutionOutputEvent,
-    ExecutionOutputRead, FailExecution, GoalCompletionRequest, GoalContractRevisionRequest, GoalId,
-    GoalLifecycleRequest, GoalListLimit, GoalReview, LocationId, LocationRevision,
-    MarkExecutionRunning, OwnedActivityLease, PreparedProjectCommandVerification,
-    ProjectCommandListRequest, ProjectCommandListResult, Receiver, RecoveryLeaseClaimOperation,
-    RecoveryMaintenanceLease, RecoveryMaintenanceReport, RecoveryMaintenanceRequest,
-    RegisterLocationRequest, RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode,
-    RegisteredExecution, RegisteredGoal, RegisteredLocation, ReleaseActivityLease,
-    ReleaseRecoveryLease, RenewActivityLease, RenewRecoveryLease, ResolvedWorkspaceScope,
-    RuntimeInstanceId, SetLocationState, StoredDagRevision, SyncSender, TimestampMillis,
-    VerificationProjection, WorkspaceActivityProjection, WorkspaceActivityProjectionRequest,
-    WorkspaceCatalogEntry, WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult,
-    WorkspaceIdentityDoctorReport, WorkspaceLocator, WorkspacePolicy,
-    WorkspacePolicyReplaceRequest, WorkspaceQueueSettingsRequest, WriterLeaseAcquireRequest,
+    FailExecution, GoalCompletionRequest, GoalContractRevisionRequest, GoalId, GoalListLimit,
+    GoalReview, LocationId, LocationRevision, MarkExecutionRunning, OwnedActivityLease,
+    PreparedProjectCommandVerification, ProjectCommandListRequest, ProjectCommandListResult,
+    Receiver, RecoveryLeaseClaimOperation, RecoveryMaintenanceLease, RecoveryMaintenanceReport,
+    RecoveryMaintenanceRequest, RegisterLocationRequest, RegisteredActivity,
+    RegisteredApprovalRequest, RegisteredDagNode, RegisteredExecution, RegisteredGoal,
+    RegisteredLocation, ReleaseActivityLease, ReleaseRecoveryLease, RenewActivityLease,
+    RenewRecoveryLease, ResolvedWorkspaceScope, RuntimeInstanceId, SetLocationState,
+    StoredDagRevision, SyncSender, TimestampMillis, VerificationProjection,
+    WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
+    WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceLocator,
+    WorkspacePolicy, WorkspaceQueueSettingsRequest, WriterLeaseAcquireRequest,
     WriterLeaseGetRequest, WriterLeaseListPage, WriterLeaseListRequest,
     WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
 };
@@ -223,10 +221,6 @@ pub(crate) enum ForgeControlRequest {
         request: AgentSessionResolveRequest,
         response: Response<forge_domain::RegisteredAgentSession>,
     },
-    AgentSessionProve {
-        request: AgentSessionProofRequest,
-        response: Response<forge_domain::RegisteredAgentInstance>,
-    },
     LocationList {
         response: Response<Vec<RegisteredLocation>>,
     },
@@ -279,9 +273,6 @@ pub(crate) enum ForgeControlRequest {
         request: WorkspaceDoctorRequest,
         response: Response<WorkspaceDoctorResult>,
     },
-    WorkspaceIdentityDoctor {
-        response: Response<WorkspaceIdentityDoctorReport>,
-    },
     BootstrapActivity {
         scope: ResolvedWorkspaceScope,
         caller_activity_id: ActivityId,
@@ -314,13 +305,6 @@ pub(crate) enum ForgeControlRequest {
     CloseOwnedActivityBatch {
         scope: ResolvedWorkspaceScope,
         commands: Vec<CloseActivity>,
-        response: Response<ActivityLeaseOperation>,
-    },
-    ReleaseActivityLease {
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        runtime_instance_id: RuntimeInstanceId,
-        expected_lease_revision: ActivityLeaseRevision,
         response: Response<ActivityLeaseOperation>,
     },
     ReleaseActivityLeaseBatch {
@@ -459,11 +443,6 @@ pub(crate) enum ForgeControlRequest {
         command: MarkExecutionRunning,
         response: Response<RegisteredExecution>,
     },
-    ExecutionComplete {
-        scope: ResolvedWorkspaceScope,
-        command: CompleteExecution,
-        response: Response<RegisteredExecution>,
-    },
     ExecutionJournalOutput {
         authority: crate::execution_journal::ExecutionJournalAuthority,
         events: Vec<ExecutionOutputEvent>,
@@ -501,17 +480,6 @@ pub(crate) enum ForgeControlRequest {
         closure: Option<forge_domain::ExecutionNativeClosureFact>,
         response: Response<crate::execution_journal::JournalReadback>,
     },
-    ExecutionFail {
-        scope: ResolvedWorkspaceScope,
-        command: FailExecution,
-        response: Response<RegisteredExecution>,
-    },
-    ExecutionReconcile {
-        scope: ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-        limit: ExecutionListLimit,
-        response: Response<Vec<RegisteredExecution>>,
-    },
     ExecutionGet {
         scope: ResolvedWorkspaceScope,
         id: ExecutionId,
@@ -536,11 +504,6 @@ pub(crate) enum ForgeControlRequest {
         max_events: usize,
         response: Response<forge_persistence::ExecutionEvidenceRead>,
     },
-    ExecutionGeneratedPackage {
-        scope: ResolvedWorkspaceScope,
-        id: ExecutionId,
-        response: Response<Option<forge_domain::GeneratedPackageManifest>>,
-    },
     ExecutionGetEvidence {
         request: AgentExecutionAuthorityRequest,
         id: ExecutionId,
@@ -551,31 +514,10 @@ pub(crate) enum ForgeControlRequest {
         id: ExecutionId,
         response: Response<RegisteredExecution>,
     },
-    ExecutionList {
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        limit: ExecutionListLimit,
-        response: Response<Vec<RegisteredExecution>>,
-    },
     ExecutionOutputAppendBatch {
         scope: ResolvedWorkspaceScope,
         events: Vec<ExecutionOutputEvent>,
         response: Response<()>,
-    },
-    ExecutionOutputRead {
-        scope: ResolvedWorkspaceScope,
-        cursor: ExecutionOutputCursor,
-        max_bytes: u64,
-        max_events: usize,
-        response: Response<ExecutionOutputRead>,
-    },
-    ExecutionOutputReadAuthorized {
-        request: AgentExecutionAuthorityRequest,
-        id: ExecutionId,
-        cursor: ExecutionOutputCursor,
-        max_bytes: u64,
-        max_events: usize,
-        response: Response<ExecutionOutputRead>,
     },
     ExecutionReadAuthorized {
         request: AgentExecutionAuthorityRequest,
@@ -605,10 +547,6 @@ pub(crate) enum ForgeControlRequest {
     },
     GoalReviseContract {
         request: GoalContractRevisionRequest,
-        response: Response<RegisteredGoal>,
-    },
-    GoalTransition {
-        request: GoalLifecycleRequest,
         response: Response<RegisteredGoal>,
     },
     GoalReview {
@@ -769,10 +707,6 @@ pub(crate) enum ForgeControlRequest {
         scope: ResolvedWorkspaceScope,
         response: Response<WorkspacePolicy>,
     },
-    GetWorkspacePolicy {
-        scope: ResolvedWorkspaceScope,
-        response: Response<Option<WorkspacePolicy>>,
-    },
     WorkspaceQueueSettingsGet {
         scope: ResolvedWorkspaceScope,
         response: Response<Option<forge_persistence::RegisteredQueueSettings>>,
@@ -780,10 +714,6 @@ pub(crate) enum ForgeControlRequest {
     WorkspaceQueueSettingsReplace {
         request: WorkspaceQueueSettingsRequest,
         response: Response<forge_persistence::RegisteredQueueSettings>,
-    },
-    ReplaceWorkspacePolicy {
-        request: WorkspacePolicyReplaceRequest,
-        response: Response<WorkspacePolicy>,
     },
     ApprovalCreate {
         request: ApprovalCreateRequest,
@@ -836,13 +766,11 @@ pub(crate) enum ForgeControlRequest {
     ApprovalCleanupPermitMint {
         owner: ApprovalCleanupOwner,
         scope: ResolvedWorkspaceScope,
-        selector: ApprovalCleanupSelector,
         response: Response<ApprovalCleanupPermit>,
     },
     ApprovalCleanupPrepare {
         permit: ApprovalCleanupPermit,
         owner: ApprovalCleanupOwner,
-        selector: ApprovalCleanupSelector,
         observed_at: TimestampMillis,
         limit: ExecutionListLimit,
         response: Response<ApprovalCleanupPlan>,

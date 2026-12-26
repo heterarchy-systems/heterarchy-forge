@@ -766,18 +766,6 @@ pub(crate) fn reconcile_interrupted_executions(
     Ok(records)
 }
 
-pub(crate) fn reconcile_expired_authority_executions(
-    connection: &mut Connection,
-    observed_at: TimestampMillis,
-    limit: ExecutionListLimit,
-) -> Result<Vec<RegisteredExecution>, ExecutionStoreError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let records =
-        reconcile_expired_authority_executions_in_transaction(&transaction, observed_at, limit)?;
-    transaction.commit()?;
-    Ok(records)
-}
-
 /// Reconcile expired-authority executions inside a caller-owned transaction.
 /// Activity recovery uses this helper to preserve one atomic Activity-first,
 /// Execution-second classification transaction.

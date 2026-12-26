@@ -1,11 +1,7 @@
-//! Strict HTTP DTOs and projections for the pre-delegation Agent-operations
-//! migration lifecycle.
+//! HTTP boundary of the pre-delegation Agent-operations migration lifecycle.
 //!
-//! The persistence/domain records remain the source authority.  This module
-//! owns command parsing, dispatch, and readback routing; `wire` owns the
-//! bounded serde records and checked transport conversion. Export pages are
-//! observations: the adapter never computes a digest, stores a cursor, or
-//! changes the source freeze.
+//! Export pages are observations: the adapter never computes a digest, stores a
+//! cursor, or changes the source freeze. `wire` owns the bounded serde records.
 
 use forge_control::{
     AgentOperationsExportRequest, AgentOperationsFreezeReadRequest,
@@ -21,7 +17,6 @@ use uuid::Uuid;
 use super::{CommandOp, ScopeDto, decode_scope, decode_timestamp, parse_body};
 use crate::error::{ForgeError, ReadbackHint};
 
-#[path = "agent_operations_migration/wire.rs"]
 pub mod wire;
 pub use wire::{
     AgentOperationsExportPageWire, AgentOperationsExportRecordWire,
@@ -124,8 +119,8 @@ pub(super) fn parse(
             let body: FreezeBody =
                 parse_body(payload, "agent.operations.freeze payload is invalid")?;
             let request = AgentOperationsMigrationRequest::Freeze {
-                migration_id: require_id(body.migration_id, "migration id")?,
-                destination_id: require_id(body.destination_id, "destination id")?,
+                migration_id: super::require_id(body.migration_id, "migration id")?,
+                destination_id: super::require_id(body.destination_id, "destination id")?,
                 observed_at: decode_timestamp(body.observed_at_ms)?,
             };
             (body.scope, request)
@@ -134,8 +129,8 @@ pub(super) fn parse(
             let body: FreezeGetBody =
                 parse_body(payload, "agent.operations.freeze_get payload is invalid")?;
             let request = AgentOperationsMigrationRequest::FreezeGet {
-                migration_id: require_id(body.migration_id, "migration id")?,
-                destination_id: require_id(body.destination_id, "destination id")?,
+                migration_id: super::require_id(body.migration_id, "migration id")?,
+                destination_id: super::require_id(body.destination_id, "destination id")?,
             };
             (body.scope, request)
         }
@@ -143,8 +138,8 @@ pub(super) fn parse(
             let body: ExportBody =
                 parse_body(payload, "agent.operations.export payload is invalid")?;
             let request = AgentOperationsMigrationRequest::Export {
-                migration_id: require_id(body.migration_id, "migration id")?,
-                destination_id: require_id(body.destination_id, "destination id")?,
+                migration_id: super::require_id(body.migration_id, "migration id")?,
+                destination_id: super::require_id(body.destination_id, "destination id")?,
                 cursor: body
                     .cursor
                     .decode()
@@ -159,8 +154,8 @@ pub(super) fn parse(
             )?;
             let expected_revision = positive_revision(body.expected_revision)?;
             let request = AgentOperationsMigrationRequest::FreezeRelease {
-                migration_id: require_id(body.migration_id, "migration id")?,
-                destination_id: require_id(body.destination_id, "destination id")?,
+                migration_id: super::require_id(body.migration_id, "migration id")?,
+                destination_id: super::require_id(body.destination_id, "destination id")?,
                 expected_revision,
                 observed_at: decode_timestamp(body.observed_at_ms)?,
             };
@@ -331,16 +326,6 @@ impl AgentOperationsMigrationCommand {
                 *destination_id
             }
         }
-    }
-}
-
-fn require_id(value: Uuid, label: &'static str) -> Result<Uuid, ForgeError> {
-    if value.is_nil() {
-        Err(ForgeError::invalid_input(format!(
-            "{label} must not be nil"
-        )))
-    } else {
-        Ok(value)
     }
 }
 

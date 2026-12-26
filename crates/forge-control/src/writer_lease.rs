@@ -82,7 +82,7 @@ impl ForgeControl {
             session_id: request.command.session_id(),
             principal: request.principal,
         })?;
-        let (scope, mut store) = self.open_writer_lease_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         if request.command.workspace_id() != scope.workspace_id()
             || request.command.activity_id() != request.activity_id
             || request.command.agent_id() != request.agent_id
@@ -102,7 +102,7 @@ impl ForgeControl {
         let lease = store
             .acquire_writer_lease(&request.command)
             .map_err(map_writer_lease_store_error)?;
-        self.confirm_writer_lease_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(lease)
     }
 
@@ -114,7 +114,7 @@ impl ForgeControl {
             session_id: request.command.session_id(),
             principal: request.principal,
         })?;
-        let (scope, mut store) = self.open_writer_lease_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         if request.command.principal() != request.principal {
             return Err(ControlError::new(ControlErrorCode::AgentConflict));
         }
@@ -128,7 +128,7 @@ impl ForgeControl {
         let lease = store
             .renew_writer_lease(scope.workspace_id(), request.activity_id, request.command)
             .map_err(map_writer_lease_store_error)?;
-        self.confirm_writer_lease_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(lease)
     }
 
@@ -140,7 +140,7 @@ impl ForgeControl {
             session_id: request.command.session_id(),
             principal: request.principal,
         })?;
-        let (scope, mut store) = self.open_writer_lease_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         if request.command.principal() != request.principal {
             return Err(ControlError::new(ControlErrorCode::AgentConflict));
         }
@@ -154,7 +154,7 @@ impl ForgeControl {
         let lease = store
             .release_writer_lease(scope.workspace_id(), request.activity_id, request.command)
             .map_err(map_writer_lease_store_error)?;
-        self.confirm_writer_lease_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(lease)
     }
 
@@ -162,7 +162,7 @@ impl ForgeControl {
         &self,
         request: &WriterLeaseGetRequest,
     ) -> Result<Option<(WriterLease, Option<AgentSessionId>)>, ControlError> {
-        let (scope, store) = self.open_writer_lease_workspace(&request.scope)?;
+        let (scope, store) = self.open_exact_workspace(&request.scope)?;
         let lease = store
             .get_writer_lease(request.lease_id)
             .map_err(map_writer_lease_store_error)?;
@@ -196,7 +196,7 @@ impl ForgeControl {
         if request.limit == 0 || request.limit > MAX_WRITER_LEASE_PAGE_SIZE {
             return Err(ControlError::new(ControlErrorCode::InvalidInput));
         }
-        let (scope, store) = self.open_writer_lease_workspace(&request.scope)?;
+        let (scope, store) = self.open_exact_workspace(&request.scope)?;
         let (leases, next_cursor) = store
             .list_active_writer_leases_page(request.cursor, request.limit)
             .map_err(map_writer_lease_store_error)?;
@@ -218,7 +218,7 @@ impl ForgeControl {
         &self,
         request: &WriterLeaseRecoveryReleaseRequest,
     ) -> Result<WriterLease, ControlError> {
-        let (scope, mut store) = self.open_writer_lease_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         let existing = store
             .get_writer_lease(request.lease_id)
             .map_err(map_writer_lease_store_error)?
@@ -236,37 +236,8 @@ impl ForgeControl {
                 request.observed_at,
             )
             .map_err(map_writer_lease_store_error)?;
-        self.confirm_writer_lease_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(lease)
-    }
-
-    fn open_writer_lease_workspace(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<(ResolvedWorkspaceScope, WorkspaceStore), ControlError> {
-        let (fresh_scope, store) = self.open_resolved_workspace(
-            scope.locator().location_id(),
-            scope.locator().expected_revision(),
-            scope.locator(),
-        )?;
-        if fresh_scope != *scope {
-            return Err(ControlError::new(
-                ControlErrorCode::WorkspaceRevisionConflict,
-            ));
-        }
-        Ok((fresh_scope, store))
-    }
-
-    fn confirm_writer_lease_write(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        store: &WorkspaceStore,
-    ) -> Result<(), ControlError> {
-        if self.committed_scope_matches_with_store(scope, store) {
-            Ok(())
-        } else {
-            Err(ControlError::committed())
-        }
     }
 
     fn confirm_writer_lease_read(
@@ -326,17 +297,11 @@ pub(crate) fn map_writer_lease_store_error(error: WorkspaceStoreError) -> Contro
             WriterLeaseStoreError::Transition(
                 forge_domain::WriterLeaseTransitionError::ExpiredRecoveryRequired,
             )
-            | WriterLeaseStoreError::ExpiredRecoveryRequired
             | WriterLeaseStoreError::RecoveryTimestampInversion,
         ) => ControlErrorCode::WriterLeaseRecoveryRequired,
         WorkspaceStoreError::WriterLease(WriterLeaseStoreError::ActivityMissing) => {
             ControlErrorCode::ActivityNotFound
         }
-        WorkspaceStoreError::WriterLease(
-            WriterLeaseStoreError::ActivityLeaseUnavailable
-            | WriterLeaseStoreError::ActivityLeaseOwnerMismatch
-            | WriterLeaseStoreError::ActivityLeaseExpired,
-        ) => ControlErrorCode::ActivityLeaseConflict,
         WorkspaceStoreError::WriterLease(
             WriterLeaseStoreError::ActivityWorkspaceMismatch
             | WriterLeaseStoreError::ActivityNotOpen
@@ -348,8 +313,7 @@ pub(crate) fn map_writer_lease_store_error(error: WorkspaceStoreError) -> Contro
         WorkspaceStoreError::WriterLease(
             WriterLeaseStoreError::AgentScopeMismatch
             | WriterLeaseStoreError::AgentDetached
-            | WriterLeaseStoreError::AgentAuthorityConflict
-            | WriterLeaseStoreError::AgentFocusConflict,
+            | WriterLeaseStoreError::AgentAuthorityConflict,
         ) => ControlErrorCode::AgentConflict,
         WorkspaceStoreError::WriterLease(
             WriterLeaseStoreError::ActiveLeaseLimitExceeded
@@ -363,8 +327,6 @@ pub(crate) fn map_writer_lease_store_error(error: WorkspaceStoreError) -> Contro
             | WriterLeaseStoreError::WorkspaceMismatch
             | WriterLeaseStoreError::ScopeConflict { .. }
             | WriterLeaseStoreError::CompareAndSwapConflict
-            | WriterLeaseStoreError::WriterLeaseRevisionConflict
-            | WriterLeaseStoreError::ScopeNotCovered
             | WriterLeaseStoreError::Transition(_),
         ) => ControlErrorCode::WriterLeaseConflict,
         WorkspaceStoreError::WorkspaceRevisionConflict { .. } => {

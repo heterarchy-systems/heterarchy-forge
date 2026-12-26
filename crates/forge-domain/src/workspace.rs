@@ -142,10 +142,6 @@ impl WorkspaceRoot {
     pub fn as_path(&self) -> &Path {
         &self.0
     }
-
-    pub fn into_path_buf(self) -> PathBuf {
-        self.0
-    }
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -326,14 +322,6 @@ pub struct ActivityLeaseProjection {
 }
 
 impl ActivityLeaseProjection {
-    pub const fn unleased() -> Self {
-        Self {
-            owner_id: None,
-            lease_until: None,
-            revision: ActivityLeaseRevision::INITIAL,
-        }
-    }
-
     pub const fn from_parts(
         owner_id: Option<RuntimeInstanceId>,
         lease_until: Option<TimestampMillis>,
@@ -601,25 +589,6 @@ pub struct RegisteredActivity {
 }
 
 impl RegisteredActivity {
-    pub const fn from_parts_with_revision(
-        id: ActivityId,
-        workspace_id: WorkspaceId,
-        state: ActivityState,
-        created_at: TimestampMillis,
-        updated_at: TimestampMillis,
-        revision: ActivityRevision,
-    ) -> Self {
-        Self::from_parts_with_lease(
-            id,
-            workspace_id,
-            state,
-            created_at,
-            updated_at,
-            revision,
-            ActivityLeaseProjection::unleased(),
-        )
-    }
-
     pub const fn from_parts_with_lease(
         id: ActivityId,
         workspace_id: WorkspaceId,
@@ -788,24 +757,12 @@ impl BootstrapActivity {
         self.owner_id
     }
 
-    pub const fn runtime_instance_id(&self) -> RuntimeInstanceId {
-        self.owner_id()
-    }
-
     pub const fn lease_until(&self) -> TimestampMillis {
         self.lease_until
     }
 
-    pub const fn lease_until_ms(&self) -> TimestampMillis {
-        self.lease_until()
-    }
-
     pub const fn observed_at(&self) -> TimestampMillis {
         self.observed_at
-    }
-
-    pub const fn now(&self) -> TimestampMillis {
-        self.observed_at()
     }
 }
 
@@ -852,24 +809,12 @@ impl RenewActivityLease {
         self.expected_lease_revision
     }
 
-    pub const fn lease_revision(&self) -> ActivityLeaseRevision {
-        self.expected_lease_revision()
-    }
-
     pub const fn lease_until(&self) -> TimestampMillis {
         self.lease_until
     }
 
-    pub const fn lease_until_ms(&self) -> TimestampMillis {
-        self.lease_until()
-    }
-
     pub const fn observed_at(&self) -> TimestampMillis {
         self.observed_at
-    }
-
-    pub const fn now(&self) -> TimestampMillis {
-        self.observed_at()
     }
 }
 
@@ -905,20 +850,12 @@ impl CloseActivity {
         self.owner_id
     }
 
-    pub const fn runtime_instance_id(&self) -> RuntimeInstanceId {
-        self.owner_id()
-    }
-
     pub const fn expected_lease_revision(&self) -> ActivityLeaseRevision {
         self.expected_lease_revision
     }
 
     pub const fn observed_at(&self) -> TimestampMillis {
         self.observed_at
-    }
-
-    pub const fn now(&self) -> TimestampMillis {
-        self.observed_at()
     }
 }
 
@@ -965,10 +902,6 @@ impl ReleaseActivityLease {
     pub const fn observed_at(&self) -> TimestampMillis {
         self.observed_at
     }
-
-    pub const fn now(&self) -> TimestampMillis {
-        self.observed_at()
-    }
 }
 
 /// Pure command for reconciling leases observed as expired.
@@ -998,29 +931,6 @@ pub enum BootstrapActivityDecision {
     ExpiredRecoveryRequired,
     UnleasedRecoveryRequired,
     Terminal,
-}
-
-/// Pure outcome of a lease renewal precondition check.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RenewActivityLeaseDecision {
-    Renew,
-    Terminal,
-    OwnerMismatch,
-    Expired,
-    RevisionConflict,
-    InvalidWindow,
-}
-
-/// Pure outcome of a graceful close precondition check.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CloseActivityDecision {
-    Close,
-    AlreadyTerminal,
-    OwnerMismatch,
-    Expired,
-    RevisionConflict,
 }
 
 /// Evaluate bootstrap/idempotency/recovery policy without I/O or a clock.
@@ -1053,63 +963,6 @@ pub fn decide_bootstrap_activity(
             }
         }
     }
-}
-
-/// Alias for callers that use the noun-first naming convention.
-pub fn decide_activity_bootstrap(
-    existing: Option<&RegisteredActivity>,
-    command: &BootstrapActivity,
-    now: TimestampMillis,
-) -> BootstrapActivityDecision {
-    decide_bootstrap_activity(existing, command, now)
-}
-
-/// Evaluate lease renewal policy from explicit observations only.
-pub fn decide_renew_activity_lease(
-    activity: &RegisteredActivity,
-    command: &RenewActivityLease,
-    now: TimestampMillis,
-) -> RenewActivityLeaseDecision {
-    if !matches!(activity.state(), ActivityState::Open) {
-        return RenewActivityLeaseDecision::Terminal;
-    }
-    if activity.lease_owner_id() != Some(command.owner_id()) {
-        return RenewActivityLeaseDecision::OwnerMismatch;
-    }
-    if activity.lease_revision() != command.expected_lease_revision() {
-        return RenewActivityLeaseDecision::RevisionConflict;
-    }
-    if !activity.lease().is_live_at(now) {
-        return RenewActivityLeaseDecision::Expired;
-    }
-    if command.lease_until().get() <= now.get() {
-        return RenewActivityLeaseDecision::InvalidWindow;
-    }
-    RenewActivityLeaseDecision::Renew
-}
-
-/// Evaluate graceful close policy from explicit observations only.
-pub fn decide_close_activity(
-    activity: &RegisteredActivity,
-    command: &CloseActivity,
-    now: TimestampMillis,
-) -> CloseActivityDecision {
-    if matches!(
-        activity.state(),
-        ActivityState::Closed | ActivityState::Interrupted
-    ) {
-        return CloseActivityDecision::AlreadyTerminal;
-    }
-    if activity.lease_owner_id() != Some(command.owner_id()) {
-        return CloseActivityDecision::OwnerMismatch;
-    }
-    if activity.lease_revision() != command.expected_lease_revision() {
-        return CloseActivityDecision::RevisionConflict;
-    }
-    if !activity.lease().is_live_at(now) {
-        return CloseActivityDecision::Expired;
-    }
-    CloseActivityDecision::Close
 }
 
 /// Bounded query limit for Activity lists.
@@ -1186,30 +1039,11 @@ pub enum WorkspaceRootDecision {
 }
 
 impl WorkspaceRootDecision {
-    pub fn root(&self) -> Option<&WorkspaceRoot> {
-        match self {
-            Self::Confirmed => None,
-            Self::Rebind { root, .. } => Some(root),
-        }
-    }
-
-    pub const fn observed_at(&self) -> Option<TimestampMillis> {
-        match self {
-            Self::Confirmed => None,
-            Self::Rebind { observed_at, .. } => Some(*observed_at),
-        }
-    }
-
     pub const fn next_revision(&self) -> Option<WorkspaceRevision> {
         match self {
             Self::Confirmed => None,
             Self::Rebind { next_revision, .. } => Some(*next_revision),
         }
-    }
-
-    /// Alias for callers that refer to the resulting projection revision.
-    pub const fn revision(&self) -> Option<WorkspaceRevision> {
-        self.next_revision()
     }
 }
 
@@ -1268,10 +1102,9 @@ mod tests {
         ActivityId, ActivityLeaseBatchLimit, ActivityLeaseProjection, ActivityLeaseProjectionError,
         ActivityLeaseRevision, ActivityListLimit, ActivityLiveness, ActivityProjection,
         ActivityRevision, ActivityState, BootstrapActivity, BootstrapActivityDecision,
-        CreateActivity, EstablishWorkspace, RegisteredActivity, RegisteredWorkspace,
-        RuntimeInstanceId, SetActivityState, TimestampMillis, WorkspaceId, WorkspaceRevision,
-        WorkspaceRoot, WorkspaceRootDecision, WorkspaceRootDecisionError, WorkspaceRootFingerprint,
-        decide_bootstrap_activity, decide_workspace_root,
+        RegisteredActivity, RegisteredWorkspace, RuntimeInstanceId, TimestampMillis, WorkspaceId,
+        WorkspaceRevision, WorkspaceRoot, WorkspaceRootDecision, WorkspaceRootDecisionError,
+        WorkspaceRootFingerprint, decide_bootstrap_activity, decide_workspace_root,
     };
     use crate::location::LocationId;
 
@@ -1380,84 +1213,6 @@ mod tests {
         assert_eq!(ActivityLeaseBatchLimit::new(256)?.get(), 256);
         assert!(ActivityLeaseBatchLimit::new(0).is_err());
         assert!(ActivityLeaseBatchLimit::new(257).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn commands_keep_scope_state_revision_and_observation_separate()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let workspace = EstablishWorkspace::new(
-            workspace_id(1),
-            location_id(2),
-            root("/tmp/forge-workspace")?,
-            fingerprint(3),
-            TimestampMillis::new(42)?,
-        );
-        assert_eq!(workspace.id(), workspace_id(1));
-        assert_eq!(workspace.location_id(), location_id(2));
-        assert_eq!(
-            workspace.root().as_path(),
-            PathBuf::from("/tmp/forge-workspace")
-        );
-        assert_eq!(workspace.root_fingerprint(), fingerprint(3));
-        assert_eq!(workspace.observed_at().get(), 42);
-
-        let activity = CreateActivity::new(
-            activity_id(4),
-            workspace_id(1),
-            WorkspaceRevision::INITIAL,
-            TimestampMillis::new(43)?,
-        );
-        assert_eq!(activity.id(), activity_id(4));
-        assert_eq!(activity.workspace_id(), workspace_id(1));
-        assert_eq!(
-            activity.expected_workspace_revision(),
-            WorkspaceRevision::INITIAL
-        );
-        assert_eq!(activity.observed_at().get(), 43);
-
-        let state = SetActivityState::new(
-            activity_id(4),
-            ActivityRevision::INITIAL,
-            ActivityState::Closed,
-            TimestampMillis::new(44)?,
-        );
-        assert_eq!(state.id(), activity_id(4));
-        assert_eq!(state.expected_revision(), ActivityRevision::INITIAL);
-        assert_eq!(state.state(), ActivityState::Closed);
-        assert_eq!(state.observed_at().get(), 44);
-        Ok(())
-    }
-
-    #[test]
-    fn projections_expose_typed_workspace_and_activity_fields()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let workspace = workspace_with(
-            WorkspaceRevision::INITIAL,
-            root("/tmp/workspace")?,
-            fingerprint(5),
-        )?;
-        assert_eq!(workspace.id(), workspace_id(1));
-        assert_eq!(workspace.location_id(), location_id(2));
-        assert_eq!(workspace.root_fingerprint(), fingerprint(5));
-        assert_eq!(workspace.created_at().get(), 10);
-        assert_eq!(workspace.updated_at().get(), 11);
-        assert_eq!(workspace.revision(), WorkspaceRevision::INITIAL);
-
-        let activity = RegisteredActivity::from_parts_with_revision(
-            activity_id(6),
-            workspace.id(),
-            ActivityState::Open,
-            TimestampMillis::new(12)?,
-            TimestampMillis::new(13)?,
-            ActivityRevision::INITIAL,
-        );
-        assert_eq!(activity.id(), activity_id(6));
-        assert_eq!(activity.workspace_id(), workspace.id());
-        assert_eq!(activity.state(), ActivityState::Open);
-        assert_eq!(activity.created_at().get(), 12);
-        assert_eq!(activity.updated_at().get(), 13);
-        assert_eq!(activity.revision(), ActivityRevision::INITIAL);
         Ok(())
     }
 

@@ -6,13 +6,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use forge_domain::{
-    ActivityId, ApprovalAgentBindingDigest, ApprovalDecision, ApprovalRequestId,
-    ApprovalRequestState, AutoApprovalScope, AutoApprovalScopeId, AutoApprovalScopeRevision,
-    AutoApprovalScopeState, AutoApprovalUseLimit, ExecutionActionClass,
-    ExecutionAuthorizationRequest, ExecutionGrantId, ExecutionId, ExecutionKind,
-    ExecutionListLimit, ExecutionPermissions, ExecutionPolicyDisposition, ExecutionRequest,
-    GoalAttribution, GoalNodeAttribution, ProjectCommandEvidence, RegisteredApprovalRequest,
-    RequestedExecutionPermissions, RuntimeInstanceId, TimestampMillis, WorkspaceId,
+    ActivityId, ApprovalAgentBindingDigest, ApprovalRequestId, ApprovalRequestState,
+    AutoApprovalScope, AutoApprovalScopeId, AutoApprovalScopeRevision, AutoApprovalScopeState,
+    AutoApprovalUseLimit, ExecutionActionClass, ExecutionAuthorizationRequest, ExecutionGrantId,
+    ExecutionId, ExecutionKind, ExecutionListLimit, ExecutionPermissions,
+    ExecutionPolicyDisposition, ExecutionRequest, GoalAttribution, GoalNodeAttribution,
+    ProjectCommandEvidence, RegisteredApprovalRequest, RequestedExecutionPermissions,
+    RuntimeInstanceId, TimestampMillis, WorkspaceId,
 };
 use forge_execution::execution_request_digest;
 use forge_persistence::{ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId};
@@ -21,7 +21,6 @@ use uuid::Uuid;
 
 use crate::approval_cleanup::{
     ApprovalCleanupOwner, ApprovalCleanupPermit, ApprovalCleanupPlan, ApprovalCleanupReadback,
-    ApprovalCleanupSelector,
 };
 use crate::approval_expiry::ApprovalExpiryPlan;
 use crate::execution_coordinator::{
@@ -29,10 +28,10 @@ use crate::execution_coordinator::{
 };
 use crate::{
     AgentExecutionAuthorityRequest, ApprovalActivityScope, ApprovalCreateRequest,
-    ApprovalDecisionRequest, ApprovalOnceRequest, AutoApprovalScopeCreateRequest,
-    AutoApprovalScopeRevokeRequest, ControlClientError, ControlErrorDetails,
-    ExecutionStartDisposition, ExecutionStartResult, ForgeControlClient,
-    ForgeExecutionCoordinatorClient, ForgeExecutionCoordinatorError, ResolvedWorkspaceScope,
+    ApprovalOnceRequest, AutoApprovalScopeCreateRequest, AutoApprovalScopeRevokeRequest,
+    ControlClientError, ControlErrorDetails, ExecutionStartDisposition, ExecutionStartResult,
+    ForgeControlClient, ForgeExecutionCoordinatorClient, ForgeExecutionCoordinatorError,
+    ResolvedWorkspaceScope,
 };
 
 const APPROVAL_COORDINATOR_CAPACITY: usize = 16;
@@ -211,263 +210,6 @@ impl PendingApprovalProjection {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ScopedAutoApprovalLocality {
-    Local,
-    External,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ScopedAutoApprovalState {
-    Active { remaining_ttl_millis: i64 },
-    Expired,
-    Exhausted,
-    Revoked,
-    PolicyChanged,
-    Unavailable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AutoApprovalActionState {
-    Inactive,
-    Unavailable,
-    Scoped {
-        scope_id: AutoApprovalScopeId,
-        locality: ScopedAutoApprovalLocality,
-        state: ScopedAutoApprovalState,
-        expires_at: TimestampMillis,
-        used_count: u32,
-        max_uses: AutoApprovalUseLimit,
-    },
-}
-
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AutoApprovalActionStatus {
-    action: ExecutionActionClass,
-    state: AutoApprovalActionState,
-}
-
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AutoApprovalStatus {
-    preference_enabled: bool,
-    commands: AutoApprovalActionStatus,
-    shell: AutoApprovalActionStatus,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AutoApprovalRuntimeState {
-    Inactive,
-    Active,
-    Expired,
-    Exhausted,
-    Revoked,
-    PolicyChanged,
-    Unavailable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AutoApprovalScopeLocality {
-    None,
-    Local,
-    External,
-}
-
-impl AutoApprovalActionStatus {
-    const fn disabled(action: ExecutionActionClass) -> Self {
-        Self {
-            action,
-            state: AutoApprovalActionState::Inactive,
-        }
-    }
-
-    const fn unavailable(action: ExecutionActionClass) -> Self {
-        Self {
-            action,
-            state: AutoApprovalActionState::Unavailable,
-        }
-    }
-
-    fn from_scope(
-        scope: &AutoApprovalScope,
-        observed_at: TimestampMillis,
-        policy_revision: Option<forge_domain::PolicyRevision>,
-    ) -> Self {
-        let state = if policy_revision.is_none() {
-            ScopedAutoApprovalState::Unavailable
-        } else if policy_revision != Some(scope.policy_revision()) {
-            ScopedAutoApprovalState::PolicyChanged
-        } else if scope.state() == AutoApprovalScopeState::Revoked {
-            ScopedAutoApprovalState::Revoked
-        } else if !scope.max_uses().permits(u64::from(scope.used_count())) {
-            ScopedAutoApprovalState::Exhausted
-        } else if observed_at.get() >= scope.expires_at().get()
-            || scope.state() == AutoApprovalScopeState::Expired
-        {
-            ScopedAutoApprovalState::Expired
-        } else {
-            ScopedAutoApprovalState::Active {
-                remaining_ttl_millis: scope.expires_at().get().saturating_sub(observed_at.get()),
-            }
-        };
-        Self {
-            action: scope.action(),
-            state: AutoApprovalActionState::Scoped {
-                scope_id: scope.id(),
-                locality: ScopedAutoApprovalLocality::Local,
-                state,
-                expires_at: scope.expires_at(),
-                used_count: scope.used_count(),
-                max_uses: scope.max_uses(),
-            },
-        }
-    }
-
-    pub const fn action(self) -> ExecutionActionClass {
-        self.action
-    }
-
-    pub const fn state(self) -> AutoApprovalActionState {
-        self.state
-    }
-
-    pub const fn scope_active(self) -> bool {
-        matches!(
-            self.state,
-            AutoApprovalActionState::Scoped {
-                state: ScopedAutoApprovalState::Active { .. },
-                ..
-            }
-        )
-    }
-
-    pub const fn runtime_state(self) -> AutoApprovalRuntimeState {
-        match self.state {
-            AutoApprovalActionState::Inactive => AutoApprovalRuntimeState::Inactive,
-            AutoApprovalActionState::Unavailable => AutoApprovalRuntimeState::Unavailable,
-            AutoApprovalActionState::Scoped { state, .. } => match state {
-                ScopedAutoApprovalState::Active { .. } => AutoApprovalRuntimeState::Active,
-                ScopedAutoApprovalState::Expired => AutoApprovalRuntimeState::Expired,
-                ScopedAutoApprovalState::Exhausted => AutoApprovalRuntimeState::Exhausted,
-                ScopedAutoApprovalState::Revoked => AutoApprovalRuntimeState::Revoked,
-                ScopedAutoApprovalState::PolicyChanged => AutoApprovalRuntimeState::PolicyChanged,
-                ScopedAutoApprovalState::Unavailable => AutoApprovalRuntimeState::Unavailable,
-            },
-        }
-    }
-
-    pub const fn locality(self) -> AutoApprovalScopeLocality {
-        match self.state {
-            AutoApprovalActionState::Inactive | AutoApprovalActionState::Unavailable => {
-                AutoApprovalScopeLocality::None
-            }
-            AutoApprovalActionState::Scoped { locality, .. } => match locality {
-                ScopedAutoApprovalLocality::Local => AutoApprovalScopeLocality::Local,
-                ScopedAutoApprovalLocality::External => AutoApprovalScopeLocality::External,
-            },
-        }
-    }
-
-    pub const fn scope_id(self) -> Option<AutoApprovalScopeId> {
-        match self.state {
-            AutoApprovalActionState::Inactive | AutoApprovalActionState::Unavailable => None,
-            AutoApprovalActionState::Scoped { scope_id, .. } => Some(scope_id),
-        }
-    }
-
-    pub const fn expires_at(self) -> Option<TimestampMillis> {
-        match self.state {
-            AutoApprovalActionState::Inactive | AutoApprovalActionState::Unavailable => None,
-            AutoApprovalActionState::Scoped { expires_at, .. } => Some(expires_at),
-        }
-    }
-
-    pub const fn remaining_ttl_millis(self) -> Option<i64> {
-        match self.state {
-            AutoApprovalActionState::Scoped {
-                state:
-                    ScopedAutoApprovalState::Active {
-                        remaining_ttl_millis,
-                    },
-                ..
-            } => Some(remaining_ttl_millis),
-            AutoApprovalActionState::Inactive
-            | AutoApprovalActionState::Unavailable
-            | AutoApprovalActionState::Scoped { .. } => None,
-        }
-    }
-
-    pub const fn used_count(self) -> u32 {
-        match self.state {
-            AutoApprovalActionState::Inactive | AutoApprovalActionState::Unavailable => 0,
-            AutoApprovalActionState::Scoped { used_count, .. } => used_count,
-        }
-    }
-
-    /// `None` denotes an explicit unlimited-count scope. An inactive status
-    /// reports `Some(0)` and never implies an approval grant.
-    pub const fn max_uses(self) -> Option<u32> {
-        match self.state {
-            AutoApprovalActionState::Inactive | AutoApprovalActionState::Unavailable => Some(0),
-            AutoApprovalActionState::Scoped { max_uses, .. } => match max_uses.get() {
-                Some(limit) => Some(limit as u32),
-                None => None,
-            },
-        }
-    }
-
-    pub const fn remaining_uses(self) -> Option<u32> {
-        match self.state {
-            AutoApprovalActionState::Inactive | AutoApprovalActionState::Unavailable => Some(0),
-            AutoApprovalActionState::Scoped {
-                used_count,
-                max_uses,
-                ..
-            } => match max_uses.get() {
-                Some(limit) => Some((limit as u32).saturating_sub(used_count)),
-                None => None,
-            },
-        }
-    }
-}
-
-impl AutoApprovalStatus {
-    const fn disabled() -> Self {
-        Self {
-            preference_enabled: false,
-            commands: AutoApprovalActionStatus::disabled(
-                ExecutionActionClass::DiscoveredProjectCommand,
-            ),
-            shell: AutoApprovalActionStatus::disabled(ExecutionActionClass::AnalyzedShell),
-        }
-    }
-
-    pub const fn preference_enabled(&self) -> bool {
-        self.preference_enabled
-    }
-
-    pub const fn commands(&self) -> AutoApprovalActionStatus {
-        self.commands
-    }
-
-    pub const fn shell(&self) -> AutoApprovalActionStatus {
-        self.shell
-    }
-
-    fn for_scopes(
-        preference_enabled: bool,
-        commands: AutoApprovalActionStatus,
-        shell: AutoApprovalActionStatus,
-    ) -> Self {
-        Self {
-            preference_enabled,
-            commands,
-            shell,
-        }
-    }
-}
-
 #[derive(Debug)]
 enum ApprovalCoordinatorRequest {
     StartApproved {
@@ -482,10 +224,6 @@ enum ApprovalCoordinatorRequest {
         approval_id: ApprovalRequestId,
         response: Response<ExecutionId>,
     },
-    Reject {
-        approval_id: ApprovalRequestId,
-        response: Response<RegisteredApprovalRequest>,
-    },
     ListPending {
         scope: ResolvedWorkspaceScope,
         response: Response<Vec<PendingApprovalProjection>>,
@@ -499,17 +237,8 @@ enum ApprovalCoordinatorRequest {
         enabled: bool,
         response: Response<bool>,
     },
-    AutoApprovalStatus {
-        scope: ResolvedWorkspaceScope,
-        response: Response<AutoApprovalStatus>,
-    },
     StopWorkspace {
         workspace_id: WorkspaceId,
-        response: Response<usize>,
-    },
-    StopActivity {
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
         response: Response<usize>,
     },
     EmergencyStop {
@@ -561,16 +290,6 @@ impl ForgeApprovalCoordinatorClient {
         })
     }
 
-    pub fn reject(
-        &self,
-        approval_id: ApprovalRequestId,
-    ) -> Result<RegisteredApprovalRequest, ForgeApprovalCoordinatorError> {
-        self.submit(|response| ApprovalCoordinatorRequest::Reject {
-            approval_id,
-            response,
-        })
-    }
-
     pub fn list_pending(
         &self,
         scope: ResolvedWorkspaceScope,
@@ -597,31 +316,12 @@ impl ForgeApprovalCoordinatorClient {
         })
     }
 
-    pub fn auto_approval_status(
-        &self,
-        scope: ResolvedWorkspaceScope,
-    ) -> Result<AutoApprovalStatus, ForgeApprovalCoordinatorError> {
-        self.submit(|response| ApprovalCoordinatorRequest::AutoApprovalStatus { scope, response })
-    }
-
     pub fn stop_workspace(
         &self,
         workspace_id: WorkspaceId,
     ) -> Result<usize, ForgeApprovalCoordinatorError> {
         self.submit(|response| ApprovalCoordinatorRequest::StopWorkspace {
             workspace_id,
-            response,
-        })
-    }
-
-    pub fn stop_activity(
-        &self,
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-    ) -> Result<usize, ForgeApprovalCoordinatorError> {
-        self.submit(|response| ApprovalCoordinatorRequest::StopActivity {
-            workspace_id,
-            activity_id,
             response,
         })
     }
@@ -783,7 +483,7 @@ struct ApprovalRuntime {
     known_scopes: HashMap<WorkspaceId, ResolvedWorkspaceScope>,
     cleanup_owner: ApprovalCleanupOwner,
     cleanup_permits: HashMap<WorkspaceId, ApprovalCleanupPermit>,
-    pending_cleanup: HashMap<(WorkspaceId, ApprovalCleanupSelector), PendingCleanupBatch>,
+    pending_cleanup: HashMap<WorkspaceId, PendingCleanupBatch>,
     pending_expiry: HashMap<WorkspaceId, PendingExpiryBatch>,
 }
 
@@ -847,13 +547,6 @@ impl ApprovalRuntime {
                 let result = self.approve(approval_id);
                 let _ignored = response.send(result);
             }
-            ApprovalCoordinatorRequest::Reject {
-                approval_id,
-                response,
-            } => {
-                let result = self.reject(approval_id);
-                let _ignored = response.send(result);
-            }
             ApprovalCoordinatorRequest::ListPending { scope, response } => {
                 let result = self.list_pending(&scope);
                 let _ignored = response.send(result);
@@ -870,23 +563,11 @@ impl ApprovalRuntime {
                 let result = self.set_auto_approval(&scope, enabled);
                 let _ignored = response.send(result);
             }
-            ApprovalCoordinatorRequest::AutoApprovalStatus { scope, response } => {
-                let result = self.auto_approval_status(&scope);
-                let _ignored = response.send(result);
-            }
             ApprovalCoordinatorRequest::StopWorkspace {
                 workspace_id,
                 response,
             } => {
                 let result = self.stop_workspace(workspace_id);
-                let _ignored = response.send(result);
-            }
-            ApprovalCoordinatorRequest::StopActivity {
-                workspace_id,
-                activity_id,
-                response,
-            } => {
-                let result = self.stop_activity(workspace_id, activity_id);
                 let _ignored = response.send(result);
             }
             ApprovalCoordinatorRequest::EmergencyStop { response } => {
@@ -1143,28 +824,6 @@ impl ApprovalRuntime {
             .map(ExecutionStartResult::id)
     }
 
-    fn reject(
-        &mut self,
-        approval_id: ApprovalRequestId,
-    ) -> Result<RegisteredApprovalRequest, ForgeApprovalCoordinatorError> {
-        let payload = self
-            .pending
-            .get(&approval_id)
-            .cloned()
-            .ok_or(ForgeApprovalCoordinatorError::PendingPayloadMissing)?;
-        let record = self
-            .control
-            .decide_pending_approval(ApprovalDecisionRequest {
-                scope: payload.scope,
-                approval_id,
-                decision: ApprovalDecision::Reject,
-                expected_revision: payload.record.revision(),
-                observed_at: current_timestamp_millis()?,
-            })?;
-        self.pending.remove(&approval_id);
-        Ok(record)
-    }
-
     fn list_pending(
         &mut self,
         scope: &ResolvedWorkspaceScope,
@@ -1193,11 +852,7 @@ impl ApprovalRuntime {
         observed_at: TimestampMillis,
     ) -> Result<(), ForgeApprovalCoordinatorError> {
         let workspace_id = scope.workspace_id();
-        if self
-            .pending_cleanup
-            .keys()
-            .any(|(owned_workspace, _)| *owned_workspace == workspace_id)
-        {
+        if self.pending_cleanup.contains_key(&workspace_id) {
             return Err(ForgeApprovalCoordinatorError::CleanupIncomplete);
         }
         for _ in 0..=CLEANUP_ROUNDS {
@@ -1400,50 +1055,6 @@ impl ApprovalRuntime {
         Ok(true)
     }
 
-    fn auto_approval_status(
-        &mut self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<AutoApprovalStatus, ForgeApprovalCoordinatorError> {
-        if !self.auto_preferences.contains(&scope.workspace_id()) {
-            return Ok(AutoApprovalStatus::disabled());
-        }
-        let observed_at = current_timestamp_millis()?;
-        let policy_revision = self
-            .control
-            .get_workspace_policy(scope.clone())?
-            .map(|policy| policy.revision());
-        let commands = self.auto_approval_action_status(
-            scope,
-            ExecutionActionClass::DiscoveredProjectCommand,
-            observed_at,
-            policy_revision,
-        )?;
-        let shell = self.auto_approval_action_status(
-            scope,
-            ExecutionActionClass::AnalyzedShell,
-            observed_at,
-            policy_revision,
-        )?;
-        Ok(AutoApprovalStatus::for_scopes(true, commands, shell))
-    }
-
-    fn auto_approval_action_status(
-        &mut self,
-        scope: &ResolvedWorkspaceScope,
-        action: ExecutionActionClass,
-        observed_at: TimestampMillis,
-        policy_revision: Option<forge_domain::PolicyRevision>,
-    ) -> Result<AutoApprovalActionStatus, ForgeApprovalCoordinatorError> {
-        let candidate = self
-            .refresh_owned_auto_scopes(scope, action)?
-            .into_iter()
-            .next();
-        Ok(candidate.map_or_else(
-            || AutoApprovalActionStatus::unavailable(action),
-            |scope| AutoApprovalActionStatus::from_scope(&scope, observed_at, policy_revision),
-        ))
-    }
-
     fn ensure_auto_scope(
         &mut self,
         scope: ResolvedWorkspaceScope,
@@ -1638,11 +1249,7 @@ impl ApprovalRuntime {
         let mut pending_cancelled = 0_usize;
         let mut first_error = self.settle_all_expiry().err();
         for scope in scopes {
-            match self.cleanup_selector(
-                scope.workspace_id(),
-                ApprovalCleanupSelector::Workspace,
-                observed_at,
-            ) {
+            match self.cleanup_workspace(scope.workspace_id(), observed_at) {
                 Ok(cancelled) => pending_cancelled = pending_cancelled.saturating_add(cancelled),
                 Err(error) if first_error.is_none() => first_error = Some(error),
                 Err(_) => {}
@@ -1680,10 +1287,7 @@ impl ApprovalRuntime {
         scope: &ResolvedWorkspaceScope,
     ) -> Result<(), ForgeApprovalCoordinatorError> {
         self.release_settled_expiry(scope.workspace_id());
-        if self
-            .pending_cleanup
-            .keys()
-            .any(|(workspace_id, _)| *workspace_id == scope.workspace_id())
+        if self.pending_cleanup.contains_key(&scope.workspace_id())
             || self.pending_expiry.contains_key(&scope.workspace_id())
         {
             return Err(ForgeApprovalCoordinatorError::Control(
@@ -1703,21 +1307,18 @@ impl ApprovalRuntime {
         {
             return Err(ForgeApprovalCoordinatorError::AutoScopeCapacity);
         }
-        let permit = self.control.mint_approval_cleanup_permit(
-            self.cleanup_owner,
-            scope.clone(),
-            ApprovalCleanupSelector::Workspace,
-        )?;
+        let permit = self
+            .control
+            .mint_approval_cleanup_permit(self.cleanup_owner, scope.clone())?;
         self.known_scopes
             .insert(scope.workspace_id(), scope.clone());
         self.cleanup_permits.insert(scope.workspace_id(), permit);
         Ok(())
     }
 
-    fn cleanup_selector(
+    fn cleanup_workspace(
         &mut self,
         workspace_id: WorkspaceId,
-        selector: ApprovalCleanupSelector,
         observed_at: TimestampMillis,
     ) -> Result<usize, ForgeApprovalCoordinatorError> {
         self.release_settled_expiry(workspace_id);
@@ -1726,23 +1327,15 @@ impl ApprovalRuntime {
             .get(&workspace_id)
             .cloned()
             .ok_or(ForgeApprovalCoordinatorError::AutoScopeUnavailable)?;
-        let key = (workspace_id, selector);
-        if self
-            .pending_cleanup
-            .iter()
-            .any(|((owned_workspace, owned_selector), _)| {
-                *owned_workspace == workspace_id && *owned_selector != selector
-            })
-            || self.pending_expiry.contains_key(&workspace_id)
-        {
+        if self.pending_expiry.contains_key(&workspace_id) {
             return Err(ForgeApprovalCoordinatorError::CleanupIncomplete);
         }
         let mut approvals_settled = 0_usize;
         for _ in 0..=CLEANUP_ROUNDS {
-            let (plan, phase) = self.ensure_cleanup_batch(&permit, key, selector, observed_at)?;
+            let (plan, phase) = self.ensure_cleanup_batch(&permit, workspace_id, observed_at)?;
 
             if plan.persistence().is_empty() {
-                self.pending_cleanup.remove(&key);
+                self.pending_cleanup.remove(&workspace_id);
                 return Ok(approvals_settled);
             }
 
@@ -1758,8 +1351,10 @@ impl ApprovalRuntime {
                     Ok(ApprovalCleanupApplyOutcome::RejectedBeforeWrite(rejection))
                         if !rejection.matches(plan.persistence(), attempt)
                 );
-                let apply_requires_observe =
-                    self.pending_cleanup.get_mut(&key).is_some_and(|batch| {
+                let apply_requires_observe = self
+                    .pending_cleanup
+                    .get_mut(&workspace_id)
+                    .is_some_and(|batch| {
                         cleanup_apply_phase_transition(&mut batch.phase, &applied)
                     });
                 if proof_mismatch {
@@ -1774,7 +1369,7 @@ impl ApprovalRuntime {
                 .control
                 .observe_approval_cleanup_plan(self.cleanup_owner, plan.clone());
             let disposition = {
-                let Some(batch) = self.pending_cleanup.get_mut(&key) else {
+                let Some(batch) = self.pending_cleanup.get_mut(&workspace_id) else {
                     return Err(ForgeApprovalCoordinatorError::InternalInvariant);
                 };
                 cleanup_observe_phase_transition(&mut batch.phase, readback)?
@@ -1784,7 +1379,7 @@ impl ApprovalRuntime {
                     approvals_settled =
                         approvals_settled.saturating_add(plan.persistence().report().approvals());
                     if !plan.persistence().has_more() {
-                        self.pending_cleanup.remove(&key);
+                        self.pending_cleanup.remove(&workspace_id);
                         return Ok(approvals_settled);
                     }
                 }
@@ -1807,16 +1402,15 @@ impl ApprovalRuntime {
     fn ensure_cleanup_batch(
         &mut self,
         permit: &ApprovalCleanupPermit,
-        key: (WorkspaceId, ApprovalCleanupSelector),
-        selector: ApprovalCleanupSelector,
+        workspace_id: WorkspaceId,
         observed_at: TimestampMillis,
     ) -> Result<(ApprovalCleanupPlan, PendingCleanupPhase), ForgeApprovalCoordinatorError> {
-        if let Some(batch) = self.pending_cleanup.get(&key)
+        if let Some(batch) = self.pending_cleanup.get(&workspace_id)
             && batch.phase != PendingCleanupPhase::Settled
         {
             return Ok((batch.plan.clone(), batch.phase));
         }
-        if !self.pending_cleanup.contains_key(&key)
+        if !self.pending_cleanup.contains_key(&workspace_id)
             && self
                 .pending_cleanup
                 .len()
@@ -1828,12 +1422,11 @@ impl ApprovalRuntime {
         let plan = self.control.prepare_approval_cleanup_plan(
             permit.clone(),
             self.cleanup_owner,
-            selector,
             observed_at,
             approval_limit()?,
         )?;
         self.pending_cleanup.insert(
-            key,
+            workspace_id,
             PendingCleanupBatch {
                 plan: plan.clone(),
                 phase: PendingCleanupPhase::Apply,
@@ -1853,13 +1446,7 @@ impl ApprovalRuntime {
                 .known_scopes
                 .get(&workspace_id)
                 .cloned()
-                .map_or(Ok(0), |_| {
-                    self.cleanup_selector(
-                        workspace_id,
-                        ApprovalCleanupSelector::Workspace,
-                        observed_at,
-                    )
-                }),
+                .map_or(Ok(0), |_| self.cleanup_workspace(workspace_id, observed_at)),
             Err(error) => Err(error),
         };
         let execution = self.execution.stop_workspace(workspace_id);
@@ -1870,56 +1457,9 @@ impl ApprovalRuntime {
                     .retain(|_, payload| payload.scope.workspace_id() != workspace_id);
                 self.auto_scopes
                     .retain(|_, scope| scope.workspace_id() != workspace_id);
-                self.pending_cleanup
-                    .retain(|(owned_workspace, _), _| *owned_workspace != workspace_id);
+                self.pending_cleanup.remove(&workspace_id);
                 self.cleanup_permits.remove(&workspace_id);
                 self.known_scopes.remove(&workspace_id);
-                Ok(pending_before - self.pending.len() + executions)
-            }
-            (Err(cleanup), Ok(_)) => Err(cleanup),
-            (Ok(_), Err(execution)) => Err(ForgeApprovalCoordinatorError::Execution(execution)),
-            (Err(cleanup), Err(execution)) => {
-                Err(ForgeApprovalCoordinatorError::ApprovalCleanupAndExecution {
-                    cleanup: Box::new(cleanup),
-                    execution: Box::new(execution),
-                })
-            }
-        }
-    }
-
-    fn stop_activity(
-        &mut self,
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-    ) -> Result<usize, ForgeApprovalCoordinatorError> {
-        let pending_before = self.pending.len();
-        let observed_at = current_timestamp_millis()?;
-        let cleanup = match self.settle_expiry_for_workspace(workspace_id) {
-            Ok(()) => self
-                .known_scopes
-                .get(&workspace_id)
-                .cloned()
-                .map_or(Ok(0), |_| {
-                    self.cleanup_selector(
-                        workspace_id,
-                        ApprovalCleanupSelector::Activity(activity_id),
-                        observed_at,
-                    )
-                }),
-            Err(error) => Err(error),
-        };
-        let execution = self.execution.stop_activity(workspace_id, activity_id);
-        match (cleanup, execution) {
-            (Ok(_), Ok(executions)) => {
-                self.pending.retain(|_, payload| {
-                    payload.scope.workspace_id() != workspace_id
-                        || payload.record.request().activity_id() != activity_id
-                });
-                self.auto_scopes.retain(|_, scope| {
-                    scope.workspace_id() != workspace_id || scope.activity_id() != Some(activity_id)
-                });
-                self.pending_cleanup
-                    .remove(&(workspace_id, ApprovalCleanupSelector::Activity(activity_id)));
                 Ok(pending_before - self.pending.len() + executions)
             }
             (Err(cleanup), Ok(_)) => Err(cleanup),
@@ -1939,11 +1479,8 @@ impl ApprovalRuntime {
         let observed_at = current_timestamp_millis()?;
         let mut cleanup_error = self.settle_all_expiry().err();
         for scope in scopes {
-            if let Err(error) = self.cleanup_selector(
-                scope.workspace_id(),
-                ApprovalCleanupSelector::Workspace,
-                observed_at,
-            ) && cleanup_error.is_none()
+            if let Err(error) = self.cleanup_workspace(scope.workspace_id(), observed_at)
+                && cleanup_error.is_none()
             {
                 cleanup_error = Some(error);
             }

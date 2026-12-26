@@ -25,14 +25,13 @@ use forge_domain::{
     DagRevision, DagRevisionId, DagRevisionNumber, EstablishWorkspace, ExecutionActionClass,
     ExecutionArgument, ExecutionAttribution, ExecutionAuthorizationRequest, ExecutionCommandId,
     ExecutionFailureCode, ExecutionGrantId, ExecutionGrantRevision, ExecutionId, ExecutionKind,
-    ExecutionLimits, ExecutionOutputChunk, ExecutionOutputCursor, ExecutionOutputEvent,
-    ExecutionOutputLimit, ExecutionOutputRead, ExecutionOutputSequence, ExecutionOutputStream,
-    ExecutionPermissions, ExecutionProgram, ExecutionRequest, ExecutionRequestDigest,
-    ExecutionRevision, ExecutionState, ExecutionTimeoutMillis, GoalAttribution, GoalContract,
-    GoalId, GoalNodeAttribution, GoalObjective, GoalRevision, GoalStatement, LocationId,
-    LocationRevision, MarkExecutionRunning, RegisteredAgentInstance, RegisteredDagNode,
-    RegisteredGoal, RequestedExecutionPermissions, RuntimeInstanceId, TimestampMillis, WorkspaceId,
-    WorkspaceRevision, WorkspaceRoot,
+    ExecutionLimits, ExecutionOutputChunk, ExecutionOutputEvent, ExecutionOutputLimit,
+    ExecutionOutputRead, ExecutionOutputSequence, ExecutionOutputStream, ExecutionPermissions,
+    ExecutionProgram, ExecutionRequest, ExecutionRequestDigest, ExecutionRevision, ExecutionState,
+    ExecutionTimeoutMillis, GoalAttribution, GoalContract, GoalId, GoalNodeAttribution,
+    GoalObjective, GoalRevision, GoalStatement, LocationId, LocationRevision, MarkExecutionRunning,
+    RegisteredAgentInstance, RegisteredDagNode, RegisteredGoal, RequestedExecutionPermissions,
+    RuntimeInstanceId, TimestampMillis, WorkspaceId, WorkspaceRevision, WorkspaceRoot,
 };
 use forge_execution::{ExecutionSupervisorError, SupervisorStartIdentity};
 use forge_persistence::{GlobalRegistry, WorkspaceStore};
@@ -48,11 +47,10 @@ use super::{
     ExecutionLaunchKind, ExecutionStartIdentity, ExecutionWaitCompletionBridge,
     ExecutionWaitHandle, ExecutionWaitObservation, ExecutionWaitRequest, ExecutionWaitResult,
     ExecutionWaiterId, ForgeExecutionCoordinatorClient, ForgeExecutionCoordinatorError,
-    ForgeExecutionCoordinatorShutdown, JournalProgress, JournalWorkState,
-    MAX_EXECUTION_WAIT_TIMEOUT, MAX_EXECUTION_WAITERS, MAX_TERMINAL_BACKLOG, PendingExecutionWait,
-    PendingStart, PendingStartAckPhase, PendingStartOutcome, PendingTerminal,
-    ResolvedWorkspaceScope, StartAuthorizationReplayIdentity, TerminalAckPhase, TerminalStep,
-    classify_ack_readback, derive_launch_kind_parts,
+    ForgeExecutionCoordinatorShutdown, JournalProgress, JournalWorkState, MAX_EXECUTION_WAITERS,
+    MAX_TERMINAL_BACKLOG, PendingExecutionWait, PendingStart, PendingStartAckPhase,
+    PendingStartOutcome, PendingTerminal, ResolvedWorkspaceScope, StartAuthorizationReplayIdentity,
+    TerminalAckPhase, TerminalStep, classify_ack_readback, derive_launch_kind_parts,
 };
 use crate::worker::ForgeControlRequest;
 use crate::{
@@ -980,7 +978,6 @@ fn install_pending_start_command_fixture(
     };
     let owner = ActiveExecution {
         workspace_id: before.workspace_id(),
-        activity_id: before.activity_id(),
         running: before,
         identity: owner_identity,
         native_identity: Some(native_identity),
@@ -1741,10 +1738,7 @@ fn scoped_stop_waits_for_unknown_pending_start_with_missing_receipt() -> Result<
     let (mut runtime, _client) = runtime_and_client(&fixture)?;
     let (_identity, _layout, _request) =
         install_pending_start_fixture(&mut runtime, &fixture, ExecutionLaunchKind::Baseline)?;
-    let result = runtime.stop_activity_and_journal(
-        fixture.workspace.scope.workspace_id(),
-        fixture.authority.activity_id,
-    );
+    let result = runtime.stop_workspace_and_journal(fixture.workspace.scope.workspace_id());
     assert!(matches!(
         result,
         Err(ForgeExecutionCoordinatorError::JournalTimeout)
@@ -1947,8 +1941,9 @@ fn coordinator_wait_wakes_after_durable_terminal_progress() -> Result<(), Box<dy
     runtime.handle_execution_wait(request);
     assert_eq!(runtime.waiters.len(), 1);
 
-    let terminal = fixture.workspace.client.execution_fail(
-        fixture.workspace.scope.clone(),
+    let layout = WorkspaceStateLayout::inspect_existing(&fixture.workspace.workspace_root)?
+        .ok_or("wait fixture Workspace state disappeared")?;
+    let terminal = WorkspaceStore::open_existing(&layout)?.fail_execution(
         forge_domain::FailExecution::new(
             fixture.execution_id,
             fixture.running_revision,
@@ -2013,12 +2008,7 @@ fn dropped_journal_reply_after_durable_output_reconciles_and_releases_coordinato
         .join()
         .map_err(|_| "journal owner thread panicked")?;
 
-    let output = fixture.workspace.client.execution_output_read(
-        fixture.workspace.scope.clone(),
-        ExecutionOutputCursor::initial(fixture.execution_id),
-        forge_domain::MAX_EXECUTION_OUTPUT_READ_BYTES,
-        forge_domain::MAX_EXECUTION_OUTPUT_READ_EVENTS,
-    )?;
+    let (_record, output) = read_wait_fixture_store(&fixture)?;
     assert!(!output.events().is_empty());
     runtime.control = fixture.workspace.client.clone();
     let terminal_deadline = Instant::now() + Duration::from_secs(3);
@@ -2185,10 +2175,14 @@ fn scripted_dropped_output_runtime(
     let keepalive = client.sender.clone();
     let native_identity =
         SupervisorStartIdentity::capture(&layout, &request, ExecutionLaunchKind::Baseline, None)?;
-    runtime
-        .supervisor
-        .client()
-        .start_execution(layout, request)?;
+    runtime.supervisor.client().start_execution_with_identity(
+        native_identity,
+        layout,
+        request,
+        ExecutionLaunchKind::Baseline,
+        None,
+        None,
+    )?;
     if !runtime
         .supervisor
         .client()
@@ -2200,7 +2194,6 @@ fn scripted_dropped_output_runtime(
         fixture.execution_id,
         ActiveExecution {
             workspace_id: fixture.workspace.scope.workspace_id(),
-            activity_id: fixture.authority.activity_id,
             running: before,
             identity,
             native_identity: Some(native_identity),
@@ -2337,34 +2330,25 @@ fn fixture_launch_failure(fixture: &WaitFixture) -> Result<super::PendingTermina
 
 #[test]
 fn scoped_stop_confirms_launch_failure_even_without_a_child() -> Result<(), Box<dyn Error>> {
-    for activity_only in [false, true] {
-        let fixture = WaitFixture::new()?;
-        let mut runtime = runtime_for(&fixture)?;
-        runtime.launch_failure = Some(fixture_launch_failure(&fixture)?);
-        let cancelled = if activity_only {
-            runtime.stop_activity_and_journal(
-                fixture.workspace.scope.workspace_id(),
-                fixture.authority.activity_id,
-            )?
-        } else {
-            runtime.stop_workspace_and_journal(fixture.workspace.scope.workspace_id())?
-        };
-        let confirmed = runtime.launch_failure.is_none();
-        let durable = fixture
-            .workspace
-            .client
-            .execution_get(fixture.workspace.scope.clone(), fixture.execution_id)?
-            .ok_or("scoped stop execution missing")?;
-        stop_runtime(&mut runtime)?;
-        fixture.finish()?;
-        assert_eq!(cancelled, 0);
-        assert!(
-            confirmed,
-            "zero-child scoped stop dropped its matching journal wait"
-        );
-        assert_eq!(durable.state(), ExecutionState::Failed);
-        assert_eq!(durable.timestamps().updated_at(), timestamp(50)?);
-    }
+    let fixture = WaitFixture::new()?;
+    let mut runtime = runtime_for(&fixture)?;
+    runtime.launch_failure = Some(fixture_launch_failure(&fixture)?);
+    let cancelled = runtime.stop_workspace_and_journal(fixture.workspace.scope.workspace_id())?;
+    let confirmed = runtime.launch_failure.is_none();
+    let durable = fixture
+        .workspace
+        .client
+        .execution_get(fixture.workspace.scope.clone(), fixture.execution_id)?
+        .ok_or("scoped stop execution missing")?;
+    stop_runtime(&mut runtime)?;
+    fixture.finish()?;
+    assert_eq!(cancelled, 0);
+    assert!(
+        confirmed,
+        "zero-child scoped stop dropped its matching journal wait"
+    );
+    assert_eq!(durable.state(), ExecutionState::Failed);
+    assert_eq!(durable.timestamps().updated_at(), timestamp(50)?);
     Ok(())
 }
 
@@ -2373,12 +2357,11 @@ fn disabled_location_stop_phases_cancel_and_journal_real_child() -> Result<(), B
     #[derive(Clone, Copy)]
     enum StopKind {
         Workspace,
-        Activity,
         All,
     }
 
     const SCRIPT: &str = "printf 'stop-phase-ready\\n'; exec /bin/sleep 60";
-    for kind in [StopKind::Workspace, StopKind::Activity, StopKind::All] {
+    for kind in [StopKind::Workspace, StopKind::All] {
         let fixture = WaitFixture::new_with_command("/bin/sh", &["-c", SCRIPT])?;
         let mut runtime = runtime_for(&fixture)?;
         let (identity, layout, request) = install_pending_start_command_fixture(
@@ -2426,10 +2409,6 @@ fn disabled_location_stop_phases_cancel_and_journal_real_child() -> Result<(), B
             StopKind::Workspace => {
                 runtime.stop_workspace_and_journal(fixture.workspace.scope.workspace_id())
             }
-            StopKind::Activity => runtime.stop_activity_and_journal(
-                fixture.workspace.scope.workspace_id(),
-                fixture.authority.activity_id,
-            ),
             StopKind::All => runtime.stop_all_and_journal(),
         };
         assert_eq!(stop_result?, 1);
@@ -2961,16 +2940,6 @@ fn journal_progress_is_bounded_by_unique_execution_ids() {
 }
 
 #[test]
-fn wait_timeout_policy_is_explicitly_bounded() {
-    assert_eq!(
-        MAX_EXECUTION_WAIT_TIMEOUT,
-        std::time::Duration::from_secs(30)
-    );
-    assert!(std::time::Duration::from_secs(30) <= MAX_EXECUTION_WAIT_TIMEOUT);
-    assert!(std::time::Duration::from_secs(31) > MAX_EXECUTION_WAIT_TIMEOUT);
-}
-
-#[test]
 fn wait_future_registers_waker_and_is_woken_by_completion() {
     let (mut handle, completion) = standalone_wait_handle();
     let wake_count = Arc::new(AtomicU64::new(0));
@@ -3155,7 +3124,7 @@ fn handle_drop_never_blocks_when_bounded_lanes_are_full() -> Result<(), Box<dyn 
         request.state.load(Ordering::Acquire),
         EXECUTION_WAIT_CANCELLED
     );
-    runtime.handle_async_execution_wait(*request);
+    runtime.handle_execution_wait(*request);
     assert!(runtime.waiters.is_empty());
     stop_runtime(&mut runtime)?;
     fixture.finish()?;

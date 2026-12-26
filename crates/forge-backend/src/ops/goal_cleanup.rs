@@ -91,10 +91,10 @@ struct PendingBody {
 /// Parse a bounded read-only Goal inventory request.
 pub(super) fn parse_list(value: &Value) -> Result<GoalListCommand, ForgeError> {
     let body: ListBody = parse_body(value, "goal.list payload is invalid")?;
-    require_id(body.scope.workspace_id, "scope workspace id")?;
-    require_id(body.scope.locator.location_id, "scope location id")?;
+    super::require_id(body.scope.workspace_id, "scope workspace id")?;
+    super::require_id(body.scope.locator.location_id, "scope location id")?;
     let scope = decode_scope(&body.scope)?;
-    let activity_id = ActivityId::from_uuid(require_id(body.activity_id, "activity id")?);
+    let activity_id = ActivityId::from_uuid(super::require_id(body.activity_id, "activity id")?);
     let limit = GoalListLimit::new(body.limit)
         .map_err(|_| ForgeError::invalid_input("Goal list limit is invalid"))?;
     Ok(GoalListCommand {
@@ -112,7 +112,7 @@ pub(super) fn parse_delete(value: &Value) -> Result<GoalDeleteCommand, ForgeErro
         body.target.into_domain(),
         scope.workspace_id(),
         actor.activity_id(),
-        GoalId::from_uuid(require_id(body.goal_id, "goal id")?),
+        GoalId::from_uuid(super::require_id(body.goal_id, "goal id")?),
         decode_timestamp(body.goal_created_at_ms)?,
         decode_goal_revision(body.expected_goal_revision)?,
         body.expected_dag_head_revision
@@ -132,8 +132,8 @@ pub(super) fn parse_delete(value: &Value) -> Result<GoalDeleteCommand, ForgeErro
 /// does not require a live Coordinator actor or session.
 pub(super) fn parse_pending(value: &Value) -> Result<GoalDeletionPendingCommand, ForgeError> {
     let body: PendingBody = parse_body(value, "goal.delete_pending payload is invalid")?;
-    require_id(body.scope.workspace_id, "scope workspace id")?;
-    require_id(body.scope.locator.location_id, "scope location id")?;
+    super::require_id(body.scope.workspace_id, "scope workspace id")?;
+    super::require_id(body.scope.locator.location_id, "scope location id")?;
     if body.limit == 0 || body.limit > MAX_PENDING_DELETION_RESULTS {
         return Err(ForgeError::invalid_input(
             "pending Goal deletion limit is invalid",
@@ -266,13 +266,4 @@ const fn issue_json(value: GoalDeleteIssue) -> &'static str {
         GoalDeleteIssue::ArtifactConflict => "artifact_conflict",
         GoalDeleteIssue::ProductCacheUnavailable => "product_cache_unavailable",
     }
-}
-
-fn require_id(value: Uuid, label: &str) -> Result<Uuid, ForgeError> {
-    if value.is_nil() {
-        return Err(ForgeError::invalid_input(format!(
-            "{label} must not be nil"
-        )));
-    }
-    Ok(value)
 }

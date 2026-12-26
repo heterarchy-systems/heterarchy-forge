@@ -38,18 +38,6 @@ pub struct FileReadResult {
 }
 
 impl FileReadResult {
-    pub const fn scope(&self) -> &ResolvedWorkspaceScope {
-        &self.scope
-    }
-
-    pub const fn activity_id(&self) -> ActivityId {
-        self.activity_id
-    }
-
-    pub fn path(&self) -> &WorkspaceRelativePath {
-        &self.path
-    }
-
     pub const fn read(&self) -> &ConfinedFileRead {
         &self.read
     }
@@ -182,9 +170,9 @@ pub(crate) fn map_diff_artifact_error(error: DiffArtifactStoreError) -> ControlE
             | ConfinedFilesystemError::CommittedPathChanged => {
                 ControlErrorCode::WorkspaceRootConflict
             }
-            ConfinedFilesystemError::FileTooLarge { .. }
-            | ConfinedFilesystemError::WriteTooLarge { .. }
-            | ConfinedFilesystemError::LockBusy => ControlErrorCode::FileCapacityExceeded,
+            ConfinedFilesystemError::FileTooLarge { .. } | ConfinedFilesystemError::LockBusy => {
+                ControlErrorCode::FileCapacityExceeded
+            }
             _ => ControlErrorCode::PersistenceFailure,
         },
         DiffArtifactStoreError::DirectoryPathChanged => ControlErrorCode::WorkspaceRootConflict,
@@ -251,15 +239,13 @@ pub(crate) fn map_filesystem_error(error: ConfinedFilesystemError) -> ControlErr
         ConfinedFilesystemError::ProtectedPath
         | ConfinedFilesystemError::InvalidPath
         | ConfinedFilesystemError::TooManyComponents
-        | ConfinedFilesystemError::GeneratedPath
         | ConfinedFilesystemError::SymlinkRejected
         | ConfinedFilesystemError::NonDirectoryAncestor
         | ConfinedFilesystemError::NonRegularLeaf
         | ConfinedFilesystemError::HardlinkRejected => ControlErrorCode::FilePathDenied,
         ConfinedFilesystemError::InvalidPathKind { .. } => ControlErrorCode::InvalidPathKind,
         ConfinedFilesystemError::NotFound => ControlErrorCode::FileNotFound,
-        ConfinedFilesystemError::PathConflict
-        | ConfinedFilesystemError::StaleWrite
+        ConfinedFilesystemError::StaleWrite
         | ConfinedFilesystemError::PathChanged
         | ConfinedFilesystemError::CommittedPathChanged
         | ConfinedFilesystemError::CommittedObservationFailed
@@ -267,16 +253,12 @@ pub(crate) fn map_filesystem_error(error: ConfinedFilesystemError) -> ControlErr
         ConfinedFilesystemError::FileTooLarge { .. }
         | ConfinedFilesystemError::StateRemovalTooLarge { .. }
         | ConfinedFilesystemError::StateRemovalTooDeep { .. }
-        | ConfinedFilesystemError::WriteTooLarge { .. }
-        | ConfinedFilesystemError::LockBusy
-        | ConfinedFilesystemError::OutputTooLarge { .. } => ControlErrorCode::FileCapacityExceeded,
+        | ConfinedFilesystemError::LockBusy => ControlErrorCode::FileCapacityExceeded,
         ConfinedFilesystemError::WorkspaceUnavailable
         | ConfinedFilesystemError::WorkspaceRootTooDeep => ControlErrorCode::WorkspaceRootConflict,
-        ConfinedFilesystemError::InvalidPayload
-        | ConfinedFilesystemError::AtomicCreateUnsupported
-        | ConfinedFilesystemError::AtomicMoveUnsupported
-        | ConfinedFilesystemError::Syscall { .. }
-        | ConfinedFilesystemError::StdIo { .. } => ControlErrorCode::PersistenceFailure,
+        ConfinedFilesystemError::Syscall { .. } | ConfinedFilesystemError::StdIo { .. } => {
+            ControlErrorCode::PersistenceFailure
+        }
     };
     let details = match &error {
         ConfinedFilesystemError::InvalidPathKind { expected, actual } => {
@@ -291,7 +273,6 @@ pub(crate) fn map_filesystem_error(error: ConfinedFilesystemError) -> ControlErr
 }
 
 #[cfg(test)]
-#[path = "source_write_test_support.rs"]
 pub(crate) mod source_write_test_support;
 
 #[cfg(test)]

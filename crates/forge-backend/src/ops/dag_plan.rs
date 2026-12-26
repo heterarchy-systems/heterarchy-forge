@@ -10,10 +10,10 @@ use std::path::PathBuf;
 use forge_control::{AgentDagPlanCommitRequest, DagPlanReadbackRequest, ForgeControlClient};
 use forge_domain::{
     ActivityCoordinatorActor, AgentDagDraft, AgentDagDraftDigest, AgentDagPlanRequest,
-    AgentDagPlanRequestId, AgentWorkUpdateId, AgentWorkUpdateSequence, AuthenticatedPrincipal,
-    DagAcceptanceCriterion, DagEdge, DagHeadRevision, DagLineageKind, DagNodeDefinition, DagNodeId,
-    DagNodeLifecycle, DagNodeLineage, DagNodeObjective, DagNodeOrdinal, DagNodeRevision,
-    DagNodeTitle, DagNodeVerificationDeclaration, DagRevision, DagRevisionId, DagRevisionNumber,
+    AgentDagPlanRequestId, AgentWorkUpdateId, AgentWorkUpdateSequence, DagAcceptanceCriterion,
+    DagEdge, DagHeadRevision, DagLineageKind, DagNodeDefinition, DagNodeId, DagNodeLifecycle,
+    DagNodeLineage, DagNodeObjective, DagNodeOrdinal, DagNodeRevision, DagNodeTitle,
+    DagNodeVerificationDeclaration, DagRevision, DagRevisionId, DagRevisionNumber,
     ExecutionCommandId, GoalAttribution, GoalId, GoalRevision, RegisteredDagNode, TimestampMillis,
     WorkspaceRelativePath,
 };
@@ -23,7 +23,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::planning::{PlanningAuthorityDto, decode_authority};
-use super::{ScopeDto, decode_dag_revision, decode_goal_revision, decode_timestamp, parse_body};
+use super::{
+    ScopeDto, decode_dag_revision, decode_goal_revision, decode_timestamp, parse_body, require_id,
+};
 use crate::error::ForgeError;
 
 #[derive(Debug, Deserialize)]
@@ -543,30 +545,9 @@ fn actor_json(value: ActivityCoordinatorActor) -> Value {
         "activity_id": value.activity_id().into_uuid(),
         "agent_id": value.agent_id().into_uuid(),
         "expected_coordinator_revision": value.expected_revision().get(),
-        "principal": principal_json(value.principal()),
+        "principal": super::encode_principal_json(value.principal()),
         "session_id": value.session_id().into_uuid(),
     })
-}
-
-fn principal_json(value: AuthenticatedPrincipal) -> Value {
-    match value {
-        AuthenticatedPrincipal::TrustedStdio => json!({ "kind": "trusted_stdio" }),
-        AuthenticatedPrincipal::DirectToken(id) => {
-            json!({ "kind": "direct_token", "token_id": id.into_uuid() })
-        }
-        AuthenticatedPrincipal::OAuthGrant(id) => {
-            json!({ "kind": "oauth_grant", "grant_id": id.into_uuid() })
-        }
-    }
-}
-
-fn require_id(value: Uuid, label: &str) -> Result<Uuid, ForgeError> {
-    if value.is_nil() {
-        return Err(ForgeError::invalid_input(format!(
-            "{label} must not be nil"
-        )));
-    }
-    Ok(value)
 }
 
 #[cfg(test)]

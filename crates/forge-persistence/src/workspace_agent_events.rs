@@ -1433,26 +1433,12 @@ pub enum AgentEventStoreError {
     },
     #[error("Agent event integer value overflowed")]
     IntegerOverflow,
-    #[error("Unresolved legacy Agent {0} has no session binding")]
-    UnresolvedLegacy(AgentInstanceId),
     #[error("Activity {0} was not found")]
     ActivityNotFound(ActivityId),
-    #[error("Agent inbox receipt is missing")]
-    ReceiptMissing,
-    #[error("Agent inbox receipt revision conflicts")]
-    ReceiptRevisionConflict,
     #[error("Agent presence row is missing for {0}")]
     PresenceMissing(AgentInstanceId),
     #[error("Agent presence identity conflicts")]
     PresenceIdentityConflict,
-    #[error("Agent presence revision conflicts")]
-    PresenceRevisionConflict,
-    #[error("Agent {0} is detached and cannot touch presence")]
-    PresenceDetached(AgentInstanceId),
-    #[error("Agent {0} is detached and cannot acknowledge inbox receipts")]
-    RecipientDetached(AgentInstanceId),
-    #[error("Agent presence timestamp precedes the stored observation")]
-    TimestampOrder,
     #[error("Agent Goal/DAG/head observation is stale")]
     CoordinationStale,
 }
@@ -1479,7 +1465,6 @@ mod tests {
             AgentEventId::for_transition(first, revision, AgentEventKind::Left),
             AgentEventId::for_transition(adjacent, revision, AgentEventKind::Joined)
         );
-        assert_ne!(joined, AgentEventId::for_handoff_completed(joined));
     }
 
     #[test]

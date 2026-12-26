@@ -2043,10 +2043,6 @@ fn assert_offer_submit_offer_fact_order(facts: &[crate::EffectFactOutboxEntry]) 
     ));
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "One regression proves offer and claim survival while the submit transaction rolls back."
-)]
 #[test]
 fn submit_fact_append_failure_rolls_back_assignment_and_sources()
 -> Result<(), Box<dyn std::error::Error>> {

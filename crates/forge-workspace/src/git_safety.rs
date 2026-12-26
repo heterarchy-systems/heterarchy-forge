@@ -1058,17 +1058,6 @@ mod tests {
     }
 
     #[test]
-    fn forge_git_program_is_pinned_to_the_platform_binary() {
-        #[cfg(target_os = "linux")]
-        assert_eq!(FORGE_GIT_PROGRAM, "/usr/bin/git");
-        #[cfg(not(target_os = "linux"))]
-        assert_eq!(
-            FORGE_GIT_PROGRAM,
-            "/Library/Developer/CommandLineTools/usr/bin/git"
-        );
-    }
-
-    #[test]
     fn bounded_git_capture_kills_and_reaps_a_hanging_child()
     -> Result<(), Box<dyn std::error::Error>> {
         if nested_sandbox_process_tests_are_unavailable() {

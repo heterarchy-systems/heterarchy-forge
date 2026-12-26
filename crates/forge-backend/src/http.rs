@@ -794,7 +794,7 @@ async fn events_stream(
             query_source.as_ref(),
             &scope,
             cursor,
-            frames,
+            &frames,
             poll_interval,
             &exit,
         )

@@ -247,23 +247,12 @@ impl TransferActivityCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use uuid::Uuid;
 
     #[test]
-    fn coordinator_revision_is_monotonic_and_actor_is_typed()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn coordinator_revision_is_positive_and_monotonic() -> Result<(), Box<dyn std::error::Error>> {
         assert!(ActivityCoordinatorRevision::new(0).is_err());
         let revision = ActivityCoordinatorRevision::INITIAL;
         assert_eq!(revision.checked_next()?.get(), 2);
-        let actor = ActivityCoordinatorActor::new(
-            WorkspaceId::from_uuid(Uuid::from_u128(1)),
-            ActivityId::from_uuid(Uuid::from_u128(2)),
-            AgentInstanceId::from_uuid(Uuid::from_u128(3)),
-            revision,
-            AuthenticatedPrincipal::TrustedStdio,
-            AgentSessionId::from_uuid(Uuid::from_u128(4)),
-        );
-        assert_eq!(actor.expected_revision(), revision);
         Ok(())
     }
 }

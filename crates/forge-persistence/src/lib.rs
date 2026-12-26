@@ -111,10 +111,7 @@ pub use workspace_dag_node_candidates::{
     DagNodeCandidateAcceptanceState, DagNodeCandidateRecord, DagNodeCandidateStoreError,
     DagNodeCandidateVerificationBinding, DagNodeCandidateWrite,
 };
-pub use workspace_dag_node_evidence::{
-    DagNodeEvidenceCursor, DagNodeEvidenceEntry, DagNodeEvidenceError, DagNodeEvidencePage,
-    DagNodeEvidenceScope, MAX_DAG_NODE_EVIDENCE_PAGE_SIZE,
-};
+pub use workspace_dag_node_evidence::{DagNodeEvidenceError, DagNodeEvidenceScope};
 pub use workspace_dag_node_receipts::{
     DagNodeCompletionHandoff, DagNodeCompletionReceipt, DagNodeCompletionReceiptState,
     DagNodeCompletionReceiptStoreError, DagNodeCompletionReceiptWrite,

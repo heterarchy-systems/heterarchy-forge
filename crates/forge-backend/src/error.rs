@@ -1,10 +1,7 @@
 //! Typed error envelope mapping.
 //!
-//! The mapping table is derived from the live forge-control typed error codes
-//! (`ControlErrorCode` + `ControlErrorView`) and client-side admission errors
-//! (`ControlClientError`). Unknown or unmapped failures collapse to
-//! `FORGE_UNAVAILABLE` with the internal category; they never panic and never
-//! expose adapter internals.
+//! Unmapped control failures collapse to `FORGE_UNAVAILABLE` with the internal
+//! category; they never panic and never expose adapter internals.
 
 use forge_control::{ControlClientError, ControlErrorCode, ControlErrorView};
 use serde::Serialize;
@@ -403,10 +400,6 @@ impl ReadbackHint {
             grant_id,
         }
     }
-
-    pub const fn writer_lease(writer_lease_id: Uuid) -> Self {
-        Self::WriterLease { writer_lease_id }
-    }
 }
 
 fn hex_digest(bytes: &[u8; 32]) -> String {
@@ -659,10 +652,6 @@ impl ForgeError {
 
     pub fn recovery_action(&self) -> &str {
         &self.recovery_action
-    }
-
-    pub fn recovery_hint(&self) -> &str {
-        &self.recovery_hint
     }
 
     pub fn readback(&self) -> Option<&ReadbackHint> {

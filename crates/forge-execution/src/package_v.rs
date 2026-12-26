@@ -1,10 +1,7 @@
-//! Rust-native structural verification for the sealed `PackageV1` command.
+//! Offline structural verification for the sealed `PackageV1` command.
 //!
-//! `PackageV` is deliberately a small, offline validator.  It reads only the
-//! published verification snapshot supplied by Forge (or the equivalent
-//! read-only process root), checks the manifest and declared artifact bytes,
-//! and emits one bounded JSON result.  It never fetches citations, executes a
-//! research tool, opens SQLite, or makes a profitability claim.
+//! It reads only the published verification snapshot, checks the manifest and
+//! declared artifact bytes, and emits one bounded JSON result.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -12,10 +9,7 @@ use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 
-use forge_domain::WorkspaceRelativePath;
-use forge_workspace::{PublishedVerificationInput, VerificationInputError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -47,7 +41,6 @@ const PACKAGE_V_MAX_URL_BYTES: usize = 2_048;
 const PACKAGE_V_MAX_ERRORS: usize = 32;
 const PACKAGE_V_MAX_ERROR_BYTES: usize = 512;
 const PACKAGE_V_MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
-static NO_CANCELLATION: AtomicBool = AtomicBool::new(false);
 
 /// The process-local identity of the current `forge-backend` executable.
 ///
@@ -110,16 +103,8 @@ impl PackageVExecutableCapability {
         Ok(())
     }
 
-    pub const fn contract_version(&self) -> u32 {
-        self.contract_version
-    }
-
     pub fn path(&self) -> &Path {
         &self.path
-    }
-
-    pub const fn sha256(&self) -> &[u8; 32] {
-        &self.sha256
     }
 
     /// Stable bytes for the command catalog fingerprint.  The bytes include
@@ -278,8 +263,6 @@ impl PackageVResult {
 pub enum PackageVValidationError {
     #[error("PackageV manifest is missing or unreadable")]
     ManifestRead(#[source] std::io::Error),
-    #[error("PackageV snapshot file could not be read")]
-    SnapshotRead(#[source] VerificationInputError),
     #[error("PackageV manifest is not valid UTF-8")]
     ManifestUtf8(#[source] std::str::Utf8Error),
     #[error("PackageV manifest JSON is invalid")]
@@ -379,33 +362,6 @@ struct Citation {
     retrieval_time: Option<String>,
     #[serde(rename = "sourceClass")]
     source_class: String,
-}
-
-/// Validate a `PackageV1` manifest and artifacts from Forge's published input.
-pub fn validate_published_input(
-    input: &PublishedVerificationInput,
-) -> Result<PackageVResult, PackageVValidationError> {
-    let manifest_path = WorkspaceRelativePath::new(PathBuf::from(PACKAGE_V_MANIFEST_NAME))
-        .map_err(|_| PackageVValidationError::InvalidRoot)?;
-    let manifest = input
-        .read_execution_file(&manifest_path, &NO_CANCELLATION)
-        .map_err(PackageVValidationError::SnapshotRead)?;
-    let manifest = bounded_manifest(manifest)?;
-    let parsed = parse_manifest(&manifest)?;
-    let mut files = BTreeMap::new();
-    let names = declared_paths(&parsed).map_err(|()| PackageVValidationError::InvalidRoot)?;
-    for path in names {
-        if path == PACKAGE_V_MANIFEST_NAME {
-            continue;
-        }
-        let relative = WorkspaceRelativePath::new(PathBuf::from(&path))
-            .map_err(|_| PackageVValidationError::InvalidRoot)?;
-        let bytes = input
-            .read_execution_file(&relative, &NO_CANCELLATION)
-            .map_err(PackageVValidationError::SnapshotRead)?;
-        let _previous = files.insert(path, bytes);
-    }
-    validate_package_bytes(&manifest, &files)
 }
 
 /// Validate a `PackageV1` package rooted at the process's read-only snapshot.
@@ -927,12 +883,9 @@ fn hex(bytes: &[u8; 32]) -> String {
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
     use uuid::Uuid;
-
-    const HASH_MEASURE_INPUT_ENV: &str = "FORGE_PACKAGE_V_HASH_MEASURE_INPUT";
-    const HASH_MEASURE_EXPECTED_SHA_ENV: &str = "FORGE_PACKAGE_V_HASH_MEASURE_EXPECTED_SHA256";
 
     fn configured_tempdir() -> Result<PathBuf, Box<dyn std::error::Error>> {
         let configured = std::env::var_os("TMPDIR").ok_or("TMPDIR must be configured")?;
@@ -1093,73 +1046,6 @@ mod tests {
         ));
 
         fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    #[ignore = "informational hash timing; requires an explicit SSD test input"]
-    fn ssd_backend_hash_measurement_is_read_only_and_informational()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let input = std::env::var_os(HASH_MEASURE_INPUT_ENV)
-            .map(PathBuf::from)
-            .ok_or("FORGE_PACKAGE_V_HASH_MEASURE_INPUT must be configured")?;
-        let expected_sha = std::env::var(HASH_MEASURE_EXPECTED_SHA_ENV)
-            .map_err(|_| "FORGE_PACKAGE_V_HASH_MEASURE_EXPECTED_SHA256 must be configured")?;
-        if expected_sha.len() != 64 || !expected_sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(
-                "expected measurement SHA-256 must contain 64 hexadecimal characters".into(),
-            );
-        }
-        if !input.is_absolute() {
-            return Err("hash measurement input must be absolute".into());
-        }
-        let temporary_base = configured_tempdir()?;
-        let before = fs::symlink_metadata(&input)?;
-        if before.file_type().is_symlink()
-            || !before.is_file()
-            || before.nlink() != 1
-            || before.mode() & 0o111 == 0
-            || before.mode() & 0o222 != 0
-        {
-            return Err("hash measurement input must be a read-only executable file".into());
-        }
-        let canonical = fs::canonicalize(&input)?;
-        if canonical != input || !canonical.starts_with(&temporary_base) {
-            return Err(
-                "hash measurement input must be canonical and under configured TMPDIR".into(),
-            );
-        }
-        let byte_count = before.len();
-
-        for iteration in 1..=2 {
-            let prepare_started = Instant::now();
-            let capability = PackageVExecutableCapability::prepare_at(&canonical)?;
-            let prepare_micros = prepare_started.elapsed().as_micros();
-            assert!(
-                hex(capability.sha256()) == expected_sha,
-                "measured executable SHA-256 did not match the captured input"
-            );
-
-            let revalidate_started = Instant::now();
-            capability.revalidate()?;
-            let revalidate_micros = revalidate_started.elapsed().as_micros();
-
-            assert!(capability.path() == canonical, "measurement path changed");
-            eprintln!(
-                "PackageV hash measurement iteration={iteration} bytes={byte_count} prepare_micros={prepare_micros} revalidate_micros={revalidate_micros}"
-            );
-        }
-
-        let after = fs::symlink_metadata(&canonical)?;
-        assert_eq!(before.dev(), after.dev(), "measurement device changed");
-        assert_eq!(before.ino(), after.ino(), "measurement inode changed");
-        assert_eq!(before.len(), after.len(), "measurement length changed");
-        assert_eq!(before.mode(), after.mode(), "measurement mode changed");
-        assert_eq!(
-            before.nlink(),
-            after.nlink(),
-            "measurement link count changed"
-        );
         Ok(())
     }
 }

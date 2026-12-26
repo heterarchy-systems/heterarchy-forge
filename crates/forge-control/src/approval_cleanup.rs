@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use forge_domain::{ActivityId, ExecutionListLimit, TimestampMillis};
+use forge_domain::{ExecutionListLimit, TimestampMillis};
 use forge_persistence::{
     ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId,
     ApprovalCleanupMode as PersistenceCleanupMode, ApprovalCleanupPlan as PersistenceCleanupPlan,
@@ -45,32 +45,6 @@ impl fmt::Debug for ApprovalCleanupOwner {
     }
 }
 
-/// Exact administrative cleanup selector. A Workspace permit may narrow to an
-/// Activity; an Activity permit can never expand to Workspace scope.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum ApprovalCleanupSelector {
-    Workspace,
-    Activity(ActivityId),
-}
-
-impl ApprovalCleanupSelector {
-    fn is_subset_of(self, permit: Self) -> bool {
-        match (permit, self) {
-            (Self::Workspace, Self::Workspace | Self::Activity(_)) => true,
-            (Self::Activity(expected), Self::Activity(actual)) => expected == actual,
-            (Self::Activity(_), Self::Workspace) => false,
-        }
-    }
-
-    const fn persistence(self) -> PersistenceCleanupSelector {
-        match self {
-            Self::Workspace => PersistenceCleanupSelector::Workspace,
-            Self::Activity(activity_id) => PersistenceCleanupSelector::Activity(activity_id),
-        }
-    }
-}
-
 /// Cleanup-only purpose fence. There is intentionally no constructor for
 /// approval/grant/session issuance or renewal through this authority.
 #[must_use]
@@ -86,7 +60,6 @@ pub(crate) enum ApprovalCleanupPurpose {
 pub(crate) struct ApprovalCleanupPermit {
     owner: ApprovalCleanupOwner,
     scope: ResolvedWorkspaceScope,
-    selector: ApprovalCleanupSelector,
     purpose: ApprovalCleanupPurpose,
     layout: ExistingWorkspaceStateLayout,
     binding: WorkspaceJournalBinding,
@@ -99,7 +72,6 @@ impl fmt::Debug for ApprovalCleanupPermit {
             .field("owner", &self.owner)
             .field("workspace_id", &self.scope.workspace_id())
             .field("workspace_revision", &self.scope.workspace_revision())
-            .field("selector", &self.selector)
             .field("purpose", &self.purpose)
             .finish_non_exhaustive()
     }
@@ -109,14 +81,12 @@ impl ApprovalCleanupPermit {
     fn new(
         owner: ApprovalCleanupOwner,
         scope: ResolvedWorkspaceScope,
-        selector: ApprovalCleanupSelector,
         layout: ExistingWorkspaceStateLayout,
         binding: WorkspaceJournalBinding,
     ) -> Self {
         Self {
             owner,
             scope,
-            selector,
             purpose: ApprovalCleanupPurpose::AuthorityCancellation,
             layout,
             binding,
@@ -138,20 +108,14 @@ impl ApprovalCleanupPermit {
     fn validate_prepare(
         &self,
         owner: ApprovalCleanupOwner,
-        selector: ApprovalCleanupSelector,
-        observed_at: TimestampMillis,
         limit: ExecutionListLimit,
     ) -> Result<(), ControlError> {
         self.ensure_owner(owner)?;
-        if !selector.is_subset_of(self.selector) {
-            return Err(ControlError::new(ControlErrorCode::ApprovalConflict));
-        }
         if usize::from(limit.get()) > MAX_APPROVAL_CLEANUP_FAMILY_ROWS
             || u32::from(limit.get()) > MAX_APPROVAL_CLEANUP_ROWS
         {
             return Err(ControlError::new(ControlErrorCode::InvalidInput));
         }
-        let _ = observed_at;
         Ok(())
     }
 
@@ -189,7 +153,6 @@ impl ApprovalCleanupPermit {
 pub(crate) struct ApprovalCleanupPlan {
     owner: ApprovalCleanupOwner,
     permit: ApprovalCleanupPermit,
-    selector: ApprovalCleanupSelector,
     observed_at: TimestampMillis,
     limit: ExecutionListLimit,
     persistence: PersistenceCleanupPlan,
@@ -201,7 +164,6 @@ impl fmt::Debug for ApprovalCleanupPlan {
             .debug_struct("ApprovalCleanupPlan")
             .field("owner", &self.owner)
             .field("workspace_id", &self.permit.scope.workspace_id())
-            .field("selector", &self.selector)
             .field("observed_at", &self.observed_at)
             .field("limit", &self.limit)
             .finish_non_exhaustive()
@@ -225,14 +187,14 @@ impl ApprovalCleanupPlan {
             self.permit.layout(),
             self.permit.binding(),
         )?;
-        if self.owner != owner || !self.selector.is_subset_of(self.permit.selector) {
+        if self.owner != owner {
             return Err(ControlError::new(
                 ControlErrorCode::ExecutionProvenanceConflict,
             ));
         }
         let persistence = self.persistence();
         if persistence.workspace_id() != self.permit.scope.workspace_id()
-            || persistence.selector() != self.selector.persistence()
+            || persistence.selector() != PersistenceCleanupSelector::Workspace
             || persistence.mode() != PersistenceCleanupMode::AuthorityCancellation
             || persistence.observed_at() != self.observed_at
         {
@@ -280,7 +242,6 @@ impl ForgeControl {
         &self,
         owner: ApprovalCleanupOwner,
         scope: ResolvedWorkspaceScope,
-        selector: ApprovalCleanupSelector,
     ) -> Result<ApprovalCleanupPermit, ControlError> {
         let (fresh_scope, layout, store) = self.open_resolved_workspace_with_layout(
             scope.locator().location_id(),
@@ -293,31 +254,27 @@ impl ForgeControl {
             ));
         }
         let binding = store.journal_binding().map_err(map_activity_store_error)?;
-        Ok(ApprovalCleanupPermit::new(
-            owner, scope, selector, layout, binding,
-        ))
+        Ok(ApprovalCleanupPermit::new(owner, scope, layout, binding))
     }
 
     pub(crate) fn prepare_approval_cleanup_plan(
         permit: &ApprovalCleanupPermit,
         owner: ApprovalCleanupOwner,
-        selector: ApprovalCleanupSelector,
         observed_at: TimestampMillis,
         limit: ExecutionListLimit,
     ) -> Result<ApprovalCleanupPlan, ControlError> {
-        permit.validate_prepare(owner, selector, observed_at, limit)?;
+        permit.validate_prepare(owner, limit)?;
         let store = forge_persistence::WorkspaceStore::open_existing_journal(
             permit.layout(),
             permit.binding(),
         )
         .map_err(map_activity_store_error)?;
         let persistence = store
-            .prepare_approval_cleanup(selector.persistence(), observed_at, limit)
+            .prepare_approval_cleanup(PersistenceCleanupSelector::Workspace, observed_at, limit)
             .map_err(map_activity_store_error)?;
         Ok(ApprovalCleanupPlan {
             owner,
             permit: permit.clone(),
-            selector,
             observed_at,
             limit,
             persistence,
@@ -383,9 +340,7 @@ mod tests {
     use forge_workspace::{LocationService, WorkspaceStateLayout};
     use uuid::Uuid;
 
-    use super::{
-        ApprovalCleanupOwner, ApprovalCleanupReadback, ApprovalCleanupSelector, ForgeControl,
-    };
+    use super::{ApprovalCleanupOwner, ApprovalCleanupReadback, ForgeControl};
     use crate::error::ControlErrorCode;
     use crate::service::ResolvedWorkspaceScope;
 
@@ -396,7 +351,6 @@ mod tests {
         workspace_root: PathBuf,
         location_id: LocationId,
         scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
         control: ForgeControl,
     }
 
@@ -456,7 +410,6 @@ mod tests {
                 workspace_root,
                 location_id,
                 scope,
-                activity_id,
                 control,
             })
         }
@@ -478,15 +431,12 @@ mod tests {
         let fixture = CleanupFixture::new()?;
         let owner = ApprovalCleanupOwner::new();
         let foreign_owner = ApprovalCleanupOwner::new();
-        let permit = fixture.control.mint_approval_cleanup_permit(
-            owner,
-            fixture.scope.clone(),
-            ApprovalCleanupSelector::Workspace,
-        )?;
+        let permit = fixture
+            .control
+            .mint_approval_cleanup_permit(owner, fixture.scope.clone())?;
         let error = ForgeControl::prepare_approval_cleanup_plan(
             &permit,
             foreign_owner,
-            ApprovalCleanupSelector::Workspace,
             TimestampMillis::new(5)?,
             ExecutionListLimit::DEFAULT,
         );
@@ -498,53 +448,13 @@ mod tests {
     }
 
     #[test]
-    fn approval_cleanup_allows_activity_narrowing_and_rejects_workspace_broadening()
-    -> Result<(), Box<dyn Error>> {
-        let fixture = CleanupFixture::new()?;
-        let owner = ApprovalCleanupOwner::new();
-        let workspace_permit = fixture.control.mint_approval_cleanup_permit(
-            owner,
-            fixture.scope.clone(),
-            ApprovalCleanupSelector::Workspace,
-        )?;
-        let narrowed = ForgeControl::prepare_approval_cleanup_plan(
-            &workspace_permit,
-            owner,
-            ApprovalCleanupSelector::Activity(fixture.activity_id),
-            TimestampMillis::new(5)?,
-            ExecutionListLimit::DEFAULT,
-        )?;
-        assert_eq!(
-            narrowed.selector,
-            ApprovalCleanupSelector::Activity(fixture.activity_id)
-        );
-
-        let activity_permit = fixture.control.mint_approval_cleanup_permit(
-            owner,
-            fixture.scope.clone(),
-            ApprovalCleanupSelector::Activity(fixture.activity_id),
-        )?;
-        let error = ForgeControl::prepare_approval_cleanup_plan(
-            &activity_permit,
-            owner,
-            ApprovalCleanupSelector::Workspace,
-            TimestampMillis::new(6)?,
-            ExecutionListLimit::DEFAULT,
-        );
-        assert_eq!(error_code(error), Some(ControlErrorCode::ApprovalConflict));
-        fixture.finish()
-    }
-
-    #[test]
     fn approval_cleanup_rejects_captured_physical_binding_replacement() -> Result<(), Box<dyn Error>>
     {
         let fixture = CleanupFixture::new()?;
         let owner = ApprovalCleanupOwner::new();
-        let permit = fixture.control.mint_approval_cleanup_permit(
-            owner,
-            fixture.scope.clone(),
-            ApprovalCleanupSelector::Workspace,
-        )?;
+        let permit = fixture
+            .control
+            .mint_approval_cleanup_permit(owner, fixture.scope.clone())?;
         let state_root = fixture.workspace_root.join(".heterarchy-forge");
         let moved_state_root = fixture.workspace_root.join(".heterarchy-forge-original");
         fs::rename(&state_root, &moved_state_root)?;
@@ -552,7 +462,6 @@ mod tests {
         let result = ForgeControl::prepare_approval_cleanup_plan(
             &permit,
             owner,
-            ApprovalCleanupSelector::Workspace,
             TimestampMillis::new(5)?,
             ExecutionListLimit::DEFAULT,
         );
@@ -567,11 +476,9 @@ mod tests {
     -> Result<(), Box<dyn Error>> {
         let mut fixture = CleanupFixture::new()?;
         let owner = ApprovalCleanupOwner::new();
-        let permit = fixture.control.mint_approval_cleanup_permit(
-            owner,
-            fixture.scope.clone(),
-            ApprovalCleanupSelector::Workspace,
-        )?;
+        let permit = fixture
+            .control
+            .mint_approval_cleanup_permit(owner, fixture.scope.clone())?;
         fixture.control.set_location_state(&SetLocationState::new(
             fixture.location_id,
             LocationRevision::INITIAL,
@@ -592,18 +499,13 @@ mod tests {
         assert!(
             fixture
                 .control
-                .mint_approval_cleanup_permit(
-                    ApprovalCleanupOwner::new(),
-                    fixture.scope.clone(),
-                    ApprovalCleanupSelector::Workspace,
-                )
+                .mint_approval_cleanup_permit(ApprovalCleanupOwner::new(), fixture.scope.clone(),)
                 .is_err()
         );
 
         let plan = ForgeControl::prepare_approval_cleanup_plan(
             &permit,
             owner,
-            ApprovalCleanupSelector::Workspace,
             TimestampMillis::new(6)?,
             ExecutionListLimit::DEFAULT,
         )?;

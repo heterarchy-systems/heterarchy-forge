@@ -74,19 +74,6 @@ impl Reply {
     }
 }
 
-/// Serialized semantic event payload delivered on the page endpoint and over
-/// SSE. The SSE event id is the durable sequence.
-#[must_use]
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct SemanticEventDto {
-    pub sequence: u64,
-    pub kind: String,
-    pub revision: i64,
-    pub observed_at_ms: i64,
-    pub digest: String,
-    pub subjects: serde_json::Value,
-}
-
 /// Terminal in-stream hint emitted before a slow-consumer disconnect or a
 /// stream-level failure. Cursor-neutral: it carries no event id.
 #[must_use]

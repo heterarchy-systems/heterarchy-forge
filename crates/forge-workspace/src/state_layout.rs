@@ -67,12 +67,9 @@ pub struct WorkspaceStateLayout {
 
 /// Read-only view of an already initialized Workspace state root.
 ///
-/// Unlike [`WorkspaceStateLayout::initialize`], inspection never creates a
-/// directory or file, never opens a database, and never asks Git to update or
-/// verify an exclude rule.  The view is therefore suitable for discovery/list
-/// operations where observing a candidate must not turn it into a selected
-/// Workspace.  Callers must still revalidate the root before granting an
-/// effect; this value is an observation, not a capability.
+/// Unlike [`WorkspaceStateLayout::initialize`], inspection creates nothing, opens
+/// no database and runs no Git command. Callers must still revalidate the root
+/// before granting an effect: this value is an observation, not a capability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExistingWorkspaceStateLayout {
     workspace_root: PathBuf,
@@ -201,13 +198,6 @@ impl WorkspaceStateLayout {
         self.state_root.join("state.sqlite3")
     }
 
-    /// Fixed per-workspace canonical verification worktree slot directory under
-    /// Forge-owned state. Keeping verification at one stable path per workspace
-    /// preserves Cargo/proc-macro path-sensitive build cache reuse across runs.
-    pub fn canonical_verification_worktree_dir(&self) -> PathBuf {
-        self.state_root.join("verification-worktree")
-    }
-
     /// Observe the canonical Workspace directory's stable v2 fingerprint bound
     /// to its persistent volume identity and directory inode.
     ///
@@ -289,13 +279,6 @@ impl ExistingWorkspaceStateLayout {
 
     pub fn database_path(&self) -> PathBuf {
         self.state_root.join("state.sqlite3")
-    }
-
-    /// Fixed per-workspace canonical verification worktree slot directory under
-    /// Forge-owned state. Keeping verification at one stable path per workspace
-    /// preserves Cargo/proc-macro path-sensitive build cache reuse across runs.
-    pub fn canonical_verification_worktree_dir(&self) -> PathBuf {
-        self.state_root.join("verification-worktree")
     }
 
     pub fn diffs(&self) -> &Path {

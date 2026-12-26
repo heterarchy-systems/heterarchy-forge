@@ -186,11 +186,6 @@ impl AgentBindingRejectionRequest {
     pub const fn observed_at(&self) -> TimestampMillis {
         self.observed_at
     }
-
-    pub const fn with_observed_at(mut self, observed_at: TimestampMillis) -> Self {
-        self.observed_at = observed_at;
-        self
-    }
 }
 
 #[must_use]

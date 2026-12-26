@@ -162,10 +162,6 @@ impl ControlErrorCode {
 
     /// Redacted, stable human-readable summary.  It intentionally contains no
     /// path, SQL, UUID, or adapter-provided text.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "One arm per stable code keeps the redaction table reviewable."
-    )]
     pub const fn summary(self) -> &'static str {
         match self {
             Self::InvalidInput => "control input was invalid",

@@ -98,7 +98,7 @@ impl ForgeControl {
         request: &AgentAssignmentMutationRequest,
         admitted_at: TimestampMillis,
     ) -> Result<RegisteredAgentAssignment, ControlError> {
-        let (scope, mut store) = self.open_assignment_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         self.authenticate_assignment_mutation(&scope, &store, &request.mutation)?;
         let result = match &request.mutation {
             AgentAssignmentMutation::Offer(command) => {
@@ -125,7 +125,7 @@ impl ForgeControl {
             }
         }
         .map_err(map_assignment_store_error)?;
-        self.confirm_assignment_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
     }
 
@@ -145,7 +145,7 @@ impl ForgeControl {
         if service.backend_id().into_uuid().is_nil() || service.destination_id().is_nil() {
             return Err(ControlError::new(ControlErrorCode::AgentConflict));
         }
-        let (scope, mut store) = self.open_assignment_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         self.authenticate_assignment_mutation(&scope, &store, &request.mutation)?;
         if store
             .agent_operations_delegation()
@@ -188,7 +188,7 @@ impl ForgeControl {
             }
         }
         .map_err(map_assignment_source_store_error)?;
-        self.confirm_assignment_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(assignment)
     }
 
@@ -198,7 +198,7 @@ impl ForgeControl {
         &self,
         request: &AgentAssignmentOfferSealRequest,
     ) -> Result<AgentAssignmentOfferSealSnapshot, ControlError> {
-        let (scope, mut store) = self.open_assignment_workspace(&request.scope)?;
+        let (scope, mut store) = self.open_exact_workspace(&request.scope)?;
         let snapshot = match request.authority {
             GoalDeletionAuthority::LocalOperator => store.seal_agent_assignment_offer_local(
                 scope.workspace_id(),
@@ -218,7 +218,7 @@ impl ForgeControl {
             }
         }
         .map_err(map_assignment_store_error)?;
-        self.confirm_assignment_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(snapshot)
     }
 
@@ -228,7 +228,7 @@ impl ForgeControl {
         &self,
         request: &AgentAssignmentOfferSealRequest,
     ) -> Result<Option<AgentAssignmentOfferSealSnapshot>, ControlError> {
-        let (scope, store) = self.open_assignment_workspace(&request.scope)?;
+        let (scope, store) = self.open_exact_workspace(&request.scope)?;
         let snapshot = match request.authority {
             GoalDeletionAuthority::LocalOperator => store.get_agent_assignment_offer_seal_local(
                 scope.workspace_id(),
@@ -257,7 +257,7 @@ impl ForgeControl {
         &self,
         request: &AgentAssignmentGetRequest,
     ) -> Result<Option<RegisteredAgentAssignment>, ControlError> {
-        let (scope, store) = self.open_assignment_workspace(&request.scope)?;
+        let (scope, store) = self.open_exact_workspace(&request.scope)?;
         self.prove_assignment_get_read_authority(
             &scope,
             &store,
@@ -291,7 +291,7 @@ impl ForgeControl {
         if request.limit == 0 || request.limit > MAX_ASSIGNMENT_LIST_RESULTS {
             return Err(ControlError::new(ControlErrorCode::CapacityExceeded));
         }
-        let (scope, store) = self.open_assignment_workspace(&request.scope)?;
+        let (scope, store) = self.open_exact_workspace(&request.scope)?;
         self.prove_assignment_read_authority(&scope, &request.authority, request.activity_id)?;
         let target_agent_id = match request.target_agent_id {
             Some(target) if target != request.authority.agent_id => {
@@ -318,35 +318,6 @@ impl ForgeControl {
             return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
         }
         Ok(result)
-    }
-
-    fn open_assignment_workspace(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-    ) -> Result<(ResolvedWorkspaceScope, WorkspaceStore), ControlError> {
-        let (fresh_scope, store) = self.open_resolved_workspace(
-            scope.locator().location_id(),
-            scope.locator().expected_revision(),
-            scope.locator(),
-        )?;
-        if fresh_scope != *scope {
-            return Err(ControlError::new(
-                ControlErrorCode::WorkspaceRevisionConflict,
-            ));
-        }
-        Ok((fresh_scope, store))
-    }
-
-    fn confirm_assignment_write(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        store: &WorkspaceStore,
-    ) -> Result<(), ControlError> {
-        if self.committed_scope_matches_with_store(scope, store) {
-            Ok(())
-        } else {
-            Err(ControlError::committed())
-        }
     }
 
     fn prove_assignment_read_authority(
@@ -555,10 +526,6 @@ fn map_assignment_store_error(error: WorkspaceStoreError) -> ControlError {
             | AgentAssignmentStoreError::Transition(_)
             | AgentAssignmentStoreError::Focus(_),
         ) => ControlErrorCode::AgentConflict,
-        WorkspaceStoreError::AgentAssignment(
-            AgentAssignmentStoreError::CoordinatorMissing
-            | AgentAssignmentStoreError::CoordinatorFenceConflict,
-        ) => ControlErrorCode::CoordinatorConflict,
         WorkspaceStoreError::AgentAssignment(AgentAssignmentStoreError::Coordinator(_)) => {
             ControlErrorCode::CoordinatorConflict
         }

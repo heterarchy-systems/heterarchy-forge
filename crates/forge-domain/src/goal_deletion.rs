@@ -38,7 +38,6 @@ pub struct GoalDeletionRequest {
 }
 
 impl GoalDeletionRequest {
-    #[allow(clippy::too_many_arguments)]
     pub const fn new(
         target: GoalDeletionTarget,
         workspace_id: WorkspaceId,

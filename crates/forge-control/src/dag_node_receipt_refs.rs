@@ -88,7 +88,7 @@ impl crate::ForgeControl {
                 crate::ControlErrorCode::InvalidInput,
             ));
         }
-        let (fresh_scope, _, store) = self.open_goal_workspace_with_layout(&request.scope)?;
+        let (fresh_scope, _, store) = self.open_exact_workspace_with_layout(&request.scope)?;
         let readback = store
             .dag_node_completion_receipt_refs_list_current(
                 forge_persistence::CurrentDagNodeReceiptRefScope {

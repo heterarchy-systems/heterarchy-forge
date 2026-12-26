@@ -211,7 +211,7 @@ impl ForgeControl {
         let result = store
             .reject_agent_binding(&binding, &native)
             .map_err(map_rejection_error)?;
-        self.confirm_agent_write(&scope, &store)?;
+        self.confirm_scope_write(&scope, &store)?;
         Ok(result)
     }
 

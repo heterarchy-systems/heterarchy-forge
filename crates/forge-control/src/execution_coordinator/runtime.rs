@@ -1,21 +1,21 @@
 use super::{
-    ActivityId, AgentExecutionAuthorityRequest, ApprovalActivityScope, ApprovalGrantConsumeRequest,
-    Arc, AsyncExecutionWaitRequest, AtomicBool, AutoApprovalConsumeRequest, BeginExecution,
-    CompleteExecution, ControlClientError, CoordinatorAuthorization, CoordinatorRequest, Duration,
-    EXECUTION_WAIT_PENDING, ExecutionCoordinatorStartRequest, ExecutionFailureCode, ExecutionId,
-    ExecutionJournalAuthority, ExecutionLaunchKind, ExecutionOutputCursor, ExecutionOutputEvent,
-    ExecutionOutputEventKey, ExecutionOutputRead, ExecutionRevision, ExecutionStartDisposition,
-    ExecutionStartIdentity, ExecutionStartOrigin, ExecutionStartResult, ExecutionState,
-    ExecutionSupervisor, ExecutionSupervisorError, ExecutionSupervisorEvent,
-    ExecutionWaitCancellation, ExecutionWaitObservation, ExecutionWaitRequest, ExecutionWaiterId,
-    FailExecution, FileActivityScope, ForgeControlClient, ForgeExecutionCoordinatorError,
+    AgentExecutionAuthorityRequest, ApprovalActivityScope, ApprovalGrantConsumeRequest, Arc,
+    AtomicBool, AutoApprovalConsumeRequest, BeginExecution, CompleteExecution, ControlClientError,
+    CoordinatorAuthorization, CoordinatorRequest, Duration, EXECUTION_WAIT_PENDING,
+    ExecutionCoordinatorStartRequest, ExecutionFailureCode, ExecutionId, ExecutionJournalAuthority,
+    ExecutionLaunchKind, ExecutionOutputCursor, ExecutionOutputEvent, ExecutionOutputEventKey,
+    ExecutionOutputRead, ExecutionRevision, ExecutionStartDisposition, ExecutionStartIdentity,
+    ExecutionStartOrigin, ExecutionStartResult, ExecutionState, ExecutionSupervisor,
+    ExecutionSupervisorError, ExecutionSupervisorEvent, ExecutionWaitCancellation,
+    ExecutionWaitObservation, ExecutionWaitRequest, ExecutionWaiterId, FailExecution,
+    FileActivityScope, ForgeControlClient, ForgeExecutionCoordinatorError,
     ForgeExecutionCoordinatorShutdown, HashMap, Instant, JournalFailure, JournalFailureStage,
     JournalProgress, JournalReadback, JournalTerminalCommand, MAX_EXECUTION_WAITERS,
     MAX_TERMINAL_BACKLOG, MarkExecutionRunning, Ordering, POLL_INTERVAL, PendingExecutionWait,
     ProjectCommandEvidence, ProjectCommandId, ProjectCommandListRequest, Receiver,
     RecvTimeoutError, RegisteredExecution, RustCiRuntimeMode, STOP_DEADLINE,
     SupervisorStartIdentity, SupervisorStartOutcome, SupervisorStartReceipt, SystemTime,
-    TerminalEventKey, TimestampMillis, TryRecvError, UNIX_EPOCH, VecDeque, WorkspaceId,
+    TerminalEventKey, TimestampMillis, UNIX_EPOCH, VecDeque, WorkspaceId,
     begin_execution_for_start, derive_launch_kind_parts, is_exact_research_package_request,
     pre_spawn_rejection, start_diagnostic, thread, validate_start_request,
 };
@@ -23,7 +23,6 @@ use super::{
 #[derive(Debug, Clone)]
 pub(super) struct ActiveExecution {
     pub(super) workspace_id: WorkspaceId,
-    pub(super) activity_id: ActivityId,
     /// The exact durable running record returned by the admission transition.
     /// Output journaling does not change this record; reconciliation uses it
     /// to distinguish an absent effect from an effect whose identity changed.
@@ -77,14 +76,6 @@ impl PendingStart {
 
     pub(super) fn id(&self) -> ExecutionId {
         self.owner.running.id()
-    }
-
-    pub(super) fn workspace_id(&self) -> WorkspaceId {
-        self.owner.workspace_id
-    }
-
-    pub(super) fn activity_id(&self) -> ActivityId {
-        self.owner.activity_id
     }
 }
 
@@ -252,17 +243,6 @@ impl PendingTerminal {
         self.resolved()
             .is_some_and(|resolved| resolved.before.workspace_id() == workspace_id)
     }
-
-    pub(super) fn belongs_to_activity(
-        &self,
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-    ) -> bool {
-        self.resolved().is_some_and(|resolved| {
-            resolved.before.workspace_id() == workspace_id
-                && resolved.before.activity_id() == activity_id
-        })
-    }
 }
 
 pub(super) enum CoordinatorReceive {
@@ -420,20 +400,12 @@ impl CoordinatorRuntime {
                 let result = self.stop_workspace_and_journal(workspace_id);
                 let _ignored = response.send(result);
             }
-            CoordinatorRequest::StopActivity {
-                workspace_id,
-                activity_id,
-                response,
-            } => {
-                let result = self.stop_activity_and_journal(workspace_id, activity_id);
-                let _ignored = response.send(result);
-            }
             CoordinatorRequest::StopAll { response } => {
                 let result = self.stop_all_and_journal();
                 let _ignored = response.send(result);
             }
             CoordinatorRequest::WaitExecutionOutputAuthorizedAsync { request } => {
-                self.handle_async_execution_wait(*request);
+                self.handle_execution_wait(*request);
             }
             CoordinatorRequest::WaitCancellationWake | CoordinatorRequest::Shutdown => {}
         }
@@ -446,41 +418,18 @@ impl CoordinatorRuntime {
     }
 
     pub(super) fn remove_waiter(&mut self, waiter_id: ExecutionWaiterId) {
-        if self.waiters.is_empty() {
-            return;
-        }
-        let mut retained = VecDeque::with_capacity(self.waiters.len());
-        while let Some(waiter) = self.waiters.pop_front() {
-            if waiter.waiter_id == waiter_id
-                || waiter.state.load(Ordering::Acquire) != EXECUTION_WAIT_PENDING
-            {
-                continue;
-            }
-            retained.push_back(waiter);
-        }
-        self.waiters = retained;
+        self.waiters.retain(|waiter| {
+            waiter.waiter_id != waiter_id
+                && waiter.state.load(Ordering::Acquire) == EXECUTION_WAIT_PENDING
+        });
     }
 
     pub(super) fn resolve_queued_waiters_as_closed(&mut self) {
-        loop {
-            let request = match self.receiver.try_recv() {
-                Ok(request) => request,
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            };
-            match request {
-                CoordinatorRequest::WaitExecutionOutputAuthorizedAsync { request } => {
-                    request
-                        .completion
-                        .complete(Err(ForgeExecutionCoordinatorError::Closed));
-                }
-                CoordinatorRequest::Start { .. }
-                | CoordinatorRequest::Cancel { .. }
-                | CoordinatorRequest::CancelAgent { .. }
-                | CoordinatorRequest::StopWorkspace { .. }
-                | CoordinatorRequest::StopActivity { .. }
-                | CoordinatorRequest::StopAll { .. }
-                | CoordinatorRequest::WaitCancellationWake
-                | CoordinatorRequest::Shutdown => {}
+        while let Ok(request) = self.receiver.try_recv() {
+            if let CoordinatorRequest::WaitExecutionOutputAuthorizedAsync { request } = request {
+                request
+                    .completion
+                    .complete(Err(ForgeExecutionCoordinatorError::Closed));
             }
         }
     }
@@ -536,31 +485,6 @@ impl CoordinatorRuntime {
             deadline,
             baseline_state: observation.state,
             baseline_revision: observation.revision,
-            completion,
-        });
-    }
-
-    pub(super) fn handle_async_execution_wait(&mut self, request: AsyncExecutionWaitRequest) {
-        let AsyncExecutionWaitRequest {
-            waiter_id,
-            state,
-            authority,
-            id,
-            cursor,
-            max_bytes,
-            max_events,
-            deadline,
-            completion,
-        } = request;
-        self.handle_execution_wait(ExecutionWaitRequest {
-            waiter_id,
-            state,
-            authority,
-            id,
-            cursor,
-            max_bytes,
-            max_events,
-            deadline,
             completion,
         });
     }
@@ -785,7 +709,6 @@ impl CoordinatorRuntime {
                 );
                 let owner = ActiveExecution {
                     workspace_id: start.scope.workspace_id(),
-                    activity_id: start.activity_id,
                     running,
                     identity,
                     native_identity: None,
@@ -805,7 +728,6 @@ impl CoordinatorRuntime {
         };
         let owner = ActiveExecution {
             workspace_id: start.scope.workspace_id(),
-            activity_id: start.activity_id,
             running,
             identity,
             native_identity: Some(native_identity),
@@ -1553,47 +1475,6 @@ impl CoordinatorRuntime {
             cancellation,
             |_, active| active.workspace_id == workspace_id,
             |pending| pending.belongs_to_workspace(workspace_id),
-        )
-    }
-
-    pub(super) fn stop_activity_and_journal(
-        &mut self,
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-    ) -> Result<usize, ForgeExecutionCoordinatorError> {
-        let ids: Vec<_> = self
-            .active
-            .iter()
-            .filter_map(|(id, active)| {
-                (active.workspace_id == workspace_id && active.activity_id == activity_id)
-                    .then_some(*id)
-            })
-            .collect();
-        let mut ids = ids;
-        if let Some(pending) = self.pending_start.as_ref()
-            && pending.workspace_id() == workspace_id
-            && pending.activity_id() == activity_id
-            && !ids.contains(&pending.id())
-        {
-            ids.push(pending.id());
-        }
-        let mut requested = 0;
-        let mut cancellation_error = None;
-        for id in ids {
-            match self.supervisor.client().cancel_execution(id) {
-                Ok(cancelled) => requested += usize::from(cancelled),
-                Err(error) if cancellation_error.is_none() => cancellation_error = Some(error),
-                Err(_) => {}
-            }
-        }
-        let cancellation = match cancellation_error {
-            Some(error) => Err(error),
-            None => Ok(requested),
-        };
-        self.finish_stop_phases(
-            cancellation,
-            |_, active| active.workspace_id == workspace_id && active.activity_id == activity_id,
-            |pending| pending.belongs_to_activity(workspace_id, activity_id),
         )
     }
 
@@ -2522,7 +2403,6 @@ pub(super) fn supervisor_failure_code(
         ExecutionSupervisorError::RustCiWorkspaceCapacity(_)
         | ExecutionSupervisorError::Draining
         | ExecutionSupervisorError::CompletionBacklog
-        | ExecutionSupervisorError::DuplicateExecution(_)
         | ExecutionSupervisorError::StartReceiptCapacity
         | ExecutionSupervisorError::StartIdentityMismatch { .. }
         | ExecutionSupervisorError::TerminalEventGenerationExhausted { .. }
@@ -2532,7 +2412,6 @@ pub(super) fn supervisor_failure_code(
         | ExecutionSupervisorError::QueueFull => ExecutionFailureCode::Admission,
         ExecutionSupervisorError::StartRejected { failure_code } => *failure_code,
         ExecutionSupervisorError::ReplyDropped
-        | ExecutionSupervisorError::InvalidWorkspaceIdentity
         | ExecutionSupervisorError::TerminalEventOwnerMismatch { .. }
         | ExecutionSupervisorError::NativeClosureOwnerMismatch { .. }
         | ExecutionSupervisorError::NativeClosureEventMismatch { .. } => return None,

@@ -193,7 +193,7 @@ fn output_summary_json(value: forge_domain::ExecutionOutputSummary) -> Value {
 fn provenance_json(value: &forge_domain::ExecutionAgentProvenance) -> Value {
     let attribution = value.attribution();
     json!({"session_id":value.session_id().map(forge_domain::AgentSessionId::into_uuid),"agent_id":value.agent_id().into_uuid(),
-        "agent_revision":value.agent_revision().get(),"principal":super::goals::principal_json(value.principal()),
+        "agent_revision":value.agent_revision().get(),"principal":super::encode_principal_json(value.principal()),
         "goal_id":attribution.goal_id().into_uuid(),"goal_revision":attribution.expected_goal_revision().get(),
         "dag_revision":attribution.dag_revision().get(),"node_id":attribution.node_id().into_uuid(),
         "node_revision":attribution.expected_node_revision().get(),"command_id":value.command_id().as_str(),

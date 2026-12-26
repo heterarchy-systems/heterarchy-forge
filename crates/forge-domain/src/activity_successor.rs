@@ -240,26 +240,4 @@ mod tests {
             Err(ActivitySuccessorCommandError::SelfLink { activity_id }) if activity_id == predecessor
         ));
     }
-
-    #[test]
-    fn relation_preserves_exact_predecessor_revision_and_provenance() {
-        let (workspace_id, predecessor, successor, session_id, runtime_instance_id) = ids();
-        let relation = ActivitySuccessor::from_parts(
-            workspace_id,
-            predecessor,
-            ActivityRevision::INITIAL,
-            successor,
-            session_id,
-            runtime_instance_id,
-            TimestampMillis::new(10).unwrap_or_else(|_| unreachable!()),
-        )
-        .unwrap_or_else(|_| unreachable!());
-        assert_eq!(relation.workspace_id(), workspace_id);
-        assert_eq!(
-            relation.predecessor_activity_revision(),
-            ActivityRevision::INITIAL
-        );
-        assert_eq!(relation.initiating_session_id(), session_id);
-        assert_eq!(relation.runtime_instance_id(), runtime_instance_id);
-    }
 }

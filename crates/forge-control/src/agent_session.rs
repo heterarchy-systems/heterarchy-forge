@@ -139,7 +139,7 @@ impl ForgeControl {
             session_id: request.session_id,
             principal: request.principal,
         })?;
-        let (scope, store) = self.open_agent_workspace(&request.scope)?;
+        let (scope, store) = self.open_exact_workspace(&request.scope)?;
         let agent = store
             .get_agent(request.agent_id)
             .map_err(map_agent_store_error)?

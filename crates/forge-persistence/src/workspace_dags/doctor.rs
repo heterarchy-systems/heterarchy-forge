@@ -60,26 +60,6 @@ impl DagDoctorNodeSummary {
         self.active
     }
 
-    pub const fn blocked(self) -> u16 {
-        self.blocked
-    }
-
-    pub const fn completed(self) -> u16 {
-        self.completed
-    }
-
-    pub const fn failed(self) -> u16 {
-        self.failed
-    }
-
-    pub const fn skipped(self) -> u16 {
-        self.skipped
-    }
-
-    pub const fn cancelled(self) -> u16 {
-        self.cancelled
-    }
-
     fn observe(&mut self, status: DagNodeStatus) {
         match status {
             DagNodeStatus::Pending => self.pending += 1,

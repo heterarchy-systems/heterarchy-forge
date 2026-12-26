@@ -1,10 +1,7 @@
-//! Typed HTTP adapter for the Workspace recovery-maintenance lease.
+//! HTTP adapter for the Workspace recovery-maintenance lease.
 //!
-//! The durable lease and its compare-and-swap transitions remain owned by
-//! forge-control and SQLite. This module only validates the transport shape,
-//! constructs the native command with a placeholder observation timestamp,
-//! and projects the returned lease snapshot. The control worker replaces that
-//! placeholder with its admission-time clock.
+//! The command carries a placeholder observation timestamp; the control worker
+//! replaces it with its admission-time clock.
 
 use forge_control::{
     ForgeControlClient, RecoveryLeaseAcquisition, RecoveryLeaseClaimOperation,

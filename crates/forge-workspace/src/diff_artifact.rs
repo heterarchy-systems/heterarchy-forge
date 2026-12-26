@@ -26,18 +26,10 @@ use crate::confinement::{
     DirectoryIdentity, ensure_directory_identity, require_regular_single_link,
 };
 
-/// Legacy whole-source renderer contract; patch windows use domain V2 versions.
-pub const DIFF_RENDERER_VERSION: u32 = 1;
-/// Legacy whole-source redaction contract; V2 preserves patch-window line counts.
-pub const DIFF_REDACTION_POLICY_VERSION: u32 = 1;
 /// Maximum redacted unified-diff bytes retained before compression.
 pub const MAX_DIFF_RENDERED_BYTES: usize = 128 * 1024;
-/// Maximum line count accepted on either side of the bounded text renderer.
-pub const MAX_DIFF_SOURCE_LINES: usize = 4_096;
 /// Maximum compressed bytes accepted for one `.diff.zst` artifact.
 pub const MAX_DIFF_COMPRESSED_BYTES: usize = 128 * 1024;
-/// Fixed zstd level used by renderer contract V1.
-pub const DIFF_ZSTD_LEVEL: i32 = 3;
 
 /// Descriptor-rooted owner for durable Diff Evidence artifacts.
 pub struct DiffArtifactStore {

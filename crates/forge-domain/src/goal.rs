@@ -768,10 +768,8 @@ impl RegisteredGoal {
     /// Record the permanent removal of every DAG revision while retaining the
     /// Goal contract itself.
     ///
-    /// A DAG deletion is a semantic Goal transition even though it does not
-    /// change the contract or lifecycle status.  Persistence must therefore
-    /// calculate this projection before applying its compare-and-set update;
-    /// it must not manufacture a revision with direct SQL arithmetic.
+    /// A DAG deletion is a semantic Goal transition, so persistence applies
+    /// this projection instead of advancing the revision in SQL.
     pub fn advance_after_dag_deletion(
         &self,
         expected: GoalRevision,

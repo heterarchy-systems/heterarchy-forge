@@ -1,12 +1,9 @@
 //! Heterarchy Forge HTTP JSON + resumable SSE transport adapter.
 //!
-//! `forge-backend` is a thin transport adapter over `forge-control`. It owns
-//! HTTP/SSE mechanics only: versioned envelopes, issuer bearer
-//! authentication, typed Forge-control authorization, a bounded
-//! async-to-blocking command bridge, typed bounds, and the fixed shutdown
-//! order. Durable authority remains in forge-control and forge-persistence;
-//! this crate never opens a database, never interprets domain policy, and never
-//! substitutes an admission envelope for bearer authentication.
+//! This crate owns HTTP/SSE mechanics only. It never opens a database, never
+//! interprets domain policy, and never substitutes an admission envelope for
+//! bearer authentication; durable authority stays in forge-control and
+//! forge-persistence.
 
 #![deny(unsafe_code)]
 
@@ -36,9 +33,7 @@ pub use config::{
     BackendConfig, ConfigError, DEFAULT_COMMAND_DEADLINE, DEFAULT_SSE_POLL_INTERVAL,
     FORGE_API_VERSION, MAX_BODY_BYTES, MAX_EVENT_PAGE_ROWS,
 };
-pub use envelope::{
-    FailureEnvelope, Reply, RequestEnvelope, SemanticEventDto, StreamResyncHint, SuccessEnvelope,
-};
+pub use envelope::{FailureEnvelope, Reply, RequestEnvelope, StreamResyncHint, SuccessEnvelope};
 pub use error::{ErrorCode, ForgeError, ReadbackHint};
 pub use events::{
     EventPage, EventQuery, EventQueryError, EventRecord, Frame, StreamEnd, Subjects,

@@ -74,9 +74,8 @@ pub use agent::{
     AgentTransportKind, AgentWorkPhase, AgentWorkSummary, AgentWorkSummaryError, AgentWorkUpdate,
     AgentWorkUpdateError, AgentWorkUpdateId, AgentWorkUpdateIdParseError, AgentWorkUpdateSequence,
     AgentWorkUpdateSequenceError, DetachAgent, MAX_AGENT_DISPLAY_NAME_BYTES,
-    MAX_AGENT_FOCUS_EVENTS, MAX_AGENT_LIST_RESULTS, MAX_AGENT_ROLE_BYTES,
-    MAX_AGENT_WORK_EVIDENCE_REFS, MAX_AGENT_WORK_SUMMARY_BYTES, MAX_AGENT_WORK_UPDATES,
-    PublishAgentWorkUpdate, RegisteredAgentInstance, SetAgentFocus,
+    MAX_AGENT_LIST_RESULTS, MAX_AGENT_ROLE_BYTES, MAX_AGENT_WORK_EVIDENCE_REFS,
+    MAX_AGENT_WORK_SUMMARY_BYTES, RegisteredAgentInstance, SetAgentFocus,
 };
 pub use agent_binding_rejection::{
     AGENT_BINDING_REJECTION_DIGEST_BYTES, AgentBindingRejectionReason,
@@ -84,15 +83,13 @@ pub use agent_binding_rejection::{
     AgentBindingRejectionValidationError,
 };
 pub use agent_coordination::{
-    AckAgentInbox, ActivityPresenceSnapshot, ActivityPresenceSnapshotError, AgentEvent,
-    AgentEventId, AgentEventIdParseError, AgentEventKind, AgentEventListLimit,
-    AgentEventListLimitError, AgentHandoff, AgentInboxListLimit, AgentInboxListLimitError,
+    ActivityPresenceSnapshot, ActivityPresenceSnapshotError, AgentEvent, AgentEventId,
+    AgentEventIdParseError, AgentEventKind, AgentEventListLimit, AgentHandoff, AgentInboxListLimit,
     AgentMembershipRevision, AgentMembershipRevisionError, AgentParticipantRef,
-    AgentPresenceRevision, AgentPresenceRevisionError, BindExistingAgentSession,
-    CoordinationSnapshot, CoordinationSnapshotError, CoordinatorSnapshot, InboxEntry,
-    InboxReceiptRevision, InboxReceiptRevisionError, MAX_AGENT_EVENT_RESULTS,
-    MAX_AGENT_EVENT_TEXT_BYTES, MAX_AGENT_INBOX_RESULTS, PresenceCounts, PresencePartition,
-    PresenceSnapshot, TouchAgentSession,
+    AgentPresenceRevision, AgentPresenceRevisionError, CoordinationSnapshot,
+    CoordinationSnapshotError, CoordinatorSnapshot, InboxEntry, InboxReceiptRevision,
+    InboxReceiptRevisionError, MAX_AGENT_EVENT_TEXT_BYTES, MAX_AGENT_INBOX_RESULTS, PresenceCounts,
+    PresencePartition, PresenceSnapshot,
 };
 pub use agent_dag::{
     AgentDagDraft, AgentDagDraftDigest, AgentDagDraftError, AgentDagPlanReceipt,
@@ -116,8 +113,8 @@ pub use approval::{
     evaluate_execution_authorization,
 };
 pub use checkpoint::{
-    CheckpointFileMode, CheckpointFileModeError, CheckpointId, CheckpointIdParseError, GitBlobId,
-    GitCommitId, GitObjectFormat, GitObjectId, GitObjectIdParseError,
+    CheckpointFileMode, CheckpointFileModeError, CheckpointId, CheckpointIdParseError, GitCommitId,
+    GitObjectFormat, GitObjectId, GitObjectIdParseError,
 };
 pub use coordinator::{
     ActivityCoordinatorActor, ActivityCoordinatorBinding, ActivityCoordinatorRevision,
@@ -136,11 +133,10 @@ pub use dag::{
     is_reserved_workspace_root_component, is_reserved_workspace_root_name,
 };
 pub use diff::{
-    AbandonDiffEvidence, BeginDiffEvidence, CompleteDiffEvidence, DiffArtifactHealth,
-    DiffArtifactRelativePath, DiffArtifactRelativePathError, DiffAttribution, DiffByteCount,
-    DiffChangeKind, DiffContractVersions, DiffEntrySubject, DiffEntrySummary, DiffEvidenceState,
-    DiffEvidenceTimestamps, DiffId, DiffIdParseError, DiffLineCount, DiffListLimit,
-    DiffListLimitError, DiffOrigin, DiffPayloadHash, DiffPayloadProjection,
+    DiffArtifactHealth, DiffArtifactRelativePath, DiffArtifactRelativePathError, DiffAttribution,
+    DiffByteCount, DiffChangeKind, DiffContractVersions, DiffEntrySubject, DiffEntrySummary,
+    DiffEvidenceState, DiffEvidenceTimestamps, DiffId, DiffIdParseError, DiffLineCount,
+    DiffListLimit, DiffListLimitError, DiffOrigin, DiffPayloadHash, DiffPayloadProjection,
     DiffRedactionPolicyVersion, DiffRenderKind, DiffRendererVersion, DiffRevision,
     DiffRevisionError, DiffTransitionError, DiffVersionError, MAX_TREE_CHANGESET_MUTATIONS,
     RegisteredDiffEvidence,
@@ -181,13 +177,10 @@ pub use execution_admission::{
     OrchestrationIssuerId, OrchestrationIssuerIdParseError,
 };
 pub use filesystem::{
-    ChangeSetAttribution, ChangeSetId, ChangeSetIdParseError, ChangeSetRevision,
-    ChangeSetRevisionError, ChangeSetState, ChangeSetTimestamps, FileByteCount, FileContentHash,
-    FileContentHashParseError, FileEntryKind, FileMutationFailureCode, FileMutationId,
-    FileMutationIdParseError, FileMutationIdentity, FileMutationKind, FileMutationPlan,
-    FileMutationRecord, FileMutationRevision, FileMutationRevisionError, FilePathState,
-    FilePrecondition, MAX_SOURCE_PATCH_BYTES, MAX_WORKSPACE_RELATIVE_PATH_BYTES,
-    RegisteredChangeSet, RegisteredFileMutation, WorkspaceRelativePath, WorkspaceRelativePathError,
+    ChangeSetId, ChangeSetIdParseError, ChangeSetRevision, ChangeSetRevisionError, ChangeSetState,
+    FileByteCount, FileContentHash, FileContentHashParseError, FileEntryKind,
+    FileMutationFailureCode, FileMutationId, FileMutationIdParseError, FilePathState,
+    MAX_WORKSPACE_RELATIVE_PATH_BYTES, WorkspaceRelativePath, WorkspaceRelativePathError,
 };
 pub use generated_command::{
     GeneratedArtifactKind, GeneratedPackageManifest, ProjectCommandCatalogFingerprint,
@@ -226,8 +219,7 @@ pub use recovery::{
     RecoveryLeaseEpoch, RecoveryLeaseEpochError, RecoveryLeaseReleaseDecision,
     RecoveryLeaseRenewDecision, RecoveryLeaseRevision, RecoveryLeaseRevisionError,
     RecoveryLeaseTransitionError, RecoveryMaintenanceLease, RecoveryMaintenanceLeaseError,
-    ReleaseRecoveryLease, RenewRecoveryLease, decide_recovery_lease_claim,
-    decide_recovery_lease_release, decide_recovery_lease_renew,
+    ReleaseRecoveryLease, RenewRecoveryLease,
 };
 pub use verification::{
     MAX_VERIFICATION_PROJECTION_ENTRIES, VerificationInputEvidence, VerificationInputEvidenceError,
@@ -251,14 +243,12 @@ pub use workspace::{
     ActivityLeaseProjection, ActivityLeaseProjectionError, ActivityLeaseRevision,
     ActivityLeaseRevisionError, ActivityListLimit, ActivityListLimitError, ActivityLiveness,
     ActivityProjection, ActivityRevision, ActivityRevisionError, ActivityState, BootstrapActivity,
-    BootstrapActivityDecision, CloseActivity, CloseActivityDecision, CreateActivity,
-    EstablishWorkspace, MAX_ACTIVITY_LEASE_BATCH, ReconcileExpiredActivities, RegisteredActivity,
-    RegisteredWorkspace, ReleaseActivityLease, RenewActivityLease, RenewActivityLeaseDecision,
-    RuntimeInstanceId, RuntimeInstanceIdParseError, SetActivityState, WorkspaceId,
-    WorkspaceIdParseError, WorkspaceRevision, WorkspaceRevisionError, WorkspaceRoot,
-    WorkspaceRootDecision, WorkspaceRootDecisionError, WorkspaceRootError,
-    WorkspaceRootFingerprint, decide_activity_bootstrap, decide_bootstrap_activity,
-    decide_close_activity, decide_renew_activity_lease, decide_workspace_root,
+    BootstrapActivityDecision, CloseActivity, CreateActivity, EstablishWorkspace,
+    MAX_ACTIVITY_LEASE_BATCH, ReconcileExpiredActivities, RegisteredActivity, RegisteredWorkspace,
+    ReleaseActivityLease, RenewActivityLease, RuntimeInstanceId, RuntimeInstanceIdParseError,
+    SetActivityState, WorkspaceId, WorkspaceIdParseError, WorkspaceRevision,
+    WorkspaceRevisionError, WorkspaceRoot, WorkspaceRootDecision, WorkspaceRootDecisionError,
+    WorkspaceRootError, WorkspaceRootFingerprint, decide_bootstrap_activity, decide_workspace_root,
 };
 pub use writer_lease::{
     AcquireWriterLease, MAX_WRITER_LEASE_DURATION_MILLIS, MAX_WRITER_LEASE_SCOPE_ENTRIES,

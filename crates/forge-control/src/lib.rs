@@ -100,14 +100,11 @@ pub use approval::{
     ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
     AutoApprovalConsumeRequest, AutoApprovalConsumeResult, AutoApprovalOrigin,
     AutoApprovalScopeCreateRequest, AutoApprovalScopeRevokeRequest, ExecutionAdmissionOrigin,
-    WorkspacePolicyReplaceRequest,
 };
 pub use approval_coordinator::{
-    ApprovalSubmission, ApprovalSubmissionStatus, AutoApprovalActionState,
-    AutoApprovalActionStatus, AutoApprovalRuntimeState, AutoApprovalScopeLocality,
-    AutoApprovalStatus, ForgeApprovalCoordinator, ForgeApprovalCoordinatorClient,
-    ForgeApprovalCoordinatorError, ForgeApprovalCoordinatorShutdown, PendingApprovalProjection,
-    ScopedAutoApprovalLocality, ScopedAutoApprovalState, SubmitExecutionForApproval,
+    ApprovalSubmission, ApprovalSubmissionStatus, ForgeApprovalCoordinator,
+    ForgeApprovalCoordinatorClient, ForgeApprovalCoordinatorError,
+    ForgeApprovalCoordinatorShutdown, PendingApprovalProjection, SubmitExecutionForApproval,
 };
 pub use binding_activation::{
     AgentBindingActivateRequest, AgentBindingActivationReadRequest,
@@ -147,11 +144,9 @@ pub use diff::{
     DiffReadResult,
 };
 pub use doctor::{
-    WORKSPACE_IDENTITY_DOCTOR_MAX_LOCATIONS, WorkspaceDiffArtifactDoctorReport,
-    WorkspaceDiffArtifactFinding, WorkspaceDiffArtifactStatus, WorkspaceDoctorAggregateOutcome,
-    WorkspaceDoctorObservationConsistency, WorkspaceDoctorRequest, WorkspaceDoctorResult,
-    WorkspaceIdentityDoctorOutcome, WorkspaceIdentityDoctorReport,
-    WorkspaceIdentityDuplicateFinding, WorkspaceLocationMismatchFinding,
+    WorkspaceDiffArtifactDoctorReport, WorkspaceDiffArtifactFinding, WorkspaceDiffArtifactStatus,
+    WorkspaceDoctorAggregateOutcome, WorkspaceDoctorObservationConsistency, WorkspaceDoctorRequest,
+    WorkspaceDoctorResult,
 };
 pub use error::{
     ControlError, ControlErrorCategory, ControlErrorCode, ControlErrorDetails, ControlErrorView,
@@ -171,13 +166,7 @@ pub use execution_coordinator::{
 pub use filesystem::FileActivityScope;
 pub use forge_domain::{ProjectCommandCatalogFingerprint, ProjectCommandClass};
 pub use forge_execution::{
-    COLD_START_VERIFICATION_TIMEOUT_MS, DEFAULT_MAX_TRACKED_VERIFICATION_WINDOWS,
-    DEFAULT_VERIFICATION_LATENCY_WINDOW_CAPACITY, MAX_VERIFICATION_TIMEOUT_MS,
-    MIN_VERIFICATION_LATENCY_SAMPLES, MIN_VERIFICATION_TIMEOUT_MS, RUST_CI_PINNED_VERSION,
-    RustCiDiscoveryInput, RustCiHostArchitecture, RustCiToolchainCapability,
-    VERIFICATION_TIMEOUT_P95_MULTIPLIER, VerificationLatencyWindow, VerificationTimeoutDecision,
-    VerificationTimeoutError, VerificationTimeoutKey, VerificationTimeoutPolicy,
-    VerificationTimeoutSource,
+    RUST_CI_PINNED_VERSION, RustCiDiscoveryInput, RustCiHostArchitecture, RustCiToolchainCapability,
 };
 pub use forge_wire::{RUST_CI_SANDBOX_MARKER_ENV, RUST_CI_SANDBOX_MARKER_VALUE};
 
@@ -200,7 +189,7 @@ pub use forge_workspace::{
     VerificationManifestEntry, VerificationPreimage,
 };
 pub use goal::{
-    GoalCompletionRequest, GoalContractRevisionRequest, GoalLifecycleAction, GoalLifecycleRequest,
+    GoalCompletionRequest, GoalContractRevisionRequest, GoalLifecycleAction,
     MAX_GOAL_EVIDENCE_RESULTS,
 };
 pub use goal_deletion::{
@@ -261,9 +250,8 @@ pub use forge_domain::{
     ExecutionOutputChunk, ExecutionOutputCursor, ExecutionOutputEvent, ExecutionOutputEventKey,
     ExecutionOutputGap, ExecutionOutputGapCause, ExecutionOutputGapError, ExecutionOutputGapParts,
     ExecutionOutputRead, ExecutionOutputSequence, ExecutionOutputSequenceError,
-    ExecutionOutputStream, FileContentHash, FileMutationId, FileMutationKind, FileMutationPlan,
-    FileMutationRecord, FilePathState, FilePrecondition, LocationId, LocationRevision,
-    RecoveryLeaseDurationMillis, RecoveryLeaseEpoch, RecoveryLeaseRevision,
+    ExecutionOutputStream, FileContentHash, FileMutationId, FilePathState, LocationId,
+    LocationRevision, RecoveryLeaseDurationMillis, RecoveryLeaseEpoch, RecoveryLeaseRevision,
     RecoveryMaintenanceLease, RegisteredActivity, RegisteredDiffEvidence, RegisteredExecution,
     RegisteredGoal, ReleaseRecoveryLease, RenewRecoveryLease, RuntimeInstanceId, TimestampMillis,
     WorkspaceId, WorkspaceRelativePath, WorkspaceRevision,

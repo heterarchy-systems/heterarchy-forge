@@ -40,10 +40,6 @@ impl WorkspaceStoreHealth {
         self.foreign_keys_enabled
     }
 
-    pub const fn synchronous(&self) -> i64 {
-        self.synchronous
-    }
-
     pub const fn synchronous_full(&self) -> bool {
         self.synchronous == 2
     }
@@ -755,11 +751,9 @@ impl WorkspaceStore {
     /// Inspect one already-owned Workspace database without taking a write
     /// connection or changing any on-disk `SQLite` state.
     ///
-    /// This is intentionally separate from [`Self::open_existing`], which opens
-    /// only the current schema with a write-capable connection for
-    /// restart/recovery. Read-only workspace listing and resolution must use
-    /// this method so observing a candidate cannot create WAL/SHM files,
-    /// rebind identity, or otherwise establish authority.
+    /// Read-only listing and resolution must use this instead of
+    /// [`Self::open_existing`], so observing a candidate cannot create WAL/SHM
+    /// files or rebind identity.
     pub fn inspect_existing_read_only(
         layout: &ExistingWorkspaceStateLayout,
     ) -> Result<RegisteredWorkspace, WorkspaceStoreError> {

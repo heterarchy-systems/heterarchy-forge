@@ -281,48 +281,28 @@ const SEED_DIFF_ZST: &[u8] = &[
     48, 32, 43, 49, 32, 64, 64, 10, 43, 115, 101, 101, 100, 10, 35, 60, 242, 250,
 ];
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn seed_applied_file_diff(
     control: &ForgeControl,
     scope: &ResolvedWorkspaceScope,
     activity: crate::FileActivityScope,
     goal: Option<forge_domain::GoalWorkAttribution>,
-    _write_authority: SourceWriteAuthority,
     change_set_id: forge_domain::ChangeSetId,
     mutation_id: forge_domain::FileMutationId,
-    relative_path: WorkspaceRelativePath,
+    relative_path: &WorkspaceRelativePath,
     content: &[u8],
-) -> Result<forge_domain::FileMutationRecord, Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::ffi::OsStrExt;
     let (fresh_scope, layout, store) = control.open_effect_workspace(scope)?;
     let activity_row = crate::filesystem::authorize_activity(&store, activity)?;
-    let filesystem = forge_workspace::ConfinedWorkspace::open(&layout)?;
-    let (pre_state, kind, precondition) = match filesystem.read(&relative_path) {
-        Ok(read) => (
-            read.state(),
-            forge_domain::FileMutationKind::Replace,
-            forge_domain::FilePrecondition::Matches(read.hash()),
-        ),
-        Err(forge_workspace::ConfinedFilesystemError::NotFound) => (
-            forge_domain::FilePathState::Absent,
-            forge_domain::FileMutationKind::Create,
-            forge_domain::FilePrecondition::Absent,
-        ),
-        Err(error) => return Err(error.into()),
-    };
-    let diff_kind_code = match kind {
-        forge_domain::FileMutationKind::Create => 0_i64,
-        forge_domain::FileMutationKind::Replace => 1_i64,
-        forge_domain::FileMutationKind::Delete => 2_i64,
-    };
     let diff_id = forge_domain::DiffId::for_change_set(change_set_id);
     let artifact_name = format!("diff_{diff_id}.diff.zst");
     let target = layout.workspace_root().join(relative_path.as_path());
+    let replaced = target.exists();
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&target, content)?;
-    let post_read = filesystem.read(&relative_path)?;
     std::fs::write(layout.diffs().join(&artifact_name), SEED_DIFF_ZST)?;
     let expected = forge_workspace::DiffArtifactExpectation::new(
         diff_id,
@@ -373,7 +353,7 @@ pub(crate) fn seed_applied_file_diff(
         rusqlite::params![
             diff_id.into_uuid().as_bytes().as_slice(),
             relative_path.as_path().as_os_str().as_bytes(),
-            diff_kind_code,
+            i64::from(replaced),
             1_i64,
             0_i64,
         ],
@@ -404,30 +384,5 @@ pub(crate) fn seed_applied_file_diff(
         }
     }
     drop(connection);
-
-    let intended_hash =
-        forge_domain::FileContentHash::from_bytes(*blake3::hash(content).as_bytes());
-    let change_set = forge_domain::RegisteredChangeSet::from_parts(
-        forge_domain::ChangeSetAttribution::new(
-            change_set_id,
-            fresh_scope.workspace_id(),
-            fresh_scope.workspace_revision(),
-            activity_row.id(),
-            activity.runtime_instance_id,
-            activity_row.lease_revision(),
-        ),
-        forge_domain::ChangeSetState::Applied,
-        forge_domain::ChangeSetTimestamps::new(activity.observed_at, activity.observed_at),
-        forge_domain::ChangeSetRevision::INITIAL.checked_next()?,
-        None,
-    );
-    let mutation = forge_domain::RegisteredFileMutation::from_parts(
-        forge_domain::FileMutationIdentity::new(change_set_id, mutation_id),
-        forge_domain::FileMutationPlan::new(relative_path, kind, precondition),
-        Some(intended_hash),
-        pre_state,
-        Some(post_read.state()),
-        forge_domain::FileMutationRevision::INITIAL.checked_next()?,
-    );
-    Ok(forge_domain::FileMutationRecord::new(change_set, mutation))
+    Ok(())
 }

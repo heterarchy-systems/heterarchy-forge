@@ -11,8 +11,8 @@ use forge_control::{
 };
 use forge_domain::{
     ActivityId, AgentBindingRejectionReason, AgentBindingRejectionReceipt, AgentDeclaredRole,
-    AgentDisplayName, AgentInstanceId, AgentSessionId, AgentTransportKind, AuthenticatedPrincipal,
-    OrchestrationIssuerId, TimestampMillis,
+    AgentDisplayName, AgentInstanceId, AgentSessionId, AgentTransportKind, OrchestrationIssuerId,
+    TimestampMillis,
 };
 use forge_persistence::{
     AgentBindingActivationRequest, AgentBindingRejectionOperation, AgentBindingReservationRequest,
@@ -316,7 +316,7 @@ fn receipt_json(receipt: &AgentBindingRejectionReceipt) -> Value {
         "activity_id": request.activity_id().into_uuid(),
         "agent_id": request.agent_id().into_uuid(),
         "session_id": request.session_id().into_uuid(),
-        "principal": principal_json(request.principal()),
+        "principal": super::encode_principal_json(request.principal()),
         "migration_id": request.migration_id(),
         "destination_id": request.destination_id(),
         "expected_freeze_revision": request.expected_freeze_revision(),
@@ -431,10 +431,6 @@ const fn reason_str(value: AgentBindingRejectionReason) -> &'static str {
     }
 }
 
-fn principal_json(value: AuthenticatedPrincipal) -> Value {
-    forge_wire::ops::encode_principal_json(value)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,7 +539,7 @@ mod tests {
             ActivityId::from_uuid(Uuid::from_u128(3)),
             AgentInstanceId::from_uuid(Uuid::from_u128(4)),
             AgentSessionId::from_uuid(Uuid::from_u128(5)),
-            AuthenticatedPrincipal::TrustedStdio,
+            forge_domain::AuthenticatedPrincipal::TrustedStdio,
             Uuid::from_u128(6),
             Uuid::from_u128(7),
             8,

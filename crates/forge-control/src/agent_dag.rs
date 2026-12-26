@@ -105,15 +105,11 @@ pub(crate) fn map_agent_dag_store_error(error: WorkspaceStoreError) -> ControlEr
             ControlErrorCode::CoordinatorConflict
         }
         WorkspaceStoreError::AgentDag(AgentDagStoreError::Agent(
-            AgentStoreError::SessionAttachmentConflict
-            | AgentStoreError::SessionPrincipalConflict
-            | AgentStoreError::SessionBindingConflict
+            AgentStoreError::SessionBindingConflict
             | AgentStoreError::PrincipalConflict
             | AgentStoreError::UnresolvedLegacy(_)
             | AgentStoreError::AgentDetached(_)
             | AgentStoreError::CurrentCoordinatorCannotDetach(_)
-            | AgentStoreError::ActiveWriterLease(_)
-            | AgentStoreError::ActiveExecution(_)
             | AgentStoreError::ActivityNotFound(_)
             | AgentStoreError::ActivityWorkspaceMismatch { .. }
             | AgentStoreError::ActivityAgentMismatch { .. }

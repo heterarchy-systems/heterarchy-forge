@@ -1,12 +1,8 @@
 //! Bounded startup recovery pass over every registered, enabled Location.
 //!
-//! After a crash, executions left in Starting/Running and leases left live are
-//! unproven: recovery maintenance must classify them before the standalone
-//! backend admits new work. This pass mirrors the desktop startup
-//! maintenance: one bounded recovery-maintenance claim per Workspace under
-//! the process boot identity. A failing or busy Workspace never blocks the
-//! others — each outcome is reported, and the report is the operator-visible
-//! startup evidence.
+//! Executions left Starting/Running and leases left live by a crash are unproven
+//! and must be classified before the backend admits new work. A failing or busy
+//! Workspace never blocks the others; each outcome is reported.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
