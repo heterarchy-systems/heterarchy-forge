@@ -60,12 +60,15 @@ async fn registration_probe_register_replay_and_fences_use_the_application_owner
     assert_eq!(status, 200, "{probe}");
     assert_eq!(probe["result"]["workspace"], Value::Null);
     assert!(!workspace_root.join(".heterarchy-forge").exists());
+    // `workspace.resolve` takes a UTF-8 root and the Linux fixture name is not UTF-8, so the
+    // folder without Forge state is a sibling with a plain name.
+    fs::create_dir_all(location_root.join("no-forge-state"))?;
     let (_, unregistered) = post_command(
         address,
         "workspace.resolve",
         json!({
             "location_id": location_id, "expected_revision": 1,
-            "relative_root": relative.to_string_lossy(),
+            "relative_root": "no-forge-state",
         }),
     )
     .await?;
