@@ -7,6 +7,7 @@
 //! The envelope request digest is payload-match validation data only; the
 //! operation/readback identity remains the execution identity.
 
+use crate::schema_sql::normalize_sql_ignoring_case;
 use forge_domain::{
     ExecutionAdmissionError, ExecutionAdmissionGrant, ExecutionAdmissionRequest, ExecutionId,
     ExecutionRequestDigest, OrchestrationIssuerId, TimestampMillis,
@@ -286,7 +287,7 @@ fn validate_schema_with(
         let Some(actual) = actual else {
             return Err(AdmissionEnvelopeError::DamagedSchema(name));
         };
-        if normalize_sql(&actual) != normalize_sql(expected_sql) {
+        if normalize_sql_ignoring_case(&actual) != normalize_sql_ignoring_case(expected_sql) {
             return Err(AdmissionEnvelopeError::DamagedSchema(name));
         }
     }
@@ -381,14 +382,6 @@ fn validate_foreign_key_rows(connection: &Connection) -> Result<(), AdmissionEnv
         return Err(AdmissionEnvelopeError::CorruptRecord);
     }
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .map(|character| character.to_ascii_lowercase())
-        .collect()
 }
 
 #[derive(Debug, Error)]

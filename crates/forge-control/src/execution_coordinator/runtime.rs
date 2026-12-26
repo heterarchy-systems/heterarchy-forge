@@ -1,28 +1,26 @@
 use super::{
     AgentExecutionAuthorityRequest, ApprovalActivityScope, ApprovalGrantConsumeRequest, Arc,
-    AtomicBool, AutoApprovalConsumeRequest, BeginExecution, CompleteExecution, ControlClientError,
-    CoordinatorAuthorization, CoordinatorRequest, Duration, EXECUTION_WAIT_PENDING,
-    ExecutionCoordinatorStartRequest, ExecutionFailureCode, ExecutionId, ExecutionJournalAuthority,
-    ExecutionLaunchKind, ExecutionOutputCursor, ExecutionOutputEvent, ExecutionOutputEventKey,
-    ExecutionOutputRead, ExecutionRevision, ExecutionStartDisposition, ExecutionStartIdentity,
-    ExecutionStartOrigin, ExecutionStartResult, ExecutionState, ExecutionSupervisor,
-    ExecutionSupervisorError, ExecutionSupervisorEvent, ExecutionWaitCancellation,
-    ExecutionWaitObservation, ExecutionWaitRequest, ExecutionWaiterId, FailExecution,
-    FileActivityScope, ForgeControlClient, ForgeExecutionCoordinatorError,
+    AtomicBool, BeginExecution, CompleteExecution, ControlClientError, CoordinatorRequest,
+    Duration, EXECUTION_WAIT_PENDING, ExecutionCoordinatorStartRequest, ExecutionFailureCode,
+    ExecutionId, ExecutionJournalAuthority, ExecutionLaunchKind, ExecutionOutputCursor,
+    ExecutionOutputEvent, ExecutionOutputEventKey, ExecutionOutputRead, ExecutionRevision,
+    ExecutionStartDisposition, ExecutionStartIdentity, ExecutionStartOrigin, ExecutionStartResult,
+    ExecutionState, ExecutionSupervisor, ExecutionSupervisorError, ExecutionSupervisorEvent,
+    ExecutionWaitCancellation, ExecutionWaitObservation, ExecutionWaitRequest, ExecutionWaiterId,
+    FailExecution, FileActivityScope, ForgeControlClient, ForgeExecutionCoordinatorError,
     ForgeExecutionCoordinatorShutdown, HashMap, Instant, JournalFailure, JournalFailureStage,
     JournalProgress, JournalReadback, JournalTerminalCommand, MAX_EXECUTION_WAITERS,
     MAX_TERMINAL_BACKLOG, MarkExecutionRunning, Ordering, POLL_INTERVAL, PendingExecutionWait,
     ProjectCommandEvidence, ProjectCommandId, ProjectCommandListRequest, Receiver,
     RecvTimeoutError, RegisteredExecution, RustCiRuntimeMode, STOP_DEADLINE,
     SupervisorStartIdentity, SupervisorStartOutcome, SupervisorStartReceipt, SystemTime,
-    TerminalEventKey, TimestampMillis, UNIX_EPOCH, VecDeque, WorkspaceId,
-    begin_execution_for_start, derive_launch_kind_parts, is_exact_research_package_request,
-    pre_spawn_rejection, start_diagnostic, thread, validate_start_request,
+    TerminalEventKey, TimestampMillis, UNIX_EPOCH, VecDeque, begin_execution_for_start,
+    derive_launch_kind_parts, is_exact_research_package_request, pre_spawn_rejection,
+    start_diagnostic, thread, validate_start_request,
 };
 
 #[derive(Debug, Clone)]
 pub(super) struct ActiveExecution {
-    pub(super) workspace_id: WorkspaceId,
     /// The exact durable running record returned by the admission transition.
     /// Output journaling does not change this record; reconciliation uses it
     /// to distinguish an absent effect from an effect whose identity changed.
@@ -238,11 +236,6 @@ impl PendingTerminal {
     pub(super) const fn is_supervisor_event(&self) -> bool {
         matches!(self.kind, PendingTerminalKind::SupervisorEvent { .. })
     }
-
-    pub(super) fn belongs_to_workspace(&self, workspace_id: WorkspaceId) -> bool {
-        self.resolved()
-            .is_some_and(|resolved| resolved.before.workspace_id() == workspace_id)
-    }
 }
 
 pub(super) enum CoordinatorReceive {
@@ -391,13 +384,6 @@ impl CoordinatorRuntime {
                 response,
             } => {
                 let result = self.cancel_agent_execution(*authority, id);
-                let _ignored = response.send(result);
-            }
-            CoordinatorRequest::StopWorkspace {
-                workspace_id,
-                response,
-            } => {
-                let result = self.stop_workspace_and_journal(workspace_id);
                 let _ignored = response.send(result);
             }
             CoordinatorRequest::StopAll { response } => {
@@ -603,17 +589,15 @@ impl CoordinatorRuntime {
         if self.journal_failed || self.launch_failure.is_some() {
             return Err(ForgeExecutionCoordinatorError::JournalFailed);
         }
-        if let Some(authority) = start.origin.agent_authority() {
-            self.control
-                .verify_agent_execution_authority(authority.clone())
-                .inspect_err(|error| {
-                    start_diagnostic::control(
-                        start.request.id(),
-                        start_diagnostic::Stage::Authority,
-                        error,
-                    );
-                })?;
-        }
+        self.control
+            .verify_agent_execution_authority((*start.origin.authority).clone())
+            .inspect_err(|error| {
+                start_diagnostic::control(
+                    start.request.id(),
+                    start_diagnostic::Stage::Authority,
+                    error,
+                );
+            })?;
         let id = start.request.id();
         let identity = ExecutionStartIdentity::from_request(&start);
         if let Some(existing) = self.existing_execution_start(id, &identity)? {
@@ -698,7 +682,7 @@ impl CoordinatorRuntime {
             &layout,
             &start.request,
             launch_kind,
-            start.origin.verification_input(),
+            start.origin.verification_input.as_deref(),
         ) {
             Ok(identity) => identity,
             Err(error) => {
@@ -708,7 +692,6 @@ impl CoordinatorRuntime {
                     &error,
                 );
                 let owner = ActiveExecution {
-                    workspace_id: start.scope.workspace_id(),
                     running,
                     identity,
                     native_identity: None,
@@ -727,17 +710,17 @@ impl CoordinatorRuntime {
             }
         };
         let owner = ActiveExecution {
-            workspace_id: start.scope.workspace_id(),
             running,
             identity,
             native_identity: Some(native_identity),
             journal,
             terminal_journaled: false,
         };
-        let package_verification = start.origin.agent_authority().is_some_and(|authority| {
-            is_exact_research_package_request(authority.command_id.as_str(), &start.request)
-        });
-        let verification_input = start.origin.take_verification_input();
+        let package_verification = is_exact_research_package_request(
+            start.origin.authority.command_id.as_str(),
+            &start.request,
+        );
+        let verification_input = start.origin.verification_input.take().map(|input| *input);
         let capability = match launch_kind {
             ExecutionLaunchKind::Baseline => None,
             ExecutionLaunchKind::RustCi | ExecutionLaunchKind::RustCiGeneratedPackage => {
@@ -1175,26 +1158,17 @@ impl CoordinatorRuntime {
                 start.activity_id,
                 start
                     .origin
-                    .goal()
+                    .goal
                     .and_then(forge_domain::GoalWorkAttribution::node),
                 start.request.id(),
                 Arc::clone(&self.verification_cancellation),
             )?;
-        let ExecutionStartOrigin::AgentProjectCommand {
+        let ExecutionStartOrigin {
             authority,
             project_command: expected,
             verification_input,
             ..
-        } = &mut start.origin
-        else {
-            return match candidate_lookup {
-                crate::DagNodeCandidateLookup::NotDeclared => Ok(start),
-                crate::DagNodeCandidateLookup::Present(_)
-                | crate::DagNodeCandidateLookup::DeclaredButMissing => {
-                    Err(ForgeExecutionCoordinatorError::AttributionMismatch)
-                }
-            };
-        };
+        } = &mut start.origin;
         let expected = *expected;
         let prepared = match candidate_lookup {
             crate::DagNodeCandidateLookup::NotDeclared => {
@@ -1258,14 +1232,11 @@ impl CoordinatorRuntime {
         id: ExecutionId,
         observed_at: TimestampMillis,
     ) -> Result<(), ForgeExecutionCoordinatorError> {
-        let ExecutionStartOrigin::AgentProjectCommand {
+        let ExecutionStartOrigin {
             authority,
             verification_input,
             ..
-        } = &mut start.origin
-        else {
-            return Ok(());
-        };
+        } = &mut start.origin;
         let package_verification =
             is_exact_research_package_request(authority.command_id.as_str(), &start.request);
         if (launch_kind == ExecutionLaunchKind::RustCi || package_verification)
@@ -1312,93 +1283,38 @@ impl CoordinatorRuntime {
     ) -> Result<AdmittedExecution, ForgeExecutionCoordinatorError> {
         let verification = start
             .origin
-            .verification_input()
+            .verification_input
+            .as_deref()
             .map(|input| {
                 forge_domain::VerificationInputEvidence::from_manifest(input.id(), input.manifest())
             })
             .transpose()
             .map_err(|_| ForgeExecutionCoordinatorError::AttributionMismatch)?;
-        match start.authorization {
-            CoordinatorAuthorization::Explicit {
-                grant_id,
-                grant_revision,
-            } => {
-                let origin = match &start.origin {
-                    ExecutionStartOrigin::Direct { goal } => {
-                        crate::ExecutionAdmissionOrigin::Direct { goal: *goal }
-                    }
-                    ExecutionStartOrigin::AgentProjectCommand {
-                        goal,
-                        authority,
-                        project_command,
-                        admission_envelope,
-                        ..
-                    } => crate::ExecutionAdmissionOrigin::AgentProjectCommand {
-                        goal: *goal,
-                        authority: authority.clone(),
-                        project_command: *project_command,
-                        verification,
-                        admission_envelope: admission_envelope.clone(),
-                    },
-                };
-                let admission =
-                    self.control
-                        .consume_execution_grant(ApprovalGrantConsumeRequest {
-                            scope: start.scope.clone(),
-                            activity,
-                            grant_id,
-                            expected_grant_revision: grant_revision,
-                            request: start.authorization_request,
-                            begin,
-                            origin,
-                        })?;
-                Ok(AdmittedExecution {
-                    layout: admission.layout().clone(),
-                    begin_revision: admission.begin().record().revision(),
-                    status: admission.begin().status(),
-                    state: admission.begin().record().state(),
-                    journal: admission.journal().clone(),
-                })
-            }
-            CoordinatorAuthorization::Auto(authorization) => {
-                let origin = match &start.origin {
-                    ExecutionStartOrigin::Direct { goal } => {
-                        crate::AutoApprovalOrigin::Direct { goal: *goal }
-                    }
-                    ExecutionStartOrigin::AgentProjectCommand {
-                        goal,
-                        authority,
-                        project_command,
-                        ..
-                    } => crate::AutoApprovalOrigin::AgentProjectCommand {
-                        goal: *goal,
-                        authority: authority.clone(),
-                        project_command: *project_command,
-                        verification,
-                    },
-                };
-                let admission = self
-                    .control
-                    .consume_auto_approval(AutoApprovalConsumeRequest {
-                        scope: start.scope.clone(),
-                        activity,
-                        auto_scope_id: authorization.auto_scope_id,
-                        expected_scope_revision: authorization.auto_scope_revision,
-                        approval_id: authorization.approval_id,
-                        grant_id: authorization.grant_id,
-                        request: start.authorization_request,
-                        begin,
-                        origin,
-                    })?;
-                Ok(AdmittedExecution {
-                    layout: admission.layout().clone(),
-                    begin_revision: admission.record().begin().record().revision(),
-                    status: admission.record().begin().status(),
-                    state: admission.record().begin().record().state(),
-                    journal: admission.journal().clone(),
-                })
-            }
-        }
+        let origin = crate::ExecutionAdmissionOrigin {
+            goal: start.origin.goal,
+            authority: start.origin.authority.clone(),
+            project_command: start.origin.project_command,
+            verification,
+            admission_envelope: start.origin.admission_envelope.clone(),
+        };
+        let admission = self
+            .control
+            .consume_execution_grant(ApprovalGrantConsumeRequest {
+                scope: start.scope.clone(),
+                activity,
+                grant_id: start.grant_id,
+                expected_grant_revision: start.grant_revision,
+                request: start.authorization_request,
+                begin,
+                origin,
+            })?;
+        Ok(AdmittedExecution {
+            layout: admission.layout().clone(),
+            begin_revision: admission.begin().record().revision(),
+            status: admission.begin().status(),
+            state: admission.begin().record().state(),
+            journal: admission.journal().clone(),
+        })
     }
 
     pub(super) fn cancel_execution(
@@ -1464,18 +1380,6 @@ impl CoordinatorRuntime {
             (Some(execution), _) => Err(execution),
             (None, None) => Err(ForgeExecutionCoordinatorError::JournalFailed),
         }
-    }
-
-    pub(super) fn stop_workspace_and_journal(
-        &mut self,
-        workspace_id: WorkspaceId,
-    ) -> Result<usize, ForgeExecutionCoordinatorError> {
-        let cancellation = self.supervisor.client().cancel_workspace(workspace_id);
-        self.finish_stop_phases(
-            cancellation,
-            |_, active| active.workspace_id == workspace_id,
-            |pending| pending.belongs_to_workspace(workspace_id),
-        )
     }
 
     pub(super) fn stop_all_and_journal(&mut self) -> Result<usize, ForgeExecutionCoordinatorError> {

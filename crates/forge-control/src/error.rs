@@ -194,7 +194,7 @@ mod tests {
                 .retryable()
         );
         assert!(
-            !ForgeApprovalCoordinatorError::AutoScopeCapacity
+            !ForgeApprovalCoordinatorError::WorkspaceCapacity
                 .view()
                 .retryable()
         );

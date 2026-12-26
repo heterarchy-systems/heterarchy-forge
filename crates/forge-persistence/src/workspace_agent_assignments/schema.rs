@@ -7,6 +7,7 @@ use super::{
     AGENT_ASSIGNMENTS_WORKSPACE_STATE_INDEX_SQL, AgentAssignmentStoreError, Connection,
     MAX_SCHEMA_METADATA_ROWS, MAX_SCHEMA_SQL_BYTES, OptionalExtension, Transaction, params,
 };
+use crate::schema_sql::schema_sql_matches;
 
 pub(crate) fn create_schema(connection: &Connection) -> Result<(), AgentAssignmentStoreError> {
     connection.execute_batch(AGENT_ASSIGNMENTS_TABLE_SQL)?;
@@ -325,17 +326,6 @@ pub(super) fn validate_sql_length(
         });
     }
     Ok(())
-}
-
-pub(super) fn schema_sql_matches(actual: &str, expected: &str) -> bool {
-    actual
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .map(|byte| byte.to_ascii_lowercase())
-        .eq(expected
-            .bytes()
-            .filter(|byte| !byte.is_ascii_whitespace())
-            .map(|byte| byte.to_ascii_lowercase()))
 }
 
 pub(super) fn validate_offer_seal_schema(

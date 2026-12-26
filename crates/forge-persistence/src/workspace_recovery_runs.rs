@@ -1,5 +1,6 @@
 //! Immutable schema-61 evidence for one leased recovery-maintenance run.
 
+use crate::schema_sql::normalize_sql_ignoring_case;
 use forge_domain::{
     ActivityId, ActivityLeaseRevision, ActivityListLimit, ActivityRevision, ActivityState,
     ExecutionId, ExecutionListLimit, ExecutionRequestDigest, ExecutionRevision, ExecutionState,
@@ -579,7 +580,9 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), RecoveryRun
                 |row| row.get(0),
             )
             .optional()?;
-        if actual.as_deref().map(normalize_sql) != Some(normalize_sql(expected)) {
+        if actual.as_deref().map(normalize_sql_ignoring_case)
+            != Some(normalize_sql_ignoring_case(expected))
+        {
             return Err(RecoveryRunStoreError::DamagedSchema(name));
         }
     }
@@ -698,14 +701,6 @@ fn validate_foreign_keys_for_history(connection: &Connection) -> Result<(), Reco
         ],
     )?;
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|value| !value.is_whitespace())
-        .map(|value| value.to_ascii_lowercase())
-        .collect()
 }
 
 fn validate_columns(

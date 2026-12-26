@@ -4,6 +4,7 @@
 //! Reacquisition by the same Workspace/Activity/Agent releases its expired
 //! overlap atomically; other owners require explicit release/recovery.
 
+use crate::schema_sql::normalize_sql;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -102,13 +103,6 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), WriterLease
         ],
     )?;
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect()
 }
 
 fn validate_columns(

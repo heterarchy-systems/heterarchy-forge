@@ -17,8 +17,6 @@ use super::{
     ApprovalCreateRequest, ApprovalDecisionRequest, ApprovalExecutionGrantReadback,
     ApprovalExpiryPlan, ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult,
     ApprovalOnceRequest, ApprovalRequestId, Arc, AtomicBool, AuthorizedExecutionRead,
-    AutoApprovalConsumeRequest, AutoApprovalConsumeResult, AutoApprovalScope,
-    AutoApprovalScopeCreateRequest, AutoApprovalScopeId, AutoApprovalScopeRevokeRequest,
     ClaimRecoveryLease, CloseActivity, CompleteExecution, ControlError, ControlErrorCode,
     ControlErrorView, CoordinatorClaimRequest, CoordinatorGetRequest, CoordinatorTransferRequest,
     DagNodeAssignmentSnapshot, DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
@@ -46,9 +44,9 @@ use super::{
     StoredDagRevision, SyncSender, TimestampMillis, VerificationProjection,
     WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
     WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceLocator,
-    WorkspacePolicy, WorkspaceQueueSettingsRequest, WriterLeaseAcquireRequest,
-    WriterLeaseGetRequest, WriterLeaseListPage, WriterLeaseListRequest,
-    WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
+    WorkspaceQueueSettingsRequest, WriterLeaseAcquireRequest, WriterLeaseGetRequest,
+    WriterLeaseListPage, WriterLeaseListRequest, WriterLeaseRecoveryReleaseRequest,
+    WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
 };
 
 pub(super) type Response<T> = SyncSender<Result<T, ControlError>>;
@@ -703,10 +701,6 @@ pub(crate) enum ForgeControlRequest {
         request_digest: [u8; 32],
         response: Response<Option<forge_persistence::RecoveryRunReceipt>>,
     },
-    EnsureWorkspacePolicy {
-        scope: ResolvedWorkspaceScope,
-        response: Response<WorkspacePolicy>,
-    },
     WorkspaceQueueSettingsGet {
         scope: ResolvedWorkspaceScope,
         response: Response<Option<forge_persistence::RegisteredQueueSettings>>,
@@ -742,26 +736,9 @@ pub(crate) enum ForgeControlRequest {
         request: ApprovalDecisionRequest,
         response: Response<RegisteredApprovalRequest>,
     },
-    AutoApprovalScopeCreate {
-        request: AutoApprovalScopeCreateRequest,
-        response: Response<AutoApprovalScope>,
-    },
-    AutoApprovalScopeRevoke {
-        request: AutoApprovalScopeRevokeRequest,
-        response: Response<AutoApprovalScope>,
-    },
-    AutoApprovalScopeGet {
-        scope: ResolvedWorkspaceScope,
-        id: AutoApprovalScopeId,
-        response: Response<Option<AutoApprovalScope>>,
-    },
     ApprovalGrantConsume {
         request: ApprovalGrantConsumeRequest,
         response: Response<ApprovalGrantConsumeResult>,
-    },
-    AutoApprovalConsume {
-        request: AutoApprovalConsumeRequest,
-        response: Response<AutoApprovalConsumeResult>,
     },
     ApprovalCleanupPermitMint {
         owner: ApprovalCleanupOwner,

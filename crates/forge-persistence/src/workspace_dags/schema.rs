@@ -1,5 +1,6 @@
 //! Canonical `SQLite` schema creation and exact-shape validation for Goal DAG persistence.
 
+use crate::schema_sql::normalize_sql;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::DagStoreError;
@@ -126,11 +127,4 @@ pub(super) fn validate_node_verification_schema(
         }
     }
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect()
 }

@@ -1,19 +1,19 @@
 use super::{
     ActivityId, ApprovalDecision, ApprovalExecutionGrantReadback, ApprovalRequestId,
-    ApprovalRevision, AuthorizedExecutionRead, AutoApprovalScope, AutoApprovalScopeId,
-    BeginExecution, CompleteExecution, ExecutionAgentProvenance, ExecutionAuthorizationRequest,
-    ExecutionGrant, ExecutionGrantId, ExecutionGrantRevision, ExecutionId, ExecutionListLimit,
-    ExecutionOutputCursor, ExecutionOutputEvent, ExecutionOutputRead, FailExecution,
-    GoalEvidenceRef, GoalWorkAttribution, MarkExecutionRunning, PolicyRevision,
-    RegisteredApprovalRequest, RegisteredExecution, TimestampMillis, TransactionBehavior,
-    VerificationInputEvidence, VerificationProjection, WorkspaceId, WorkspacePolicy,
-    WorkspaceStore, WorkspaceStoreError, associate_work_evidence, map_execution_journal_error,
+    ApprovalRevision, AuthorizedExecutionRead, BeginExecution, CompleteExecution,
+    ExecutionAgentProvenance, ExecutionAuthorizationRequest, ExecutionGrant, ExecutionGrantId,
+    ExecutionGrantRevision, ExecutionId, ExecutionListLimit, ExecutionOutputCursor,
+    ExecutionOutputEvent, ExecutionOutputRead, FailExecution, GoalEvidenceRef, GoalWorkAttribution,
+    MarkExecutionRunning, RegisteredApprovalRequest, RegisteredExecution, TimestampMillis,
+    TransactionBehavior, VerificationProjection, WorkspaceId, WorkspacePolicy, WorkspaceStore,
+    WorkspaceStoreError, associate_work_evidence, map_execution_journal_error,
     workspace_admission_envelopes, workspace_approvals, workspace_executions,
     workspace_verification,
 };
 
 impl WorkspaceStore {
     /// Persist one Activity-attributed execution intent before process spawn.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn begin_execution(
         &mut self,
         command: &BeginExecution,
@@ -21,6 +21,7 @@ impl WorkspaceStore {
         self.begin_execution_for_goal(command, None)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn begin_execution_for_goal(
         &mut self,
         command: &BeginExecution,
@@ -56,6 +57,7 @@ impl WorkspaceStore {
     }
 
     /// Persist terminal process evidence after every descendant has been reaped.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn complete_execution(
         &mut self,
         command: &CompleteExecution,
@@ -69,6 +71,7 @@ impl WorkspaceStore {
 
     /// Atomically retain the validated fixed-name generated package manifest
     /// with the terminal execution outcome.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn complete_execution_with_generated_package(
         &mut self,
         command: &CompleteExecution,
@@ -86,6 +89,7 @@ impl WorkspaceStore {
     }
 
     /// Persist a typed internal failure when no uncertain process effect remains.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fail_execution(
         &mut self,
         command: FailExecution,
@@ -146,23 +150,6 @@ impl WorkspaceStore {
             workspace_executions::get_native_closure_snapshot(&self.connection, execution_id)?;
         self.ensure_live_binding()?;
         Ok(snapshot)
-    }
-
-    /// Mark bounded pre-crash execution intents as interrupted during restart.
-    pub fn reconcile_interrupted_executions(
-        &mut self,
-        observed_at: TimestampMillis,
-        limit: ExecutionListLimit,
-    ) -> Result<Vec<RegisteredExecution>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_executions::reconcile_interrupted_executions(
-            &mut self.connection,
-            observed_at,
-            limit,
-        )?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
     }
 
     /// Read one durable execution record by stable identity.
@@ -227,6 +214,7 @@ impl WorkspaceStore {
 
     /// Return only durable generated-artifact metadata; callers derive any
     /// product-cache path from this execution identity outside `SQLite`.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn generated_package_manifest(
         &self,
         execution_id: ExecutionId,
@@ -285,6 +273,7 @@ impl WorkspaceStore {
     }
 
     /// List bounded execution evidence for one Activity.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn list_executions(
         &self,
         activity_id: ActivityId,
@@ -343,31 +332,6 @@ impl WorkspaceStore {
         Ok(result)
     }
 
-    /// Read one Agent-owned output prefix with execution provenance and the
-    /// current Agent snapshot checked by the same `SQLite` transaction.
-    pub fn read_execution_output_events_authorized(
-        &self,
-        activity_id: ActivityId,
-        execution_id: ExecutionId,
-        provenance: &ExecutionAgentProvenance,
-        cursor: ExecutionOutputCursor,
-        max_bytes: u64,
-        max_events: usize,
-    ) -> Result<ExecutionOutputRead, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_executions::read_output_events_authorized(
-            &self.connection,
-            activity_id,
-            execution_id,
-            provenance,
-            cursor,
-            max_bytes,
-            max_events,
-        )?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
     pub fn ensure_workspace_policy(
         &mut self,
         observed_at: TimestampMillis,
@@ -381,31 +345,7 @@ impl WorkspaceStore {
         Ok(policy)
     }
 
-    pub fn get_workspace_policy(&self) -> Result<Option<WorkspacePolicy>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let policy = workspace_approvals::get_policy(&self.connection)?;
-        self.ensure_live_binding()?;
-        Ok(policy)
-    }
-
-    pub fn replace_workspace_policy(
-        &mut self,
-        policy: &WorkspacePolicy,
-        expected_revision: PolicyRevision,
-        observed_at: TimestampMillis,
-    ) -> Result<WorkspacePolicy, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_approvals::replace_policy(
-            &mut self.connection,
-            policy,
-            expected_revision,
-            observed_at,
-        )?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
+    #[cfg(any(test, feature = "test-support"))]
     pub fn insert_pending_approval(
         &mut self,
         request: &RegisteredApprovalRequest,
@@ -413,6 +353,7 @@ impl WorkspaceStore {
         self.insert_pending_approval_for_goal(request, None)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn insert_pending_approval_for_goal(
         &mut self,
         request: &RegisteredApprovalRequest,
@@ -477,6 +418,7 @@ impl WorkspaceStore {
         Ok(result)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn get_approval_request(
         &self,
         id: ApprovalRequestId,
@@ -572,47 +514,6 @@ impl WorkspaceStore {
         Ok(result)
     }
 
-    pub fn create_auto_approval_scope(
-        &mut self,
-        scope: &AutoApprovalScope,
-        created_at: TimestampMillis,
-    ) -> Result<AutoApprovalScope, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result =
-            workspace_approvals::create_auto_scope(&mut self.connection, scope, created_at)?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    pub fn get_auto_approval_scope(
-        &self,
-        id: AutoApprovalScopeId,
-    ) -> Result<Option<AutoApprovalScope>, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_approvals::get_auto_scope(&self.connection, id)?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    pub fn revoke_auto_approval_scope(
-        &mut self,
-        id: AutoApprovalScopeId,
-        expected_revision: forge_domain::AutoApprovalScopeRevision,
-        observed_at: TimestampMillis,
-    ) -> Result<AutoApprovalScope, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_approvals::revoke_auto_scope(
-            &mut self.connection,
-            id,
-            expected_revision,
-            observed_at,
-        )?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn consume_grant_and_begin_execution(
         &mut self,
@@ -634,37 +535,6 @@ impl WorkspaceStore {
             observed_at,
             admission,
             admission_envelope,
-        )?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn consume_auto_scope_and_begin_execution(
-        &mut self,
-        scope_id: AutoApprovalScopeId,
-        expected_scope_revision: forge_domain::AutoApprovalScopeRevision,
-        approval_id: ApprovalRequestId,
-        grant_id: ExecutionGrantId,
-        request: ExecutionAuthorizationRequest,
-        begin: &BeginExecution,
-        observed_at: TimestampMillis,
-        goal: Option<GoalWorkAttribution>,
-        verification: Option<VerificationInputEvidence>,
-    ) -> Result<crate::AutoApprovalExecutionRecord, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result = workspace_approvals::consume_auto_scope_and_begin_execution(
-            &mut self.connection,
-            scope_id,
-            expected_scope_revision,
-            approval_id,
-            grant_id,
-            request,
-            begin,
-            observed_at,
-            goal,
-            verification,
         )?;
         self.capture_sidecar_identities()?;
         self.ensure_live_binding()?;

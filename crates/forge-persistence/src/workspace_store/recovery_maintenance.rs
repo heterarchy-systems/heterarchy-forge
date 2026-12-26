@@ -5,7 +5,9 @@ use forge_domain::{
     RecoveryLeaseReleaseDecision, RecoveryLeaseTransitionError, RecoveryMaintenanceLease,
     RegisteredActivity, RegisteredExecution, ReleaseRecoveryLease, TimestampMillis,
 };
-use rusqlite::{Transaction, TransactionBehavior};
+use rusqlite::Transaction;
+#[cfg(any(test, feature = "test-support"))]
+use rusqlite::TransactionBehavior;
 
 use super::{WorkspaceJournalBinding, WorkspaceStore, WorkspaceStoreError};
 use crate::RecoveryStoreError;
@@ -13,6 +15,7 @@ use crate::RecoveryStoreError;
 impl WorkspaceStore {
     /// Classify both durable families behind the exact original live lease.
     /// This does not establish process closure or release any admission fence.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn classify_recovery_maintenance(
         &mut self,
         binding: &WorkspaceJournalBinding,

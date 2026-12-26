@@ -1,6 +1,7 @@
 //! Durable persistence for isolated DAG-node candidates and their
 //! cryptographically bound verification-input executions.
 
+use crate::schema_sql::normalize_sql;
 use std::collections::{HashMap, HashSet};
 
 use forge_domain::{
@@ -1279,11 +1280,4 @@ fn valid_verification_input_fingerprint(value: &str) -> bool {
     value
         .strip_prefix("blake3-256:")
         .is_some_and(valid_tree_digest)
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect()
 }

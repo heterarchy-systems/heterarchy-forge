@@ -16,6 +16,7 @@ pub use export::{
     InboxReceipt as AgentOperationsInboxReceipt, PresenceRow as AgentOperationsPresenceRow,
 };
 
+use crate::schema_sql::normalize_sql;
 use forge_domain::{TimestampMillis, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
@@ -723,13 +724,6 @@ fn read_schema_sql(
         ));
     }
     Ok(Some(actual))
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect()
 }
 
 fn validate_columns(

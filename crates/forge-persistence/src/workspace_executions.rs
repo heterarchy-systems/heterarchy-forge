@@ -44,11 +44,11 @@ use codec::{
     encode_principal, encode_project_command_class, encode_state, output_total_i64, timestamp_i64,
     validate_byte_length, validate_exact_length, validate_optional_bounded_length,
 };
+#[cfg(test)]
+use schema::validate_schema_v30;
 pub(crate) use schema::{
     create_schema, migrate_output_events_to_v31, schema_objects, validate_schema,
 };
-#[cfg(test)]
-use schema::{normalized_sql, validate_schema_v30};
 use schema::{validate_column_shape, validate_foreign_keys, validate_schema_sql};
 
 pub(crate) const EXPECTED_EXECUTIONS_TABLE_SQL: &str = "CREATE TABLE executions (execution_id BLOB PRIMARY KEY NOT NULL CHECK(length(execution_id) = 16), workspace_id BLOB NOT NULL REFERENCES workspace(workspace_id), activity_id BLOB NOT NULL REFERENCES activities(activity_id), state INTEGER NOT NULL CHECK(state IN (0, 1, 2, 3, 4, 5, 6)), mode INTEGER NOT NULL CHECK(mode IN (0, 1)), request_digest BLOB NOT NULL CHECK(length(request_digest) = 32), cwd BLOB CHECK(cwd IS NULL OR length(cwd) BETWEEN 1 AND 4096), timeout_ms INTEGER NOT NULL CHECK(timeout_ms BETWEEN 100 AND 600000), output_limit INTEGER NOT NULL CHECK(output_limit BETWEEN 1 AND 1048576), workspace_read INTEGER NOT NULL CHECK(workspace_read IN (0, 1)), workspace_write INTEGER NOT NULL CHECK(workspace_write IN (0, 1)), network INTEGER NOT NULL CHECK(network IN (0, 1)), exit_code INTEGER CHECK(exit_code IS NULL OR exit_code BETWEEN -2147483648 AND 2147483647), signal INTEGER CHECK(signal IS NULL OR signal BETWEEN -2147483648 AND 2147483647), duration_ms INTEGER CHECK(duration_ms IS NULL OR duration_ms >= 0), stdout BLOB CHECK(stdout IS NULL OR length(stdout) <= 1048576), stdout_total_bytes INTEGER CHECK(stdout_total_bytes IS NULL OR stdout_total_bytes >= 0), stdout_truncated INTEGER CHECK(stdout_truncated IS NULL OR stdout_truncated IN (0, 1)), stderr BLOB CHECK(stderr IS NULL OR length(stderr) <= 1048576), stderr_total_bytes INTEGER CHECK(stderr_total_bytes IS NULL OR stderr_total_bytes >= 0), stderr_truncated INTEGER CHECK(stderr_truncated IS NULL OR stderr_truncated IN (0, 1)), failure_code INTEGER CHECK(failure_code IS NULL OR failure_code IN (0, 1, 2, 3, 4)), created_at_ms INTEGER NOT NULL CHECK(created_at_ms >= 0), updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms >= 0), revision INTEGER NOT NULL CHECK(revision >= 1), CHECK((state IN (0, 1, 6) AND exit_code IS NULL AND signal IS NULL AND duration_ms IS NULL AND stdout IS NULL AND stdout_total_bytes IS NULL AND stdout_truncated IS NULL AND stderr IS NULL AND stderr_total_bytes IS NULL AND stderr_truncated IS NULL AND failure_code IS NULL) OR (state IN (2, 4, 5) AND duration_ms IS NOT NULL AND stdout IS NOT NULL AND stdout_total_bytes IS NOT NULL AND stdout_truncated IS NOT NULL AND stderr IS NOT NULL AND stderr_total_bytes IS NOT NULL AND stderr_truncated IS NOT NULL AND failure_code IS NULL) OR (state = 3 AND ((duration_ms IS NOT NULL AND stdout IS NOT NULL AND stdout_total_bytes IS NOT NULL AND stdout_truncated IS NOT NULL AND stderr IS NOT NULL AND stderr_total_bytes IS NOT NULL AND stderr_truncated IS NOT NULL AND failure_code IS NULL) OR (exit_code IS NULL AND signal IS NULL AND duration_ms IS NULL AND stdout IS NULL AND stdout_total_bytes IS NULL AND stdout_truncated IS NULL AND stderr IS NULL AND stderr_total_bytes IS NULL AND stderr_truncated IS NULL AND failure_code IS NOT NULL)))))";
@@ -488,6 +488,7 @@ pub(crate) fn mark_execution_running(
     )
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn complete_execution(
     connection: &mut Connection,
     command: &CompleteExecution,
@@ -498,6 +499,7 @@ pub(crate) fn complete_execution(
 /// Complete a generated-package execution and persist its sealed manifest in
 /// the same durable transaction as its terminal outcome. No successful
 /// package result is exposed without its matching artifact evidence.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn complete_execution_with_generated_package(
     connection: &mut Connection,
     command: &CompleteExecution,
@@ -636,6 +638,7 @@ fn append_generated_package_in_transaction(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn fail_execution(
     connection: &mut Connection,
     command: FailExecution,
@@ -702,68 +705,6 @@ fn fail_execution_in_transaction(
     )?;
     append_execution_semantic_event(transaction, &record, SemanticEventKind::ExecutionTerminal)?;
     Ok(record)
-}
-
-pub(crate) fn reconcile_interrupted_executions(
-    connection: &mut Connection,
-    observed_at: TimestampMillis,
-    limit: ExecutionListLimit,
-) -> Result<Vec<RegisteredExecution>, ExecutionStoreError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let ids = {
-        let mut statement = transaction.prepare(
-            "SELECT execution_id FROM executions
-             WHERE state IN (0, 1)
-             ORDER BY updated_at_ms ASC, execution_id ASC LIMIT ?1",
-        )?;
-        let rows = statement.query_map(params![i64::from(limit.get())], |row| {
-            row.get::<_, Vec<u8>>(0)
-        })?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    let mut records = Vec::with_capacity(ids.len());
-    for raw_id in ids {
-        let id = decode_execution_id(&raw_id)?;
-        let current =
-            get_execution_tx(&transaction, id)?.ok_or(ExecutionStoreError::RecordMissing)?;
-        if observed_at.get() < current.timestamps().updated_at().get() {
-            return Err(ExecutionStoreError::TimestampOrder);
-        }
-        let next_revision = current
-            .revision()
-            .checked_next()
-            .map_err(|_| ExecutionStoreError::RevisionOverflow)?;
-        let updated = transaction.execute(
-            "UPDATE executions SET state = 6, updated_at_ms = ?1, revision = ?2
-             WHERE execution_id = ?3 AND state IN (0, 1) AND revision = ?4",
-            params![
-                timestamp_i64(observed_at),
-                next_revision.get(),
-                id.into_uuid().as_bytes(),
-                current.revision().get(),
-            ],
-        )?;
-        if updated != 1 {
-            return Err(ExecutionStoreError::RevisionConflict);
-        }
-        let record =
-            get_execution_tx(&transaction, id)?.ok_or(ExecutionStoreError::RecordMissing)?;
-        let verification =
-            crate::workspace_verification::finalize_in_transaction(&transaction, &record)?;
-        crate::workspace_effect_fact_outbox::append_execution_terminal(
-            &transaction,
-            &record,
-            verification.as_ref(),
-        )?;
-        append_execution_semantic_event(
-            &transaction,
-            &record,
-            SemanticEventKind::ExecutionTerminal,
-        )?;
-        records.push(record);
-    }
-    transaction.commit()?;
-    Ok(records)
 }
 
 /// Reconcile expired-authority executions inside a caller-owned transaction.
@@ -872,6 +813,7 @@ pub(crate) fn get_execution(
 
 /// Read only bounded manifest metadata. The artifact path remains derived by
 /// the execution runtime from the workspace and execution identities.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn get_generated_package_manifest(
     connection: &Connection,
     execution_id: ExecutionId,
@@ -1130,6 +1072,7 @@ fn validate_current_agent_snapshot(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn list_executions(
     connection: &Connection,
     activity_id: ActivityId,
@@ -1250,37 +1193,6 @@ pub(crate) fn read_output_events(
 ) -> Result<ExecutionOutputRead, ExecutionStoreError> {
     validate_output_read_limits(max_bytes, max_events)?;
     let transaction = connection.unchecked_transaction()?;
-    let result = read_output_events_in_transaction(&transaction, cursor, max_bytes, max_events)?;
-    transaction.commit()?;
-    Ok(result)
-}
-
-/// Read one output prefix only after the same `SQLite` snapshot has verified the
-/// Agent authority that owns the execution.
-pub(crate) fn read_output_events_authorized(
-    connection: &Connection,
-    activity_id: ActivityId,
-    execution_id: ExecutionId,
-    provenance: &ExecutionAgentProvenance,
-    cursor: ExecutionOutputCursor,
-    max_bytes: u64,
-    max_events: usize,
-) -> Result<ExecutionOutputRead, ExecutionStoreError> {
-    validate_output_read_limits(max_bytes, max_events)?;
-    if cursor.execution_id() != execution_id || provenance.execution_id() != execution_id {
-        return Err(ExecutionStoreError::InvalidOutputCursor);
-    }
-    let transaction = connection.unchecked_transaction()?;
-    let record =
-        get_execution_tx(&transaction, execution_id)?.ok_or(ExecutionStoreError::RecordMissing)?;
-    if record.activity_id() != activity_id
-        || !record
-            .provenance()
-            .is_some_and(|stored| stored.matches_actor_authority(provenance))
-    {
-        return Err(ExecutionStoreError::AgentAuthorityConflict);
-    }
-    validate_current_agent_snapshot(&transaction, record.workspace_id(), activity_id, provenance)?;
     let result = read_output_events_in_transaction(&transaction, cursor, max_bytes, max_events)?;
     transaction.commit()?;
     Ok(result)

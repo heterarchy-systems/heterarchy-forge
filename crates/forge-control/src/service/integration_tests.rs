@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -11,12 +10,10 @@ use forge_domain::{
     ActivityListLimit, ActivityLiveness, AgentFocus, AgentFocusNode, AgentInstanceRevision,
     AuthenticatedPrincipal, CloseActivity, CreateActivity, DagAcceptanceCriterion,
     DagNodeDefinition, DagNodeId, DagNodeObjective, DagNodeOrdinal, DagNodeTitle, DagRevision,
-    DagRevisionId, DagRevisionNumber, EstablishWorkspace, ExecutionArgument, ExecutionAttribution,
-    ExecutionCommandId, ExecutionId, ExecutionKind, ExecutionLimits, ExecutionOutputLimit,
-    ExecutionPermissions, ExecutionProgram, ExecutionRequest, ExecutionTimeoutMillis,
-    GoalAttribution, GoalContract, GoalId, GoalNodeAttribution, GoalObjective, GoalStatement,
-    GoalVerificationRequirement, LocationState, ProjectCommandEvidence, RegisteredDagNode,
-    RegisteredGoal, RenewActivityLease, SetLocationState, WorkspaceRoot,
+    DagRevisionId, DagRevisionNumber, EstablishWorkspace, ExecutionCommandId, ExecutionId,
+    ExecutionRequest, GoalAttribution, GoalContract, GoalId, GoalNodeAttribution, GoalObjective,
+    GoalStatement, GoalVerificationRequirement, LocationState, ProjectCommandEvidence,
+    RegisteredDagNode, RegisteredGoal, RenewActivityLease, SetLocationState, WorkspaceRoot,
 };
 use forge_execution::{
     RUST_CI_SANDBOX_MARKER_ENV, RUST_CI_SANDBOX_MARKER_VALUE, RustCiDiscoveryInput,
@@ -128,7 +125,7 @@ fn wait_for_terminal_execution(
     scope: &ResolvedWorkspaceScope,
     execution_id: ExecutionId,
 ) -> Result<forge_domain::RegisteredExecution, Box<dyn std::error::Error>> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let record = client
             .execution_get(scope.clone(), execution_id)?
@@ -651,79 +648,6 @@ fn create_active_execution_goal_node(
         observed_at: timestamp(3)?,
     })?;
     Ok((goal, active, actor))
-}
-
-fn sleeping_execution_request(
-    execution_id: ExecutionId,
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-) -> Result<ExecutionRequest, Box<dyn std::error::Error>> {
-    Ok(ExecutionRequest::new(
-        ExecutionAttribution::new(execution_id, workspace_id, activity_id),
-        ExecutionKind::Structured {
-            program: ExecutionProgram::new(PathBuf::from("/bin/sleep"))?,
-            arguments: vec![ExecutionArgument::new(OsString::from("30"))?],
-        },
-        None,
-        ExecutionLimits::new(
-            ExecutionTimeoutMillis::new(30_000)?,
-            ExecutionOutputLimit::new(1_024)?,
-        ),
-        ExecutionPermissions::new(false, false, false),
-    )?)
-}
-
-fn successful_execution_request(
-    execution_id: ExecutionId,
-    workspace_id: WorkspaceId,
-    activity_id: ActivityId,
-) -> Result<ExecutionRequest, Box<dyn std::error::Error>> {
-    Ok(ExecutionRequest::new(
-        ExecutionAttribution::new(execution_id, workspace_id, activity_id),
-        ExecutionKind::Structured {
-            program: ExecutionProgram::new(PathBuf::from("/usr/bin/true"))?,
-            arguments: Vec::new(),
-        },
-        None,
-        ExecutionLimits::new(
-            ExecutionTimeoutMillis::new(2_000)?,
-            ExecutionOutputLimit::new(1_024)?,
-        ),
-        ExecutionPermissions::new(false, false, false),
-    )?)
-}
-
-fn create_supervisor_goal(
-    client: &crate::ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
-    activity_id: ActivityId,
-) -> Result<(RegisteredGoal, forge_domain::ActivityCoordinatorActor), Box<dyn std::error::Error>> {
-    let actor = claim_stdio_coordinator(
-        client,
-        scope,
-        activity_id,
-        forge_domain::AgentInstanceId::from_uuid(id(0xEB06)),
-        "Supervisor coordinator",
-        timestamp(1)?,
-    )?;
-    let goal = RegisteredGoal::create(
-        GoalId::from_uuid(id(0xEB04)),
-        scope.workspace_id(),
-        activity_id,
-        GoalContract::new(
-            GoalObjective::new("Observe one approved execution".to_owned())?,
-            vec![GoalStatement::new(
-                "The linked approval and execution are terminal".to_owned(),
-            )?],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        )?,
-        timestamp(2)?,
-    );
-    let _ = client.goal_create(scope.clone(), actor, goal.clone())?;
-    Ok((goal, actor))
 }
 
 fn assert_single_node_dag_projection(
@@ -2095,343 +2019,53 @@ fn control_worker_round_trips_coordinator_owned_dag_plan_and_node_lifecycle()
     Ok(())
 }
 
-#[test]
-fn execution_supervisor_and_control_worker_complete_without_blocking_leases()
--> Result<(), Box<dyn std::error::Error>> {
-    if nested_sandbox_execution_is_unavailable() {
-        return Ok(());
-    }
-    let fixture = fixture("worker-execution-supervisor", &[0], 1)?;
-    let locator = locator_for(&fixture.control, fixture.location_id, "workspace-0")?;
-    let cleanup_root = fixture.root.clone();
-    let location_id = fixture.location_id;
-    let (client, mut worker) = ForgeControlWorker::start(fixture.control)?;
-    let scope = client.resolve_workspace(
-        location_id,
-        forge_domain::LocationRevision::INITIAL,
-        locator,
-    )?;
-    let activity_id = ActivityId::from_uuid(id(0xEB01));
-    let owner = RuntimeInstanceId::from_uuid(id(0xEB02));
-    let bootstrapped = client.bootstrap_activity(
-        scope.clone(),
-        activity_id,
-        owner,
-        timestamp(0)?,
-        timestamp(60_000)?,
-    )?;
-    let activity = bootstrapped
-        .activity()
-        .ok_or("execution Activity missing")?;
-    let observed_at = activity.created_at();
-    let execution_id = ExecutionId::from_uuid(id(0xEB03));
-    let request = sleeping_execution_request(execution_id, scope.workspace_id(), activity_id)?;
-    let mut execution_coordinator = ForgeExecutionCoordinator::start(client.clone(), 1)?;
-    let execution_client = execution_coordinator.client();
-    let mut approval_coordinator =
-        ForgeApprovalCoordinator::start(client.clone(), execution_client.clone())?;
-    let approval_client = approval_coordinator.client();
-    let (goal, coordinator_actor) = create_supervisor_goal(&client, &scope, activity_id)?;
-    let submitted = approval_client.submit_execution(
-        SubmitExecutionForApproval::direct(scope.clone(), activity_id, owner, request)
-            .with_goal(GoalAttribution::new(goal.id(), goal.revision())),
-    )?;
-    assert_eq!(submitted.status(), ApprovalSubmissionStatus::Pending);
-    assert_eq!(approval_client.list_pending(scope.clone())?.len(), 1);
-    let pending_review = client.goal_review(scope.clone(), activity_id, goal.id())?;
-    assert!(pending_review.blockers().iter().any(|blocker| matches!(
-        blocker,
-        forge_domain::GoalCompletionBlocker::PendingApproval(_)
-    )));
-    approval_client.approve_once(submitted.approval_id())?;
-
-    // The synchronous control owner remains responsive because it never
-    // waits on the long-running process handle.
-    assert_eq!(
-        client
-            .list_activity_projections(scope.clone(), observed_at, ActivityListLimit::DEFAULT,)?
-            .len(),
-        1
-    );
-    assert_eq!(approval_client.emergency_stop()?, 1);
-    let completed = client
-        .execution_get(scope.clone(), execution_id)?
-        .ok_or("coordinator terminal record missing")?;
-    assert_eq!(completed.state(), forge_domain::ExecutionState::Cancelled);
-    assert!(
-        client
-            .goal_review(scope.clone(), activity_id, goal.id())?
-            .can_complete()
-    );
-    let completed_goal = client.goal_complete(GoalCompletionRequest {
-        scope,
-        activity_id,
-        actor: coordinator_actor,
-        goal_id: goal.id(),
-        expected_revision: goal.revision(),
-        review_id: id(0xEB05),
-        observed_at: timestamp(70_000)?,
-    })?;
-    assert_eq!(
-        completed_goal.status().kind(),
-        forge_domain::GoalStatusKind::Completed
-    );
-    let approval_report = approval_coordinator.shutdown()?;
-    assert_eq!(approval_report.pending_cancelled(), 0);
-    let report = execution_coordinator.shutdown()?;
-    assert_eq!(report.terminal_records(), 1);
-    worker.shutdown()?;
-    fs::remove_dir_all(cleanup_root)?;
-    Ok(())
+/// One Agent `make:ci` command submitted through the coordinators production uses.
+struct SubmittedCommand {
+    cleanup_root: PathBuf,
+    workspace_root: PathBuf,
+    client: crate::ForgeControlClient,
+    worker: ForgeControlWorker,
+    execution: ForgeExecutionCoordinator,
+    approval: ForgeApprovalCoordinator,
+    scope: ResolvedWorkspaceScope,
+    activity_id: ActivityId,
+    owner: RuntimeInstanceId,
+    goal: RegisteredGoal,
+    node: RegisteredDagNode,
+    actor: forge_domain::ActivityCoordinatorActor,
+    authority: AgentExecutionAuthorityRequest,
+    evidence: ProjectCommandEvidence,
+    request: ExecutionRequest,
+    approval_id: forge_domain::ApprovalRequestId,
 }
 
-#[test]
-fn explicit_approval_runs_structured_process_to_durable_success()
--> Result<(), Box<dyn std::error::Error>> {
-    if nested_sandbox_execution_is_unavailable() {
-        return Ok(());
-    }
-    let fixture = fixture("explicit-approval-success", &[0], 1)?;
-    let workspace_root = fixture.workspaces[0].clone();
-    let locator = locator_for(&fixture.control, fixture.location_id, "workspace-0")?;
-    let cleanup_root = fixture.root.clone();
-    let location_id = fixture.location_id;
-    let (client, mut worker) = ForgeControlWorker::start(fixture.control)?;
-    let scope = client.resolve_workspace(
-        location_id,
-        forge_domain::LocationRevision::INITIAL,
-        locator,
-    )?;
-    let activity_id = ActivityId::from_uuid(id(0xEBD1));
-    let owner = RuntimeInstanceId::from_uuid(id(0xEBD2));
-    let bootstrap = client.bootstrap_activity(
-        scope.clone(),
-        activity_id,
-        owner,
-        timestamp(0)?,
-        timestamp(60_000)?,
-    )?;
-    let _activity = bootstrap
-        .activity()
-        .ok_or("explicit approval Activity missing")?;
-    let execution_id = ExecutionId::from_uuid(id(0xEBD3));
-    let request = ExecutionRequest::new(
-        ExecutionAttribution::new(execution_id, scope.workspace_id(), activity_id),
-        ExecutionKind::Structured {
-            program: ExecutionProgram::new(PathBuf::from("/usr/bin/printf"))?,
-            arguments: vec![ExecutionArgument::new(OsString::from("approved\n"))?],
-        },
-        None,
-        ExecutionLimits::new(
-            ExecutionTimeoutMillis::new(2_000)?,
-            ExecutionOutputLimit::new(1_024)?,
-        ),
-        ExecutionPermissions::new(false, false, false),
-    )?;
-    let mut execution_coordinator = ForgeExecutionCoordinator::start(client.clone(), 1)?;
-    let mut approval_coordinator =
-        ForgeApprovalCoordinator::start(client.clone(), execution_coordinator.client())?;
-    let approval_client = approval_coordinator.client();
-    let submitted = approval_client.submit_execution(SubmitExecutionForApproval::direct(
-        scope.clone(),
-        activity_id,
-        owner,
-        request,
-    ))?;
-    assert_eq!(submitted.status(), ApprovalSubmissionStatus::Pending);
-    assert_eq!(approval_client.list_pending(scope.clone())?.len(), 1);
-    assert_eq!(
-        approval_client.approve_once(submitted.approval_id())?,
-        execution_id
-    );
-
-    let completed = wait_for_terminal_execution(&client, &scope, execution_id)?;
-    assert_eq!(completed.state(), forge_domain::ExecutionState::Completed);
-    let outcome = completed
-        .outcome()
-        .ok_or("approved execution outcome missing")?;
-    assert_eq!(
-        outcome.status(),
-        forge_domain::ExecutionCompletionStatus::Exited
-    );
-    assert_eq!(outcome.exit_code(), Some(0));
-    assert_eq!(outcome.stdout().retained(), b"approved\n");
-    assert_eq!(outcome.stdout().total_bytes(), 9);
-    assert!(!outcome.stdout().truncated());
-    assert!(outcome.stderr().retained().is_empty());
-    assert_eq!(outcome.stderr().total_bytes(), 0);
-    assert!(!outcome.stderr().truncated());
-    assert!(approval_client.list_pending(scope)?.is_empty());
-
-    let approval_report = approval_coordinator.shutdown()?;
-    assert_eq!(approval_report.pending_cancelled(), 0);
-    let execution_report = execution_coordinator.shutdown()?;
-    assert_eq!(execution_report.terminal_records(), 1);
-    worker.shutdown()?;
-
-    let layout = WorkspaceStateLayout::inspect_existing(&workspace_root)?
-        .ok_or("explicit approval layout missing")?;
-    let store = WorkspaceStore::open_existing(&layout)?;
-    let approval = store
-        .get_approval_request(submitted.approval_id())?
-        .ok_or("approved audit record missing")?;
-    assert_eq!(
-        approval.state(),
-        forge_domain::ApprovalRequestState::Approved
-    );
-    let durable_execution = store
-        .get_execution(execution_id)?
-        .ok_or("durable approved execution missing")?;
-    assert_eq!(durable_execution, completed);
-
-    fs::remove_dir_all(cleanup_root)?;
-    Ok(())
-}
-
-#[test]
-fn attributed_execution_projects_goal_and_dag_evidence_without_auto_completing_node()
--> Result<(), Box<dyn std::error::Error>> {
-    if nested_sandbox_execution_is_unavailable() {
-        return Ok(());
-    }
-    let fixture = fixture("goal-dag-execution-evidence", &[0], 1)?;
-    let workspace_root = fixture.workspaces[0].clone();
-    let locator = locator_for(&fixture.control, fixture.location_id, "workspace-0")?;
-    let cleanup_root = fixture.root.clone();
-    let (client, mut worker) = ForgeControlWorker::start(fixture.control)?;
-    let scope = client.resolve_workspace(
-        fixture.location_id,
-        forge_domain::LocationRevision::INITIAL,
-        locator,
-    )?;
-    let activity_id = ActivityId::from_uuid(id(0xEBC4));
-    let owner = RuntimeInstanceId::from_uuid(id(0xEBC5));
-    let _activity = client
-        .bootstrap_activity(
-            scope.clone(),
-            activity_id,
-            owner,
-            timestamp(0)?,
-            timestamp(60_000)?,
-        )?
-        .activity()
-        .cloned()
-        .ok_or("Goal/DAG execution Activity missing")?;
-    let execution_id = ExecutionId::from_uuid(id(0xEBC6));
-    let request = successful_execution_request(execution_id, scope.workspace_id(), activity_id)?;
-    let (goal, active, coordinator_actor) =
-        create_active_execution_goal_node(&client, &scope, &request)?;
-    let attribution = GoalNodeAttribution::new(
-        goal.id(),
-        goal.revision(),
-        active.dag_revision(),
-        active.id(),
-        active.revision(),
-    );
-    let mut execution_coordinator = ForgeExecutionCoordinator::start(client.clone(), 1)?;
-    let mut approval_coordinator =
-        ForgeApprovalCoordinator::start(client.clone(), execution_coordinator.client())?;
-    let approval_client = approval_coordinator.client();
-    let submitted = approval_client.submit_execution(
-        SubmitExecutionForApproval::direct(scope.clone(), activity_id, owner, request)
-            .with_goal_node(attribution),
-    )?;
-    assert_eq!(submitted.status(), ApprovalSubmissionStatus::Pending);
-    assert_single_node_dag_projection(
-        &client,
-        &scope,
-        goal.id(),
-        1,
-        &forge_domain::DagNodeLifecycle::Active,
-    )?;
-    assert_pending_approval_blocker(
-        &client,
-        &scope,
-        activity_id,
-        goal.id(),
-        submitted.approval_id(),
-    )?;
-
-    assert_eq!(
-        approval_client.approve_once(submitted.approval_id())?,
-        execution_id
-    );
-    let completed_execution = wait_for_terminal_execution(&client, &scope, execution_id)?;
-    assert_eq!(
-        completed_execution.state(),
-        forge_domain::ExecutionState::Completed
-    );
-    assert_single_node_dag_projection(
-        &client,
-        &scope,
-        goal.id(),
-        2,
-        &forge_domain::DagNodeLifecycle::Active,
-    )?;
-    assert_unsettled_dag_review(
-        &client,
-        &scope,
-        activity_id,
-        goal.id(),
-        active.dag_revision(),
-    )?;
-    complete_attributed_goal_node(&client, &scope, coordinator_actor, &goal, &active)?;
-
-    let approval_report = approval_coordinator.shutdown()?;
-    assert_eq!(approval_report.pending_cancelled(), 0);
-    let execution_report = execution_coordinator.shutdown()?;
-    assert_eq!(execution_report.terminal_records(), 1);
-    worker.shutdown()?;
-    assert_durable_goal_dag_evidence(
-        &workspace_root,
-        goal.id(),
-        submitted.approval_id(),
-        execution_id,
-    )?;
-    fs::remove_dir_all(cleanup_root)?;
-    Ok(())
-}
-
-fn prepare_discovered_command_authority(
+/// Give the Activity coordinator one active node and focus it for `make:ci`.
+fn focus_make_ci_agent(
     client: &crate::ForgeControlClient,
     scope: &ResolvedWorkspaceScope,
-    activity_id: ActivityId,
-    runtime_instance_id: RuntimeInstanceId,
     request: &ExecutionRequest,
 ) -> Result<
     (
-        GoalNodeAttribution,
+        RegisteredGoal,
+        RegisteredDagNode,
+        forge_domain::ActivityCoordinatorActor,
         AgentExecutionAuthorityRequest,
-        ProjectCommandEvidence,
-        ExecutionRequest,
     ),
     Box<dyn std::error::Error>,
 > {
-    let command_snapshot = client.project_command_list(ProjectCommandListRequest {
-        scope: scope.clone(),
-        activity: FileActivityScope {
-            activity_id,
-            runtime_instance_id,
-            observed_at: timestamp(4)?,
-        },
-    })?;
-    let resolved = command_snapshot
-        .resolve_execution(&ProjectCommandId::new("make:ci".to_owned())?, request.id())?;
-    let command_evidence = ProjectCommandEvidence::new(resolved.class(), resolved.fingerprint());
-    let resolved_request = resolved.request().clone();
-    let (goal, node, actor) = create_active_execution_goal_node(client, scope, &resolved_request)?;
-    let focus = AgentFocus::new(
-        Some(GoalAttribution::new(goal.id(), goal.revision())),
-        Some(node.dag_revision()),
-        Some(AgentFocusNode::new(node.id(), node.revision())),
-    )?;
+    let activity_id = request.activity_id();
+    let (goal, node, actor) = create_active_execution_goal_node(client, scope, request)?;
     let focused = client.agent_set_focus(crate::AgentFocusRequest {
         scope: scope.clone(),
         activity_id,
         actor,
         agent_id: actor.agent_id(),
         expected_revision: AgentInstanceRevision::INITIAL,
-        focus,
+        focus: AgentFocus::new(
+            Some(GoalAttribution::new(goal.id(), goal.revision())),
+            Some(node.dag_revision()),
+            Some(AgentFocusNode::new(node.id(), node.revision())),
+        )?,
         observed_at: timestamp(4)?,
     })?;
     let attribution = GoalNodeAttribution::new(
@@ -2451,46 +2085,29 @@ fn prepare_discovered_command_authority(
         attribution,
         command_id: ExecutionCommandId::new("make:ci".to_owned())?,
     };
-    Ok((attribution, authority, command_evidence, resolved_request))
+    Ok((goal, node, actor, authority))
 }
 
-#[test]
-fn bounded_auto_approval_starts_discovered_and_analyzed_shell_and_leaves_audit()
--> Result<(), Box<dyn std::error::Error>> {
-    if nested_sandbox_execution_is_unavailable() {
-        return Ok(());
-    }
-    let fixture = fixture("auto-approval", &[0], 1)?;
-    let cleanup_root = fixture.root.clone();
-    let result = exercise_auto_approval_audit(fixture);
-    let cleanup = cleanup_test_root(cleanup_root);
-    if let Err(error) = result {
-        let mut cause = error.source();
-        for depth in 0..8 {
-            let Some(current) = cause else { break };
-            eprintln!("auto approval cause[{depth}]: {current}");
-            cause = current.source();
-        }
-        if let Err(cleanup_error) = cleanup {
-            eprintln!("auto approval fixture cleanup also failed: {cleanup_error}");
-        }
-        return Err(error);
-    }
-    cleanup
-}
-
-fn exercise_auto_approval_audit(fixture: Fixture) -> Result<(), Box<dyn std::error::Error>> {
+fn submit_make_ci(
+    name: &str,
+    recipe: &str,
+) -> Result<SubmittedCommand, Box<dyn std::error::Error>> {
+    let fixture = fixture(name, &[0], 1)?;
     let workspace_root = fixture.workspaces[0].clone();
+    fs::write(
+        workspace_root.join("Makefile"),
+        format!("ci:\n\t@{recipe}\n"),
+    )?;
+    let capability = prepare_test_rust_ci_capability(&fixture.root)?;
     let locator = locator_for(&fixture.control, fixture.location_id, "workspace-0")?;
-    let location_id = fixture.location_id;
-    let (client, mut worker) = ForgeControlWorker::start(fixture.control)?;
+    let (client, worker) = ForgeControlWorker::start(fixture.control)?;
     let scope = client.resolve_workspace(
-        location_id,
+        fixture.location_id,
         forge_domain::LocationRevision::INITIAL,
         locator,
     )?;
-    let activity_id = ActivityId::from_uuid(id(0xEC01));
-    let owner = RuntimeInstanceId::from_uuid(id(0xEC02));
+    let activity_id = ActivityId::from_uuid(id(0xEBC4));
+    let owner = RuntimeInstanceId::from_uuid(id(0xEBC5));
     let bootstrap = client.bootstrap_activity(
         scope.clone(),
         activity_id,
@@ -2499,75 +2116,224 @@ fn exercise_auto_approval_audit(fixture: Fixture) -> Result<(), Box<dyn std::err
         timestamp(60_000)?,
     )?;
     assert!(bootstrap.activity().is_some());
-    fs::write(fixture.workspaces[0].join("Makefile"), "ci:\n\t@true\n")?;
-    let capability = prepare_test_rust_ci_capability(&fixture.root)?;
-    let mut execution_coordinator = ForgeExecutionCoordinator::start_with_rust_ci_capability(
+    let resolved = client
+        .project_command_list(ProjectCommandListRequest {
+            scope: scope.clone(),
+            activity: FileActivityScope {
+                activity_id,
+                runtime_instance_id: owner,
+                observed_at: timestamp(4)?,
+            },
+        })?
+        .resolve_execution(
+            &ProjectCommandId::new("make:ci".to_owned())?,
+            ExecutionId::from_uuid(id(0xEBC6)),
+        )?;
+    let evidence = ProjectCommandEvidence::new(resolved.class(), resolved.fingerprint());
+    let request = resolved.request().clone();
+    let (goal, node, actor, authority) = focus_make_ci_agent(&client, &scope, &request)?;
+    let execution = ForgeExecutionCoordinator::start_with_rust_ci_capability(
         client.clone(),
-        2,
+        1,
         crate::RustCiRuntimeMode::enabled(capability),
     )?;
-    let mut approval_coordinator =
-        ForgeApprovalCoordinator::start(client.clone(), execution_coordinator.client())?;
-    let approval_client = approval_coordinator.client();
-    assert!(approval_client.set_auto_approval(scope.clone(), true)?);
-    let execution_id = ExecutionId::from_uuid(id(0xEC03));
-    let request = ExecutionRequest::new(
-        ExecutionAttribution::new(execution_id, scope.workspace_id(), activity_id),
-        ExecutionKind::Structured {
-            program: ExecutionProgram::new(PathBuf::from(crate::command::RUST_CI_PROGRAM))?,
-            arguments: vec![ExecutionArgument::new(OsString::from("ci"))?],
-        },
-        None,
-        ExecutionLimits::new(
-            ExecutionTimeoutMillis::new(1_000)?,
-            ExecutionOutputLimit::new(1_024)?,
-        ),
-        ExecutionPermissions::new(true, false, false),
-    )?;
-    let (attribution, authority, command_evidence, command_request) =
-        prepare_discovered_command_authority(&client, &scope, activity_id, owner, &request)?;
-    let submission = approval_client.submit_execution(
+    let approval = ForgeApprovalCoordinator::start(client.clone(), execution.client())?;
+    let submitted = approval.client().submit_execution(
         SubmitExecutionForApproval::project_command(
-            scope,
+            scope.clone(),
             activity_id,
             owner,
-            command_request,
-            command_evidence,
-            authority,
+            request.clone(),
+            evidence,
+            authority.clone(),
         )?
-        .with_goal_node(attribution),
+        .with_goal_node(authority.attribution),
     )?;
-    assert_eq!(submission.status(), ApprovalSubmissionStatus::Started);
-    let _cancelled = approval_client.emergency_stop()?;
-    let _approval_report = approval_coordinator.shutdown()?;
-    let _execution_report = execution_coordinator.shutdown()?;
-    worker.shutdown()?;
-
-    let layout = WorkspaceStateLayout::inspect_existing(&workspace_root)?
-        .ok_or("auto approval layout missing")?;
-    let store = WorkspaceStore::open_existing(&layout)?;
-    assert_auto_approval_audit(&store, submission.approval_id(), execution_id)?;
-    drop(store);
-    Ok(())
+    assert_eq!(submitted.status(), ApprovalSubmissionStatus::Pending);
+    assert_eq!(approval.client().list_pending(scope.clone())?.len(), 1);
+    Ok(SubmittedCommand {
+        cleanup_root: fixture.root,
+        workspace_root,
+        client,
+        worker,
+        execution,
+        approval,
+        scope,
+        activity_id,
+        owner,
+        goal,
+        node,
+        actor,
+        authority,
+        evidence,
+        request,
+        approval_id: submitted.approval_id(),
+    })
 }
 
-fn assert_auto_approval_audit(
-    store: &WorkspaceStore,
-    approval_id: forge_domain::ApprovalRequestId,
-    execution_id: ExecutionId,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let approval = store
-        .get_approval_request(approval_id)?
-        .ok_or("auto approval audit missing")?;
+impl SubmittedCommand {
+    /// Issue one grant through the control owner and start the execution it covers.
+    fn approve_and_start(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let (pending, _) = self
+            .client
+            .approval_get(self.scope.clone(), self.approval_id)?
+            .ok_or("pending approval missing")?;
+        let (_, grant) = self.client.approve_once(crate::ApprovalOnceRequest {
+            scope: self.scope.clone(),
+            approval_id: self.approval_id,
+            expected_revision: pending.revision(),
+            grant_id: forge_domain::ExecutionGrantId::from_uuid(Uuid::now_v7()),
+            observed_at: pending.created_at(),
+            grant_expires_at: timestamp(pending.created_at().get() + 60_000)?,
+        })?;
+        let backend_id = forge_domain::ForgeBackendId::from_uuid(id(0xEBF1));
+        let issuer = forge_domain::OrchestrationIssuerId::from_uuid(id(0xEBF2));
+        let admission = forge_domain::ExecutionAdmissionRequest::new(
+            forge_domain::ExecutionAdmissionScope::new(
+                backend_id,
+                self.scope.workspace_id(),
+                self.scope.workspace_revision(),
+            ),
+            self.activity_id,
+            self.authority.attribution,
+            forge_domain::ExecutionAdmissionActor::new(
+                self.authority.agent_id,
+                self.authority.expected_revision,
+                self.authority.session_id,
+            ),
+            self.request.id(),
+            pending.request().request_digest(),
+        );
+        let started = self.approval.client().start_approved_agent_execution(
+            crate::ApprovedAgentExecutionRequest {
+                scope: self.scope.clone(),
+                activity: crate::ApprovalActivityScope {
+                    activity_id: self.activity_id,
+                    runtime_instance_id: self.owner,
+                    observed_at: pending.created_at(),
+                },
+                grant_id: grant.id(),
+                expected_grant_revision: grant.revision(),
+                request: self.request.clone(),
+                agent_authority: self.authority.clone(),
+                project_command: self.evidence,
+                admission_envelope: crate::ExecutionAdmissionEnvelope {
+                    backend_id,
+                    issuer,
+                    grant: forge_domain::ExecutionAdmissionGrant::new(
+                        issuer,
+                        admission,
+                        pending.created_at(),
+                        grant.expires_at(),
+                    )?,
+                },
+            },
+        )?;
+        assert_eq!(started.id(), self.request.id());
+        Ok(())
+    }
+}
+
+#[test]
+fn control_owner_stays_responsive_while_an_approved_command_runs()
+-> Result<(), Box<dyn std::error::Error>> {
+    if nested_sandbox_execution_is_unavailable() {
+        return Ok(());
+    }
+    let mut command = submit_make_ci("worker-execution-supervisor", "sleep 60")?;
+    command.approve_and_start()?;
+
+    // The synchronous control owner never waits on the long-running process.
     assert_eq!(
-        approval.state(),
-        forge_domain::ApprovalRequestState::AutoApproved
+        command
+            .client
+            .list_activity_projections(
+                command.scope.clone(),
+                timestamp(0)?,
+                ActivityListLimit::DEFAULT,
+            )?
+            .len(),
+        1
     );
-    let execution = store
-        .get_execution(execution_id)?
-        .ok_or("auto approved execution missing")?;
-    assert!(execution.state().is_terminal());
-    Ok(())
+    let approval_report = command.approval.shutdown()?;
+    assert_eq!(approval_report.pending_cancelled(), 0);
+    assert_eq!(approval_report.executions_cancelled(), 1);
+    let cancelled = command
+        .client
+        .execution_get(command.scope.clone(), command.request.id())?
+        .ok_or("coordinator terminal record missing")?;
+    assert_eq!(cancelled.state(), forge_domain::ExecutionState::Cancelled);
+    assert_eq!(command.execution.shutdown()?.terminal_records(), 1);
+    command.worker.shutdown()?;
+    cleanup_test_root(command.cleanup_root)
+}
+
+#[test]
+fn approved_command_leaves_durable_evidence_without_auto_completing_its_node()
+-> Result<(), Box<dyn std::error::Error>> {
+    if nested_sandbox_execution_is_unavailable() {
+        return Ok(());
+    }
+    let mut command = submit_make_ci("goal-dag-execution-evidence", "printf 'approved\\n'")?;
+    let (client, scope) = (command.client.clone(), command.scope.clone());
+    let goal_id = command.goal.id();
+    assert_single_node_dag_projection(
+        &client,
+        &scope,
+        goal_id,
+        1,
+        &forge_domain::DagNodeLifecycle::Active,
+    )?;
+    assert_pending_approval_blocker(
+        &client,
+        &scope,
+        command.activity_id,
+        goal_id,
+        command.approval_id,
+    )?;
+
+    command.approve_and_start()?;
+    let completed = wait_for_terminal_execution(&client, &scope, command.request.id())?;
+    assert_eq!(completed.state(), forge_domain::ExecutionState::Completed);
+    let outcome = completed
+        .outcome()
+        .ok_or("approved execution outcome missing")?;
+    assert_eq!(outcome.exit_code(), Some(0));
+    assert_eq!(outcome.stdout().retained(), b"approved\n");
+    assert!(!outcome.stdout().truncated());
+    assert!(
+        command
+            .approval
+            .client()
+            .list_pending(scope.clone())?
+            .is_empty()
+    );
+    assert_single_node_dag_projection(
+        &client,
+        &scope,
+        goal_id,
+        2,
+        &forge_domain::DagNodeLifecycle::Active,
+    )?;
+    assert_unsettled_dag_review(
+        &client,
+        &scope,
+        command.activity_id,
+        goal_id,
+        command.node.dag_revision(),
+    )?;
+    complete_attributed_goal_node(&client, &scope, command.actor, &command.goal, &command.node)?;
+
+    assert_eq!(command.approval.shutdown()?.pending_cancelled(), 0);
+    assert_eq!(command.execution.shutdown()?.terminal_records(), 1);
+    command.worker.shutdown()?;
+    assert_durable_goal_dag_evidence(
+        &command.workspace_root,
+        goal_id,
+        command.approval_id,
+        command.request.id(),
+    )?;
+    cleanup_test_root(command.cleanup_root)
 }
 
 struct DiamondControlCase {

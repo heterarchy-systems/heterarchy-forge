@@ -167,13 +167,6 @@ impl SupervisorRuntime {
                 let result = self.cancel_one(id);
                 let _ignored = response.send(result);
             }
-            SupervisorRequest::CancelWorkspace {
-                workspace_id,
-                response,
-            } => {
-                let result = self.cancel_matching(|active| active.workspace_id == workspace_id);
-                let _ignored = response.send(result);
-            }
             SupervisorRequest::StopAll { response } => {
                 let cancelled = self.cancel_matching(|_| true).unwrap_or(0);
                 self.stop_waiters.push(StopWaiter {

@@ -7,7 +7,7 @@ publish = false
 
 [features]
 default = []
-test-support = []
+test-support = ["forge-persistence/test-support"]
 
 [dependencies]
 blake3.workspace = true
@@ -23,6 +23,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+forge-persistence = { path = "../forge-persistence", features = ["test-support"] }
 rusqlite.workspace = true
 
 [lints]

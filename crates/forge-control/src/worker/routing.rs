@@ -281,16 +281,7 @@ pub(super) fn queue_attribution_for_request(request: &ForgeControlRequest) -> Qu
         ForgeControlRequest::ApprovalDecide { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
-        ForgeControlRequest::AutoApprovalScopeCreate { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::AutoApprovalScopeRevoke { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
         ForgeControlRequest::ApprovalGrantConsume { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::AutoApprovalConsume { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
         ForgeControlRequest::ApprovalCleanupPermitMint { scope, .. } => {
@@ -360,8 +351,6 @@ pub(super) fn queue_attribution_for_request(request: &ForgeControlRequest) -> Qu
         | ForgeControlRequest::RecoveryLeaseClaim { scope, .. }
         | ForgeControlRequest::RecoveryLeaseRenew { scope, .. }
         | ForgeControlRequest::RecoveryLeaseRelease { scope, .. }
-        | ForgeControlRequest::EnsureWorkspacePolicy { scope, .. }
-        | ForgeControlRequest::AutoApprovalScopeGet { scope, .. }
         | ForgeControlRequest::ApprovalListPending { scope, .. }
         | ForgeControlRequest::ApprovalGet { scope, .. }
         | ForgeControlRequest::ApprovalGetWithGrant { scope, .. }
@@ -475,7 +464,6 @@ pub(super) fn service_class_for_request(request: &ForgeControlRequest) -> Servic
         | ForgeControlRequest::AgentVerifyExecutionAuthority { .. }
         | ForgeControlRequest::ExecutionGetEvidence { .. }
         | ForgeControlRequest::ExecutionGetAuthorized { .. }
-        | ForgeControlRequest::EnsureWorkspacePolicy { .. }
         | ForgeControlRequest::WorkspaceQueueSettingsGet { .. }
         | ForgeControlRequest::WorkspaceQueueSettingsReplace { .. }
         | ForgeControlRequest::GoalDelete { .. }
@@ -483,11 +471,7 @@ pub(super) fn service_class_for_request(request: &ForgeControlRequest) -> Servic
         | ForgeControlRequest::ApprovalCreate { .. }
         | ForgeControlRequest::ApprovalApproveOnce { .. }
         | ForgeControlRequest::ApprovalDecide { .. }
-        | ForgeControlRequest::AutoApprovalScopeCreate { .. }
-        | ForgeControlRequest::AutoApprovalScopeRevoke { .. }
-        | ForgeControlRequest::AutoApprovalScopeGet { .. }
         | ForgeControlRequest::ApprovalGrantConsume { .. }
-        | ForgeControlRequest::AutoApprovalConsume { .. }
         | ForgeControlRequest::ApprovalCleanupPermitMint { .. }
         | ForgeControlRequest::ApprovalCleanupPrepare { .. }
         | ForgeControlRequest::ApprovalCleanupApply { .. }

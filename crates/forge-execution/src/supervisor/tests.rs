@@ -2341,7 +2341,7 @@ fn acknowledgement_reply_loss_releases_only_the_exact_receipt()
 }
 
 #[test]
-fn workspace_cancel_is_scoped_and_completion_backpressure_is_bounded()
+fn cancel_is_scoped_to_one_execution_and_completion_backpressure_is_bounded()
 -> Result<(), Box<dyn std::error::Error>> {
     if nested_sandbox_execution_is_unavailable() {
         return Ok(());
@@ -2359,7 +2359,7 @@ fn workspace_cancel_is_scoped_and_completion_backpressure_is_bounded()
         layout,
         request(204, second_workspace, "/bin/sleep", &["30"], 30_000)?,
     )?;
-    assert_eq!(client.cancel_workspace(first_workspace)?, 1);
+    assert!(client.cancel_execution(ExecutionId::from_uuid(Uuid::from_u128(202)))?);
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     let first = loop {
         let events = take_terminal_events(&client, 8)?;

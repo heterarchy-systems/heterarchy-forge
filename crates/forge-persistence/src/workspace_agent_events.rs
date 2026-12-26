@@ -5,6 +5,7 @@
 //! inside the caller's short `SQLite` transaction and never perform filesystem,
 //! process, or network work.
 
+use crate::schema_sql::normalize_sql;
 use forge_domain::{
     ActivityCoordinatorRevision, ActivityId, ActivityPresenceSnapshot, AgentEvent, AgentEventId,
     AgentEventKind, AgentEventListLimit, AgentInstanceId, AgentInstanceRevision,
@@ -1396,13 +1397,6 @@ fn validate_foreign_key_tables(
         return Err(AgentEventStoreError::DamagedSchema(table));
     }
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect()
 }
 
 const EVENTS_QUERY: &str = "SELECT event_id, workspace_id, activity_id, membership_revision, event_kind, from_agent_id, from_session_id, from_principal_kind, from_principal_id, from_display_name, to_agent_id, to_session_id, to_principal_kind, to_principal_id, to_display_name, before_goal_id, before_goal_revision, before_dag_revision, before_dag_head_revision, before_head_id, before_head_revision, after_goal_id, after_goal_revision, after_dag_revision, after_dag_head_revision, after_head_id, after_head_revision, before_coordinator_agent_id, before_coordinator_session_id, before_coordinator_revision, after_coordinator_agent_id, after_coordinator_session_id, after_coordinator_revision, observed_at_ms FROM agent_events WHERE workspace_id = ?1 AND activity_id = ?2 ORDER BY membership_revision DESC, event_id DESC LIMIT ?3";

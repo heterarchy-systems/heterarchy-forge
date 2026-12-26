@@ -1,5 +1,6 @@
 //! Canonical companion schema for exact Agent-bound approval evidence.
 
+use crate::schema_sql::normalize_sql_ignoring_case;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ApprovalStoreError;
@@ -62,10 +63,9 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), ApprovalSto
                 |row| row.get(0),
             )
             .optional()?;
-        if actual
-            .as_deref()
-            .is_none_or(|value| normalize_sql(value) != normalize_sql(expected))
-        {
+        if actual.as_deref().is_none_or(|value| {
+            normalize_sql_ignoring_case(value) != normalize_sql_ignoring_case(expected)
+        }) {
             return Err(ApprovalStoreError::CorruptRecord(
                 "approval agent provenance schema object",
             ));
@@ -129,12 +129,4 @@ fn validate_foreign_key(connection: &Connection) -> Result<(), ApprovalStoreErro
         ));
     }
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .map(|byte| char::from(byte.to_ascii_lowercase()))
-        .collect()
 }

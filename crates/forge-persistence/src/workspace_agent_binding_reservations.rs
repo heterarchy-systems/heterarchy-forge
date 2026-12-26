@@ -5,6 +5,7 @@
 //! event, inbox, or effect-eligible state. Activation belongs to a later
 //! Orchestration composition boundary.
 
+use crate::schema_sql::normalize_sql_tokens;
 use forge_domain::{
     ActivityId, AgentInstanceId, AgentSessionId, AuthenticatedPrincipal, DirectTokenId,
     OAuthGrantId, TimestampMillis, TimestampMillisError, WorkspaceId,
@@ -189,7 +190,7 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), AgentBindin
         params!["table", RESERVATIONS_TABLE],
         |row| row.get(0),
     )?;
-    if normalize_sql(&actual) != normalize_sql(RESERVATIONS_TABLE_SQL) {
+    if normalize_sql_tokens(&actual) != normalize_sql_tokens(RESERVATIONS_TABLE_SQL) {
         return Err(AgentBindingReservationError::DamagedSchema(
             RESERVATIONS_TABLE,
         ));
@@ -749,16 +750,4 @@ fn validate_foreign_keys(connection: &Connection) -> Result<(), AgentBindingRese
         ));
     }
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .trim()
-        .trim_end_matches(';')
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace("( ", "(")
-        .replace(" )", ")")
-        .replace(" ,", ",")
 }

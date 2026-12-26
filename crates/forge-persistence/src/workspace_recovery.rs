@@ -5,6 +5,7 @@
 //! fixed-width `SQLite` row and applies one compare-and-swap in a short
 //! transaction supplied by [`WorkspaceStore`](crate::WorkspaceStore).
 
+use crate::schema_sql::normalize_sql;
 use forge_domain::{
     ClaimRecoveryLease, RecoveryLeaseClaimDecision, RecoveryLeaseEpoch, RecoveryLeaseEpochError,
     RecoveryLeaseRevision, RecoveryLeaseRevisionError, RecoveryLeaseTransitionError,
@@ -480,13 +481,6 @@ fn update_compare_and_swap(
         return Err(RecoveryStoreError::CompareAndSwapConflict);
     }
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_ascii_whitespace())
-        .collect()
 }
 
 #[cfg(test)]

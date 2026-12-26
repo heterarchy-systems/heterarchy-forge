@@ -40,17 +40,17 @@ use forge_workspace::{LocationService, WorkspaceStateLayout};
 use uuid::Uuid;
 
 use super::{
-    AckReadback, ActiveExecution, AgentExecutionAuthorityRequest, AutoCoordinatorAuthorization,
-    COORDINATOR_QUEUE_CAPACITY, CoordinatorAuthorization, CoordinatorReceive, CoordinatorRequest,
-    CoordinatorRuntime, EXECUTION_WAIT_CANCELLATION_CAPACITY, EXECUTION_WAIT_CANCELLED,
-    EXECUTION_WAIT_COMPLETED, ExecutionCoordinatorStartRequest, ExecutionJournalAuthority,
-    ExecutionLaunchKind, ExecutionStartIdentity, ExecutionWaitCompletionBridge,
-    ExecutionWaitHandle, ExecutionWaitObservation, ExecutionWaitRequest, ExecutionWaitResult,
-    ExecutionWaiterId, ForgeExecutionCoordinatorClient, ForgeExecutionCoordinatorError,
+    AckReadback, ActiveExecution, AgentExecutionAuthorityRequest, COORDINATOR_QUEUE_CAPACITY,
+    CoordinatorReceive, CoordinatorRequest, CoordinatorRuntime,
+    EXECUTION_WAIT_CANCELLATION_CAPACITY, EXECUTION_WAIT_CANCELLED, EXECUTION_WAIT_COMPLETED,
+    ExecutionCoordinatorStartRequest, ExecutionJournalAuthority, ExecutionLaunchKind,
+    ExecutionStartIdentity, ExecutionWaitCompletionBridge, ExecutionWaitHandle,
+    ExecutionWaitObservation, ExecutionWaitRequest, ExecutionWaitResult, ExecutionWaiterId,
+    ForgeExecutionCoordinatorClient, ForgeExecutionCoordinatorError,
     ForgeExecutionCoordinatorShutdown, JournalProgress, JournalWorkState, MAX_EXECUTION_WAITERS,
     MAX_TERMINAL_BACKLOG, PendingExecutionWait, PendingStart, PendingStartAckPhase,
-    PendingStartOutcome, PendingTerminal, ResolvedWorkspaceScope, StartAuthorizationReplayIdentity,
-    TerminalAckPhase, TerminalStep, classify_ack_readback, derive_launch_kind_parts,
+    PendingStartOutcome, PendingTerminal, ResolvedWorkspaceScope, TerminalAckPhase, TerminalStep,
+    classify_ack_readback, derive_launch_kind_parts,
 };
 use crate::worker::ForgeControlRequest;
 use crate::{
@@ -342,24 +342,7 @@ fn start_request(
         ),
         permissions,
     )?;
-    let origin = if action == forge_domain::ExecutionActionClass::DiscoveredProjectCommand {
-        super::ExecutionStartOrigin::AgentProjectCommand {
-            goal: None,
-            authority: Box::new(forge_control_authority(&scope, activity_id, command_id)?),
-            project_command: forge_domain::ProjectCommandEvidence::new(
-                forge_domain::ProjectCommandClass::Verify,
-                forge_domain::ProjectCommandCatalogFingerprint::from_hash(
-                    forge_domain::FileContentHash::from_bytes(
-                        [0xA5; forge_domain::FileContentHash::BYTE_LEN],
-                    ),
-                ),
-            ),
-            verification_input: None,
-            admission_envelope: None,
-        }
-    } else {
-        super::ExecutionStartOrigin::Direct { goal: None }
-    };
+    let origin = verify_origin(&scope, activity_id, command_id)?;
     let authorization = ExecutionAuthorizationRequest::new(
         execution_id,
         workspace_id,
@@ -372,10 +355,8 @@ fn start_request(
         scope,
         activity_id,
         runtime_instance_id: RuntimeInstanceId::from_uuid(id(5)),
-        authorization: CoordinatorAuthorization::Explicit {
-            grant_id: ExecutionGrantId::from_uuid(id(6)),
-            grant_revision: ExecutionGrantRevision::INITIAL,
-        },
+        grant_id: ExecutionGrantId::from_uuid(id(6)),
+        grant_revision: ExecutionGrantRevision::INITIAL,
         authorization_request: authorization,
         request,
         origin,
@@ -383,12 +364,11 @@ fn start_request(
 }
 
 #[test]
-fn active_replay_identity_fences_explicit_grants_and_keeps_auto_selectors_opaque()
--> Result<(), Box<dyn Error>> {
+fn active_replay_identity_fences_grants() -> Result<(), Box<dyn Error>> {
     let request = || {
         start_request(
-            ExecutionActionClass::DirectStructured,
-            "",
+            ExecutionActionClass::DiscoveredProjectCommand,
+            "make:ci",
             "/usr/bin/true",
             "",
             ExecutionPermissions::new(false, false, false),
@@ -405,10 +385,7 @@ fn active_replay_identity_fences_explicit_grants_and_keeps_auto_selectors_opaque
     );
 
     let mut changed_grant = request()?;
-    changed_grant.authorization = CoordinatorAuthorization::Explicit {
-        grant_id: ExecutionGrantId::from_uuid(id(0xD101)),
-        grant_revision: ExecutionGrantRevision::INITIAL,
-    };
+    changed_grant.grant_id = ExecutionGrantId::from_uuid(id(0xD101));
     assert_ne!(
         original_identity,
         ExecutionStartIdentity::from_request(&changed_grant),
@@ -416,43 +393,35 @@ fn active_replay_identity_fences_explicit_grants_and_keeps_auto_selectors_opaque
     );
 
     let mut changed_revision = request()?;
-    changed_revision.authorization = CoordinatorAuthorization::Explicit {
-        grant_id: ExecutionGrantId::from_uuid(id(6)),
-        grant_revision: ExecutionGrantRevision::new(2)?,
-    };
+    changed_revision.grant_revision = ExecutionGrantRevision::new(2)?;
     assert_ne!(
         original_identity,
         ExecutionStartIdentity::from_request(&changed_revision),
         "a different pre-consumption revision must not replay an active execution"
     );
 
-    let mut first_auto = request()?;
-    first_auto.authorization = CoordinatorAuthorization::Auto(AutoCoordinatorAuthorization::new(
-        forge_domain::AutoApprovalScopeId::from_uuid(id(0xD201)),
-        forge_domain::AutoApprovalScopeRevision::INITIAL,
-        forge_domain::ApprovalRequestId::from_uuid(id(0xD202)),
-        ExecutionGrantId::from_uuid(id(0xD203)),
-    ));
-    let first_auto_identity = ExecutionStartIdentity::from_request(&first_auto);
-    assert_ne!(
-        original_identity, first_auto_identity,
-        "an explicit request must not replay through Auto authorization"
-    );
-
-    let mut refreshed_auto = request()?;
-    refreshed_auto.authorization =
-        CoordinatorAuthorization::Auto(AutoCoordinatorAuthorization::new(
-            forge_domain::AutoApprovalScopeId::from_uuid(id(0xD211)),
-            forge_domain::AutoApprovalScopeRevision::new(2)?,
-            forge_domain::ApprovalRequestId::from_uuid(id(0xD212)),
-            ExecutionGrantId::from_uuid(id(0xD213)),
-        ));
-    assert_eq!(
-        first_auto_identity,
-        ExecutionStartIdentity::from_request(&refreshed_auto),
-        "a fresh Auto selector set must replay the same active execution"
-    );
     Ok(())
+}
+
+fn verify_origin(
+    scope: &ResolvedWorkspaceScope,
+    activity_id: ActivityId,
+    command_id: &str,
+) -> Result<super::ExecutionStartOrigin, Box<dyn Error>> {
+    Ok(super::ExecutionStartOrigin {
+        goal: None,
+        authority: Box::new(forge_control_authority(scope, activity_id, command_id)?),
+        project_command: forge_domain::ProjectCommandEvidence::new(
+            forge_domain::ProjectCommandClass::Verify,
+            forge_domain::ProjectCommandCatalogFingerprint::from_hash(
+                forge_domain::FileContentHash::from_bytes(
+                    [0xA5; forge_domain::FileContentHash::BYTE_LEN],
+                ),
+            ),
+        ),
+        verification_input: None,
+        admission_envelope: None,
+    })
 }
 
 fn forge_control_authority(
@@ -968,16 +937,17 @@ fn install_pending_start_command_fixture(
         scope: fixture.workspace.scope.clone(),
         activity_id: fixture.authority.activity_id,
         runtime_instance_id: RuntimeInstanceId::from_uuid(id(0xFE00)),
-        authorization_replay: StartAuthorizationReplayIdentity::Explicit {
-            grant_id: ExecutionGrantId::from_uuid(fixture.execution_id.into_uuid()),
-            grant_revision: ExecutionGrantRevision::INITIAL,
-        },
+        grant_id: ExecutionGrantId::from_uuid(fixture.execution_id.into_uuid()),
+        grant_revision: ExecutionGrantRevision::INITIAL,
         authorization_request: authorization,
         request: request.clone(),
-        origin: super::ExecutionStartOriginIdentity::Direct { goal: None },
+        origin: super::ExecutionStartOriginIdentity::from_origin(&verify_origin(
+            &fixture.workspace.scope,
+            fixture.authority.activity_id,
+            "make:ci",
+        )?),
     };
     let owner = ActiveExecution {
-        workspace_id: before.workspace_id(),
         running: before,
         identity: owner_identity,
         native_identity: Some(native_identity),
@@ -1732,13 +1702,12 @@ fn rejected_pending_start_ack_loss_reuses_confirmed_failure_command() -> Result<
 }
 
 #[test]
-fn scoped_stop_waits_for_unknown_pending_start_with_missing_receipt() -> Result<(), Box<dyn Error>>
-{
+fn stop_all_waits_for_unknown_pending_start_with_missing_receipt() -> Result<(), Box<dyn Error>> {
     let fixture = WaitFixture::new()?;
     let (mut runtime, _client) = runtime_and_client(&fixture)?;
     let (_identity, _layout, _request) =
         install_pending_start_fixture(&mut runtime, &fixture, ExecutionLaunchKind::Baseline)?;
-    let result = runtime.stop_workspace_and_journal(fixture.workspace.scope.workspace_id());
+    let result = runtime.stop_all_and_journal();
     assert!(matches!(
         result,
         Err(ForgeExecutionCoordinatorError::JournalTimeout)
@@ -1857,27 +1826,6 @@ fn exact_discovered_verification_commands_require_rust_ci() -> Result<(), Box<dy
         ),
         Err(ForgeExecutionCoordinatorError::RustCiCommandMismatch)
     ));
-    Ok(())
-}
-
-#[test]
-fn baseline_direct_structured_request_does_not_require_rust_ci() -> Result<(), Box<dyn Error>> {
-    let direct = start_request(
-        forge_domain::ExecutionActionClass::DirectStructured,
-        "make:ci",
-        "/usr/bin/true",
-        "ok",
-        ExecutionPermissions::new(false, false, false),
-    )?;
-    assert_eq!(
-        derive_launch_kind_parts(
-            direct.authorization_request.action(),
-            &direct.request,
-            &direct.origin,
-            None,
-        )?,
-        ExecutionLaunchKind::Baseline
-    );
     Ok(())
 }
 
@@ -2098,7 +2046,11 @@ fn scripted_output_setup(fixture: &WaitFixture) -> Result<ScriptedOutputSetup, B
         ExecutionGrantRevision::INITIAL,
         authorization,
         request.clone(),
-        super::ExecutionStartOrigin::Direct { goal: None },
+        verify_origin(
+            &fixture.workspace.scope,
+            fixture.authority.activity_id,
+            "make:ci",
+        )?,
     );
     Ok(ScriptedOutputSetup {
         authority,
@@ -2193,7 +2145,6 @@ fn scripted_dropped_output_runtime(
     runtime.active.insert(
         fixture.execution_id,
         ActiveExecution {
-            workspace_id: fixture.workspace.scope.workspace_id(),
             running: before,
             identity,
             native_identity: Some(native_identity),
@@ -2329,23 +2280,23 @@ fn fixture_launch_failure(fixture: &WaitFixture) -> Result<super::PendingTermina
 }
 
 #[test]
-fn scoped_stop_confirms_launch_failure_even_without_a_child() -> Result<(), Box<dyn Error>> {
+fn stop_all_confirms_launch_failure_even_without_a_child() -> Result<(), Box<dyn Error>> {
     let fixture = WaitFixture::new()?;
     let mut runtime = runtime_for(&fixture)?;
     runtime.launch_failure = Some(fixture_launch_failure(&fixture)?);
-    let cancelled = runtime.stop_workspace_and_journal(fixture.workspace.scope.workspace_id())?;
+    let cancelled = runtime.stop_all_and_journal()?;
     let confirmed = runtime.launch_failure.is_none();
     let durable = fixture
         .workspace
         .client
         .execution_get(fixture.workspace.scope.clone(), fixture.execution_id)?
-        .ok_or("scoped stop execution missing")?;
+        .ok_or("stopped execution missing")?;
     stop_runtime(&mut runtime)?;
     fixture.finish()?;
     assert_eq!(cancelled, 0);
     assert!(
         confirmed,
-        "zero-child scoped stop dropped its matching journal wait"
+        "zero-child stop dropped its matching journal wait"
     );
     assert_eq!(durable.state(), ExecutionState::Failed);
     assert_eq!(durable.timestamps().updated_at(), timestamp(50)?);
@@ -2354,84 +2305,70 @@ fn scoped_stop_confirms_launch_failure_even_without_a_child() -> Result<(), Box<
 
 #[test]
 fn disabled_location_stop_phases_cancel_and_journal_real_child() -> Result<(), Box<dyn Error>> {
-    #[derive(Clone, Copy)]
-    enum StopKind {
-        Workspace,
-        All,
-    }
-
     const SCRIPT: &str = "printf 'stop-phase-ready\\n'; exec /bin/sleep 60";
-    for kind in [StopKind::Workspace, StopKind::All] {
-        let fixture = WaitFixture::new_with_command("/bin/sh", &["-c", SCRIPT])?;
-        let mut runtime = runtime_for(&fixture)?;
-        let (identity, layout, request) = install_pending_start_command_fixture(
-            &mut runtime,
-            &fixture,
-            ExecutionLaunchKind::Baseline,
-            "/bin/sh",
-            &["-c", SCRIPT],
-        )?;
-        runtime.supervisor.client().start_execution_with_identity(
-            identity,
-            layout,
-            request,
-            ExecutionLaunchKind::Baseline,
-            None,
-            None,
-        )?;
-        runtime.progress_pending_start();
-        assert!(runtime.pending_start.is_none());
+    let fixture = WaitFixture::new_with_command("/bin/sh", &["-c", SCRIPT])?;
+    let mut runtime = runtime_for(&fixture)?;
+    let (identity, layout, request) = install_pending_start_command_fixture(
+        &mut runtime,
+        &fixture,
+        ExecutionLaunchKind::Baseline,
+        "/bin/sh",
+        &["-c", SCRIPT],
+    )?;
+    runtime.supervisor.client().start_execution_with_identity(
+        identity,
+        layout,
+        request,
+        ExecutionLaunchKind::Baseline,
+        None,
+        None,
+    )?;
+    runtime.progress_pending_start();
+    assert!(runtime.pending_start.is_none());
 
-        let expected_output = b"stop-phase-ready\n";
-        let output_deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            runtime.poll_and_journal();
-            let (_record, output) = read_wait_fixture_store(&fixture)?;
-            if output.events().iter().any(|event| {
-                matches!(
-                    event,
-                    ExecutionOutputEvent::Chunk(chunk) if chunk.bytes() == expected_output
-                )
-            }) {
-                break;
-            }
-            if runtime.journal_failed {
-                return Err("durable pre-stop output journaling failed".into());
-            }
-            if Instant::now() >= output_deadline {
-                return Err("real child output did not become durable before stop".into());
-            }
-            thread::yield_now();
-        }
-
-        disable_wait_fixture_location(&fixture)?;
-        let stop_result = match kind {
-            StopKind::Workspace => {
-                runtime.stop_workspace_and_journal(fixture.workspace.scope.workspace_id())
-            }
-            StopKind::All => runtime.stop_all_and_journal(),
-        };
-        assert_eq!(stop_result?, 1);
-
-        let (record, output) = read_wait_fixture_store(&fixture)?;
-        assert_eq!(record.state(), ExecutionState::Cancelled);
-        let closure = read_wait_fixture_closure(&fixture)?;
-        assert_eq!(closure.after_revision(), record.revision());
-        assert_eq!(
-            closure.process(),
-            forge_domain::NativeClosureProcess::ProcessGroupReaped
-        );
-        assert_eq!(closure.output_cursor(), output.next_cursor());
-        assert!(output.events().iter().any(|event| {
+    let expected_output = b"stop-phase-ready\n";
+    let output_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        runtime.poll_and_journal();
+        let (_record, output) = read_wait_fixture_store(&fixture)?;
+        if output.events().iter().any(|event| {
             matches!(
                 event,
                 ExecutionOutputEvent::Chunk(chunk) if chunk.bytes() == expected_output
             )
-        }));
-        assert!(!runtime.journal_failed);
-        stop_runtime(&mut runtime)?;
-        fixture.finish()?;
+        }) {
+            break;
+        }
+        if runtime.journal_failed {
+            return Err("durable pre-stop output journaling failed".into());
+        }
+        if Instant::now() >= output_deadline {
+            return Err("real child output did not become durable before stop".into());
+        }
+        thread::yield_now();
     }
+
+    disable_wait_fixture_location(&fixture)?;
+    assert_eq!(runtime.stop_all_and_journal()?, 1);
+
+    let (record, output) = read_wait_fixture_store(&fixture)?;
+    assert_eq!(record.state(), ExecutionState::Cancelled);
+    let closure = read_wait_fixture_closure(&fixture)?;
+    assert_eq!(closure.after_revision(), record.revision());
+    assert_eq!(
+        closure.process(),
+        forge_domain::NativeClosureProcess::ProcessGroupReaped
+    );
+    assert_eq!(closure.output_cursor(), output.next_cursor());
+    assert!(output.events().iter().any(|event| {
+        matches!(
+            event,
+            ExecutionOutputEvent::Chunk(chunk) if chunk.bytes() == expected_output
+        )
+    }));
+    assert!(!runtime.journal_failed);
+    stop_runtime(&mut runtime)?;
+    fixture.finish()?;
     Ok(())
 }
 
@@ -2454,7 +2391,7 @@ fn closed_native_owner_disabled_scope_preserves_execution_error() -> Result<(), 
     let _native_report = runtime.supervisor.shutdown()?;
     disable_wait_fixture_location(&fixture)?;
 
-    let stop_result = runtime.stop_workspace_and_journal(fixture.workspace.scope.workspace_id());
+    let stop_result = runtime.stop_all_and_journal();
     match stop_result {
         Err(ForgeExecutionCoordinatorError::CancellationAndJournal {
             cancellation,
@@ -2526,7 +2463,7 @@ fn unavailable_state_stop_cancels_real_child_without_synthesizing_terminal()
 
     disable_wait_fixture_location(&fixture)?;
     let mut moved_state = MovedStateDirectory::move_from(&fixture.workspace.workspace_root)?;
-    let stop_result = runtime.stop_workspace_and_journal(fixture.workspace.scope.workspace_id());
+    let stop_result = runtime.stop_all_and_journal();
 
     let event = wait_retained_terminal_event(&runtime, fixture.execution_id)?;
     assert!(matches!(
@@ -2594,8 +2531,8 @@ fn launch_failure_wait_preserves_timestamp_fence_and_ack_order() -> Result<(), B
     assert!(!runtime.flush_launch_failure());
     assert!(!runtime.journal_failed);
     let start = start_request(
-        ExecutionActionClass::DirectStructured,
-        "test",
+        ExecutionActionClass::DiscoveredProjectCommand,
+        "make:ci",
         "/usr/bin/true",
         "",
         ExecutionPermissions::new(false, false, false),
@@ -2608,10 +2545,7 @@ fn launch_failure_wait_preserves_timestamp_fence_and_ack_order() -> Result<(), B
         receiver.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
-    runtime.wait_for(
-        |_, _| false,
-        |pending| pending.belongs_to_workspace(WorkspaceId::from_uuid(id(0xDEAD))),
-    )?;
+    runtime.wait_for(|_, _| false, |_| false)?;
     assert!(runtime.launch_failure.is_some());
 
     runtime.control = fixture.workspace.client.clone();
@@ -2645,10 +2579,7 @@ fn launch_failure_wait_preserves_timestamp_fence_and_ack_order() -> Result<(), B
         ExecutionState::Running
     );
     runtime.pending_output = None;
-    runtime.wait_for(
-        |_, _| false,
-        |pending| pending.belongs_to_workspace(fixture.workspace.scope.workspace_id()),
-    )?;
+    runtime.wait_for(|_, _| false, |_| true)?;
     assert!(runtime.launch_failure.is_none());
     let failed = fixture
         .workspace

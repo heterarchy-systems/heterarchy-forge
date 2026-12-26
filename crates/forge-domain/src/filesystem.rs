@@ -269,16 +269,15 @@ impl FilePathState {
     }
 }
 
-/// Durable lifecycle of one `ChangeSet`.
+/// Terminal state of one `ChangeSet`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChangeSetState {
-    Starting,
     Applied,
     Failed,
 }
 
 /// Stable terminal reason recorded only when the adapter knows no effect was
-/// committed. Uncertain outcomes intentionally remain `Starting` for recovery.
+/// committed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileMutationFailureCode {
     InvalidPath,

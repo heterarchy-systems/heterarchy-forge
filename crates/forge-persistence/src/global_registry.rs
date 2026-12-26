@@ -1,6 +1,7 @@
+use crate::schema_sql::schema_sql_matches;
 use std::fmt;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -56,6 +57,7 @@ const EXPECTED_LOCATION_COLUMNS_V2: [(&str, &str, i64, i64); 7] = [
 
 /// Health projection for the global application registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(any(test, feature = "test-support"))]
 pub struct RegistryHealth {
     schema_version: i64,
     application_id: i64,
@@ -63,6 +65,7 @@ pub struct RegistryHealth {
     foreign_keys_enabled: bool,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl RegistryHealth {
     pub const fn schema_version(&self) -> i64 {
         self.schema_version
@@ -150,24 +153,6 @@ impl GlobalRegistry {
     pub fn open_existing(path: impl Into<PathBuf>) -> Result<Self, RegistryError> {
         let path = path.into();
         Self::open_with_mode(&path, BUSY_TIMEOUT, RegistryOpenMode::ExistingOnly)
-    }
-
-    /// Inspect an already-created Registry without creating or mutating it.
-    ///
-    /// Doctor and other diagnostic callers must not turn an absent Registry
-    /// into a durable application state. This path resolves the existing
-    /// parent, opens `SQLite` through a read-only `file:` URI with `NOFOLLOW`,
-    /// and never runs startup configuration or schema rewriting. The database and
-    /// both `SQLite` sidecars are identity-checked before and after inspection
-    /// so a replacement or unexpected side effect is reported rather than
-    /// hidden.
-    pub fn inspect_existing_read_only(
-        requested_path: impl AsRef<Path>,
-    ) -> Result<Option<RegistryHealth>, RegistryError> {
-        let Some(database) = ReadOnlyRegistryDatabase::open(requested_path.as_ref())? else {
-            return Ok(None);
-        };
-        database.inspect().map(Some)
     }
 
     fn open_with_timeout(
@@ -304,6 +289,7 @@ impl GlobalRegistry {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn health(&self) -> Result<RegistryHealth, RegistryError> {
         self.ensure_live_binding()?;
         validate_owned_database(&self.connection)?;
@@ -631,151 +617,6 @@ impl GlobalRegistry {
     }
 }
 
-struct ReadOnlyRegistryDatabase {
-    observation: ReadOnlyRegistryObservation,
-    connection: Connection,
-}
-
-struct ReadOnlyRegistryObservation {
-    path: PathBuf,
-    parent: PathBuf,
-    parent_identity: DirectoryIdentity,
-    database_identity: FileIdentity,
-    wal_path: PathBuf,
-    wal_identity: Option<FileIdentity>,
-    shm_path: PathBuf,
-    shm_identity: Option<FileIdentity>,
-}
-
-impl ReadOnlyRegistryObservation {
-    fn from_path(requested_path: &Path) -> Result<Option<Self>, RegistryError> {
-        let parent = requested_path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .ok_or_else(|| RegistryError::MissingParent(requested_path.to_path_buf()))?;
-        let canonical_parent = match fs::canonicalize(parent) {
-            Ok(parent) => parent,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => {
-                return Err(RegistryError::DatabaseParentMetadata {
-                    path: parent.to_path_buf(),
-                    source,
-                });
-            }
-        };
-        let parent_identity = inspect_directory(&canonical_parent)?;
-        let file_name = requested_path
-            .file_name()
-            .ok_or_else(|| RegistryError::MissingParent(requested_path.to_path_buf()))?;
-        let path = canonical_parent.join(file_name);
-        let database_identity = inspect_regular_file(&path, true)?;
-        let wal_path = sidecar_path(&path, "-wal");
-        let shm_path = sidecar_path(&path, "-shm");
-        let wal_identity = inspect_regular_file(&wal_path, true)?;
-        let shm_identity = inspect_regular_file(&shm_path, true)?;
-        let Some(database_identity) = database_identity else {
-            if wal_identity.is_some() {
-                return Err(RegistryError::DatabaseSidecarWithoutMain(wal_path));
-            }
-            if shm_identity.is_some() {
-                return Err(RegistryError::DatabaseSidecarWithoutMain(shm_path));
-            }
-            return Ok(None);
-        };
-        if wal_identity.is_none() != shm_identity.is_none() {
-            return Err(RegistryError::DatabaseSidecarPairMismatch {
-                wal: wal_path,
-                shm: shm_path,
-            });
-        }
-        if wal_identity.is_some() {
-            return Err(RegistryError::ReadOnlyWalActive {
-                wal: wal_path,
-                shm: shm_path,
-            });
-        }
-        Ok(Some(Self {
-            path,
-            parent: canonical_parent,
-            parent_identity,
-            database_identity,
-            wal_path,
-            wal_identity,
-            shm_path,
-            shm_identity,
-        }))
-    }
-
-    fn uri(&self) -> String {
-        sqlite_uri(&self.path, "immutable=1")
-    }
-
-    fn ensure_unchanged(&self) -> Result<(), RegistryError> {
-        ensure_directory_identity(&self.parent, self.parent_identity)?;
-        let database = inspect_regular_file(&self.path, false)?;
-        if database != Some(self.database_identity) {
-            return Err(RegistryError::DatabasePathChanged(self.path.clone()));
-        }
-        for (path, expected) in [
-            (&self.wal_path, self.wal_identity),
-            (&self.shm_path, self.shm_identity),
-        ] {
-            if inspect_regular_file(path, true)? != expected {
-                return Err(RegistryError::DatabasePathChanged(path.clone()));
-            }
-        }
-        Ok(())
-    }
-}
-
-impl ReadOnlyRegistryDatabase {
-    fn open(requested_path: &Path) -> Result<Option<Self>, RegistryError> {
-        let Some(observation) = ReadOnlyRegistryObservation::from_path(requested_path)? else {
-            return Ok(None);
-        };
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW
-            | OpenFlags::SQLITE_OPEN_URI;
-        let connection =
-            Connection::open_with_flags(observation.uri(), flags).map_err(|source| {
-                RegistryError::Open {
-                    path: observation.path.clone(),
-                    source,
-                }
-            })?;
-        let database = Self {
-            observation,
-            connection,
-        };
-        database.observation.ensure_unchanged()?;
-        database.connection.busy_timeout(BUSY_TIMEOUT)?;
-        database
-            .connection
-            .pragma_update(None, "foreign_keys", true)?;
-        database
-            .connection
-            .pragma_update(None, "query_only", true)?;
-        database.observation.ensure_unchanged()?;
-        Ok(Some(database))
-    }
-
-    fn inspect(&self) -> Result<RegistryHealth, RegistryError> {
-        validate_owned_database(&self.connection)?;
-        let policy = runtime_policy(&self.connection)?;
-        validate_read_only_runtime_policy(&policy)?;
-        validate_wal_header(&self.observation.path)?;
-        validate_integrity(&self.connection)?;
-        let health = RegistryHealth {
-            schema_version: schema_version(&self.connection)?,
-            application_id: application_id(&self.connection)?,
-            journal_mode: "wal".to_owned(),
-            foreign_keys_enabled: policy.foreign_keys_enabled,
-        };
-        self.observation.ensure_unchanged()?;
-        Ok(health)
-    }
-}
-
 impl LocationRepository for GlobalRegistry {
     fn register_location(
         &mut self,
@@ -920,90 +761,6 @@ fn ensure_live_paths(
     Ok(())
 }
 
-fn sqlite_uri(path: &Path, query: &str) -> String {
-    let bytes = path.as_os_str().as_bytes();
-    let mut uri = String::with_capacity(5 + bytes.len() * 3 + query.len() + 1);
-    uri.push_str("file:");
-    for byte in bytes {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-') {
-            uri.push(*byte as char);
-        } else {
-            uri.push('%');
-            uri.push(hex_digit(byte >> 4));
-            uri.push(hex_digit(byte & 0x0f));
-        }
-    }
-    uri.push('?');
-    uri.push_str(query);
-    uri
-}
-
-const fn hex_digit(value: u8) -> char {
-    match value {
-        0..=9 => (b'0' + value) as char,
-        10..=15 => (b'A' + value - 10) as char,
-        _ => unreachable!(),
-    }
-}
-
-fn validate_integrity(connection: &Connection) -> Result<(), RegistryError> {
-    let quick_check: String =
-        connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
-    if !quick_check.eq_ignore_ascii_case("ok") {
-        return Err(RegistryError::DamagedSchema {
-            detail: "SQLite quick_check reported a violation".to_owned(),
-        });
-    }
-
-    let mut statement = connection.prepare("PRAGMA foreign_key_check")?;
-    let mut rows = statement.query([])?;
-    if rows.next()?.is_some() {
-        return Err(RegistryError::DamagedSchema {
-            detail: "SQLite foreign_key_check reported a violation".to_owned(),
-        });
-    }
-    Ok(())
-}
-
-fn validate_read_only_runtime_policy(policy: &RuntimePolicy) -> Result<(), RegistryError> {
-    if !policy.foreign_keys_enabled {
-        return Err(RegistryError::UnhealthyConfiguration {
-            setting: "foreign_keys",
-            actual: "OFF".to_owned(),
-            expected: "ON",
-        });
-    }
-    if policy.synchronous != 2 {
-        return Err(RegistryError::UnhealthyConfiguration {
-            setting: "synchronous",
-            actual: synchronous_label(policy.synchronous).to_owned(),
-            expected: "FULL",
-        });
-    }
-    Ok(())
-}
-
-fn validate_wal_header(path: &Path) -> Result<(), RegistryError> {
-    let mut file = fs::File::open(path).map_err(|source| RegistryError::DatabasePathMetadata {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut header = [0_u8; 20];
-    file.read_exact(&mut header)
-        .map_err(|source| RegistryError::DatabasePathMetadata {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if header[18] != 2 || header[19] != 2 {
-        return Err(RegistryError::UnhealthyConfiguration {
-            setting: "journal_mode",
-            actual: "database header is not WAL".to_owned(),
-            expected: "WAL",
-        });
-    }
-    Ok(())
-}
-
 fn map_repository_error(operation: &'static str, error: RegistryError) -> LocationRepositoryError {
     match error {
         RegistryError::LocationAlreadyRegistered { existing_id } => {
@@ -1109,6 +866,7 @@ fn inspect_database(connection: &Connection) -> Result<DatabaseOwnership, Regist
     Ok(DatabaseOwnership::Current)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn validate_owned_database(connection: &Connection) -> Result<(), RegistryError> {
     match inspect_database(connection)? {
         DatabaseOwnership::Current => validate_schema_shape(connection),
@@ -1274,25 +1032,15 @@ where
     Ok(values)
 }
 
-fn schema_sql_matches(actual: &str, expected: &str) -> bool {
-    let actual_bytes = actual
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .map(|byte| byte.to_ascii_lowercase());
-    let expected_bytes = expected
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .map(|byte| byte.to_ascii_lowercase());
-    actual_bytes.eq(expected_bytes)
-}
-
 #[derive(Debug)]
+#[cfg(any(test, feature = "test-support"))]
 struct RuntimePolicy {
     journal_mode: String,
     foreign_keys_enabled: bool,
     synchronous: i64,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn runtime_policy(connection: &Connection) -> Result<RuntimePolicy, RegistryError> {
     let journal_mode = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
     let foreign_keys: i64 =
@@ -1305,6 +1053,7 @@ fn runtime_policy(connection: &Connection) -> Result<RuntimePolicy, RegistryErro
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn validate_runtime_policy(policy: &RuntimePolicy) -> Result<(), RegistryError> {
     if !policy.journal_mode.eq_ignore_ascii_case("wal") {
         return Err(RegistryError::UnhealthyConfiguration {
@@ -1330,6 +1079,7 @@ fn validate_runtime_policy(policy: &RuntimePolicy) -> Result<(), RegistryError> 
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 const fn synchronous_label(value: i64) -> &'static str {
     match value {
         0 => "OFF",
@@ -1588,12 +1338,6 @@ pub enum RegistryError {
     DatabasePathInvariant { path: PathBuf, detail: &'static str },
     #[error("registry database sidecar exists without its main database: {0}")]
     DatabaseSidecarWithoutMain(PathBuf),
-    #[error("registry database WAL/SHM sidecars are incomplete: WAL {wal}, SHM {shm}")]
-    DatabaseSidecarPairMismatch { wal: PathBuf, shm: PathBuf },
-    #[error(
-        "registry database has an active WAL; read-only inspection requires a quiescent database"
-    )]
-    ReadOnlyWalActive { wal: PathBuf, shm: PathBuf },
     #[error("registry database path identity changed: {0}")]
     DatabasePathChanged(PathBuf),
     #[error("registry database parent is a symbolic link: {0}")]
@@ -1686,9 +1430,7 @@ mod tests {
     use rusqlite::{Connection, TransactionBehavior, params};
     use uuid::Uuid;
 
-    use super::{
-        APPLICATION_ID, CURRENT_SCHEMA_VERSION, GlobalRegistry, RegistryError, sidecar_path,
-    };
+    use super::{APPLICATION_ID, CURRENT_SCHEMA_VERSION, GlobalRegistry, RegistryError};
 
     #[test]
     fn fresh_registry_persists_locations_and_health_across_reopen()
@@ -1727,67 +1469,6 @@ mod tests {
         assert_eq!(locations[0].id(), location_id);
         assert_eq!(locations[0].root().as_path(), workspace);
         assert_eq!(locations[0].state(), LocationState::Disabled);
-        fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn read_only_inspection_does_not_initialize_missing_or_mutate_existing_registry()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("read-only-inspection")?;
-        let missing_parent_path = root.join("missing-parent").join("registry.sqlite3");
-        assert_eq!(
-            GlobalRegistry::inspect_existing_read_only(&missing_parent_path)?,
-            None
-        );
-        assert!(!missing_parent_path.exists());
-        assert!(!missing_parent_path.parent().is_some_and(Path::exists));
-
-        fs::create_dir_all(&root)?;
-        let database = root.join("registry.sqlite3");
-        let registry = GlobalRegistry::open(&database)?;
-        drop(registry);
-        assert!(!sidecar_path(&database, "-wal").exists());
-        assert!(!sidecar_path(&database, "-shm").exists());
-        let before_database = fs::read(&database)?;
-        let before_database_metadata = fs::metadata(&database)?;
-        let before_wal = sidecar_path(&database, "-wal");
-        let before_shm = sidecar_path(&database, "-shm");
-        let before_wal_bytes = before_wal
-            .exists()
-            .then(|| fs::read(&before_wal))
-            .transpose()?;
-        let before_shm_bytes = before_shm
-            .exists()
-            .then(|| fs::read(&before_shm))
-            .transpose()?;
-
-        let health = GlobalRegistry::inspect_existing_read_only(&database)?
-            .ok_or("existing Registry was reported as missing")?;
-        assert_eq!(health.schema_version(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(health.application_id(), APPLICATION_ID);
-        assert!(health.foreign_keys_enabled());
-        assert!(health.journal_mode().eq_ignore_ascii_case("wal"));
-        assert_eq!(fs::read(&database)?, before_database);
-        assert_eq!(
-            fs::metadata(&database)?.len(),
-            before_database_metadata.len()
-        );
-        assert_eq!(
-            before_wal_bytes,
-            before_wal
-                .exists()
-                .then(|| fs::read(&before_wal))
-                .transpose()?
-        );
-        assert_eq!(
-            before_shm_bytes,
-            before_shm
-                .exists()
-                .then(|| fs::read(&before_shm))
-                .transpose()?
-        );
-
         fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -2159,10 +1840,6 @@ mod tests {
             GlobalRegistry::open(&database),
             Err(RegistryError::DamagedSchema { .. })
         ));
-        assert!(matches!(
-            GlobalRegistry::inspect_existing_read_only(&database),
-            Err(RegistryError::DamagedSchema { .. })
-        ));
 
         let health_root = unique_test_root("damaged-health")?;
         let healthy_registry = create_registry_with_location(&health_root, "health")?;
@@ -2176,82 +1853,6 @@ mod tests {
         ));
         fs::remove_dir_all(root)?;
         fs::remove_dir_all(health_root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn read_only_inspection_rejects_partial_sidecars_and_foreign_key_damage()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let sidecar_root = unique_test_root("read-only-sidecar-pair")?;
-        let sidecar_database = sidecar_root.join("registry.sqlite3");
-        let registry = GlobalRegistry::open(&sidecar_database)?;
-        drop(registry);
-        let wal = sidecar_path(&sidecar_database, "-wal");
-        fs::write(&wal, b"partial")?;
-        assert!(matches!(
-            GlobalRegistry::inspect_existing_read_only(&sidecar_database),
-            Err(RegistryError::DatabaseSidecarPairMismatch { .. })
-        ));
-        fs::remove_file(&wal)?;
-        fs::remove_dir_all(sidecar_root)?;
-
-        let foreign_key_root = unique_test_root("read-only-foreign-key")?;
-        let database = foreign_key_root.join("registry.sqlite3");
-        let registry = GlobalRegistry::open(&database)?;
-        drop(registry);
-        let connection = Connection::open(&database)?;
-        connection.execute_batch(
-            "PRAGMA foreign_keys = OFF;
-             CREATE TABLE doctor_child(parent_id BLOB REFERENCES locations(location_id));
-             INSERT INTO doctor_child(parent_id) VALUES (zeroblob(16));",
-        )?;
-        drop(connection);
-        assert!(matches!(
-            GlobalRegistry::inspect_existing_read_only(&database),
-            Err(RegistryError::DamagedSchema { detail })
-                if detail.contains("foreign_key_check")
-        ));
-        fs::remove_dir_all(foreign_key_root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn read_only_inspection_rejects_an_active_wal_without_touching_sidecars()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("read-only-wal")?;
-        let workspace = root.join("workspace");
-        fs::create_dir_all(&workspace)?;
-        let database = root.join("registry.sqlite3");
-        let mut registry = GlobalRegistry::open(&database)?;
-        registry.register_location(&command(location_id(7), "WAL", workspace, 7)?)?;
-
-        let wal = sidecar_path(&database, "-wal");
-        let shm = sidecar_path(&database, "-shm");
-        if !wal.is_file() || !shm.is_file() {
-            return Err("write-capable Registry did not retain its WAL/SHM pair".into());
-        }
-        let before_database = fs::read(&database)?;
-        let before_wal = fs::read(&wal)?;
-        let before_shm = fs::read(&shm)?;
-        let before_database_modified = fs::metadata(&database)?.modified()?;
-        let before_wal_modified = fs::metadata(&wal)?.modified()?;
-        let before_shm_modified = fs::metadata(&shm)?.modified()?;
-        assert!(matches!(
-            GlobalRegistry::inspect_existing_read_only(&database),
-            Err(RegistryError::ReadOnlyWalActive { .. })
-        ));
-        assert_eq!(fs::read(&database)?, before_database);
-        assert_eq!(fs::read(&wal)?, before_wal);
-        assert_eq!(fs::read(&shm)?, before_shm);
-        assert_eq!(
-            fs::metadata(&database)?.modified()?,
-            before_database_modified
-        );
-        assert_eq!(fs::metadata(&wal)?.modified()?, before_wal_modified);
-        assert_eq!(fs::metadata(&shm)?.modified()?, before_shm_modified);
-
-        drop(registry);
-        fs::remove_dir_all(root)?;
         Ok(())
     }
 
@@ -2475,13 +2076,6 @@ mod tests {
 
         assert!(matches!(
             GlobalRegistry::open(&database),
-            Err(RegistryError::UnsupportedSchemaVersion {
-                actual: 1,
-                supported: 2
-            })
-        ));
-        assert!(matches!(
-            GlobalRegistry::inspect_existing_read_only(&database),
             Err(RegistryError::UnsupportedSchemaVersion {
                 actual: 1,
                 supported: 2

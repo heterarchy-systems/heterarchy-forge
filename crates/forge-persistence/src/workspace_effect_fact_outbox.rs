@@ -5,6 +5,7 @@
 //! typed binary `payload` BLOB and `UNIQUE(fact_kind, entity_id)` idempotency
 //! fence, eliminating all per-kind child tables and `.fact` binary sidecars.
 
+use crate::schema_sql::normalize_sql;
 use forge_domain::{
     ActivityId, ExecutionId, ExecutionRevision, ExecutionState, RegisteredAgentAssignment,
     RegisteredExecution, TimestampMillis, VerificationRun, WorkspaceId,
@@ -445,13 +446,6 @@ pub(crate) fn decode_uuid(
     Uuid::from_slice(bytes).map_err(|_| EffectFactOutboxError::CorruptRecord(field))
 }
 
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect()
-}
-
 #[derive(Debug, Error)]
 pub enum EffectFactOutboxError {
     #[error(transparent)]
@@ -462,8 +456,6 @@ pub enum EffectFactOutboxError {
     MissingTransaction,
     #[error("effect fact execution is not terminal")]
     ExecutionNotTerminal,
-    #[error("effect fact change set is not terminal")]
-    ChangeSetNotTerminal,
     #[error("effect fact assignment has no terminal review")]
     AssignmentNotReviewed,
     #[error("effect fact assignment is not an outstanding offer")]

@@ -726,7 +726,6 @@ fn execution_state_name(value: forge_domain::ExecutionState) -> &'static str {
 
 fn change_set_state_name(value: forge_domain::ChangeSetState) -> &'static str {
     match value {
-        forge_domain::ChangeSetState::Starting => "starting",
         forge_domain::ChangeSetState::Applied => "applied",
         forge_domain::ChangeSetState::Failed => "failed",
     }

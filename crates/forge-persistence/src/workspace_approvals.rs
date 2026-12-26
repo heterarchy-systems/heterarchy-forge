@@ -1,3 +1,4 @@
+use crate::schema_sql::normalize_sql;
 use forge_domain::{
     APPROVAL_AGENT_BINDING_DIGEST_BYTES, ActivityId, ApprovalAgentBindingDigest, ApprovalDecision,
     ApprovalRequestId, ApprovalRequestState, ApprovalRevision, AuthorizationSource,
@@ -243,53 +244,6 @@ pub(crate) fn ensure_policy(
     Ok(policy)
 }
 
-pub(crate) fn get_policy(
-    connection: &Connection,
-) -> Result<Option<WorkspacePolicy>, ApprovalStoreError> {
-    connection
-        .query_row(POLICY_QUERY, [], decode_policy)
-        .optional()
-        .map_err(ApprovalStoreError::from)
-}
-
-pub(crate) fn replace_policy(
-    connection: &mut Connection,
-    policy: &WorkspacePolicy,
-    expected_revision: PolicyRevision,
-    observed_at: TimestampMillis,
-) -> Result<WorkspacePolicy, ApprovalStoreError> {
-    let next = expected_revision
-        .checked_next()
-        .map_err(|_| ApprovalStoreError::RevisionOverflow)?;
-    if policy.revision() != next {
-        return Err(ApprovalStoreError::RevisionConflict);
-    }
-    let updated = connection.execute(
-        "UPDATE workspace_policy SET
-            direct_structured_rule = ?1, discovered_command_rule = ?2,
-            shell_escape_rule = ?3, workspace_read_rule = ?4,
-            workspace_write_rule = ?5, network_rule = ?6,
-            updated_at_ms = ?7, revision = ?8
-         WHERE singleton = 1 AND workspace_id = ?9 AND revision = ?10",
-        params![
-            encode_rule(policy.direct_structured_rule()),
-            encode_rule(policy.discovered_command_rule()),
-            encode_rule(policy.shell_escape_rule()),
-            encode_rule(policy.workspace_read_rule()),
-            encode_rule(policy.workspace_write_rule()),
-            encode_rule(policy.network_rule()),
-            observed_at.get(),
-            policy.revision().get(),
-            policy.workspace_id().into_uuid().as_bytes(),
-            expected_revision.get(),
-        ],
-    )?;
-    if updated != 1 {
-        return Err(ApprovalStoreError::RevisionConflict);
-    }
-    get_policy(connection)?.ok_or(ApprovalStoreError::PolicyMissing)
-}
-
 #[cfg(test)]
 fn insert_pending(
     connection: &mut Connection,
@@ -407,6 +361,7 @@ pub(crate) fn insert_approval_audit_with_provenance_in_transaction(
     Ok(request.clone())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn get_approval(
     connection: &Connection,
     id: ApprovalRequestId,
@@ -544,13 +499,14 @@ pub(crate) fn decide_pending(
     Ok(decided)
 }
 
+#[cfg(test)]
 pub(crate) fn create_auto_scope(
     connection: &mut Connection,
     scope: &AutoApprovalScope,
     created_at: TimestampMillis,
 ) -> Result<AutoApprovalScope, ApprovalStoreError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if get_auto_scope_tx(&transaction, scope.id())?.is_none()
+    if get_auto_scope(&transaction, scope.id())?.is_none()
         && let Some(activity_id) = scope.activity_id()
     {
         ensure_home_activity_open(&transaction, scope.workspace_id(), activity_id)?;
@@ -582,8 +538,8 @@ pub(crate) fn create_auto_scope(
             scope.revision().get(),
         ],
     )?;
-    let persisted =
-        get_auto_scope_tx(&transaction, scope.id())?.ok_or(ApprovalStoreError::AutoScopeMissing)?;
+    let persisted = get_auto_scope(&transaction, scope.id())?
+        .ok_or(ApprovalStoreError::CorruptRecord("auto_scope"))?;
     if inserted == 0 && persisted != *scope {
         return Err(ApprovalStoreError::IdentityConflict);
     }
@@ -591,6 +547,7 @@ pub(crate) fn create_auto_scope(
     Ok(persisted)
 }
 
+#[cfg(test)]
 pub(crate) fn get_auto_scope(
     connection: &Connection,
     id: AutoApprovalScopeId,
@@ -603,193 +560,6 @@ pub(crate) fn get_auto_scope(
         )
         .optional()
         .map_err(ApprovalStoreError::from)
-}
-
-pub(crate) fn revoke_auto_scope(
-    connection: &mut Connection,
-    id: AutoApprovalScopeId,
-    expected_revision: AutoApprovalScopeRevision,
-    observed_at: TimestampMillis,
-) -> Result<AutoApprovalScope, ApprovalStoreError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let scope = get_auto_scope_tx(&transaction, id)?.ok_or(ApprovalStoreError::AutoScopeMissing)?;
-    let revoked = scope
-        .revoke(expected_revision)
-        .map_err(|_| ApprovalStoreError::RevisionConflict)?;
-    update_auto_scope_tx(&transaction, &revoked, expected_revision, observed_at)?;
-    transaction.commit()?;
-    Ok(revoked)
-}
-
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AutoApprovalExecutionRecord {
-    scope: AutoApprovalScope,
-    approval: RegisteredApprovalRequest,
-    grant: ExecutionGrant,
-    begin: BeginExecutionRecord,
-}
-
-impl AutoApprovalExecutionRecord {
-    pub const fn scope(&self) -> &AutoApprovalScope {
-        &self.scope
-    }
-
-    pub const fn approval(&self) -> &RegisteredApprovalRequest {
-        &self.approval
-    }
-
-    pub const fn grant(&self) -> &ExecutionGrant {
-        &self.grant
-    }
-
-    pub const fn begin(&self) -> &BeginExecutionRecord {
-        &self.begin
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn consume_auto_scope_and_begin_execution(
-    connection: &mut Connection,
-    scope_id: AutoApprovalScopeId,
-    expected_scope_revision: AutoApprovalScopeRevision,
-    approval_id: ApprovalRequestId,
-    grant_id: ExecutionGrantId,
-    request: ExecutionAuthorizationRequest,
-    begin: &BeginExecution,
-    observed_at: TimestampMillis,
-    goal: Option<GoalWorkAttribution>,
-    verification: Option<VerificationInputEvidence>,
-) -> Result<AutoApprovalExecutionRecord, ApprovalStoreError> {
-    if begin.id() != request.execution_id()
-        || begin.workspace_id() != request.workspace_id()
-        || begin.activity_id() != request.activity_id()
-        || begin.request_digest() != request.request_digest()
-        || begin.permissions() != request.requested().get()
-    {
-        return Err(ApprovalStoreError::GrantMismatch);
-    }
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let begin_record = workspace_executions::begin_execution_in_transaction(&transaction, begin)?;
-    let _verification = workspace_verification::begin_optional_or_replay_in_transaction(
-        &transaction,
-        begin,
-        verification,
-        begin_record.status(),
-    )?;
-    if begin_record.status() == BeginExecutionStatus::Existing {
-        let result = existing_auto_approval_execution(&transaction, request, begin_record)?;
-        transaction.commit()?;
-        return Ok(result);
-    }
-    let scope =
-        get_auto_scope_tx(&transaction, scope_id)?.ok_or(ApprovalStoreError::AutoScopeMissing)?;
-    let policy = get_policy_tx(&transaction)?.ok_or(ApprovalStoreError::PolicyMissing)?;
-    if !matches!(
-        evaluate_execution_authorization(&policy, request, None, Some(&scope), observed_at,),
-        ExecutionAuthorizationDecision::Authorized(_)
-    ) {
-        return Err(ApprovalStoreError::AutoScopeMismatch);
-    }
-    let consumed_scope = scope
-        .consume(
-            request,
-            policy.revision(),
-            expected_scope_revision,
-            observed_at,
-        )
-        .map_err(|_| ApprovalStoreError::AutoScopeMismatch)?;
-    let approval = RegisteredApprovalRequest::from_parts(
-        approval_id,
-        request,
-        policy.revision(),
-        ApprovalRequestState::AutoApproved,
-        observed_at,
-        scope.expires_at(),
-        Some(observed_at),
-        ApprovalRevision::INITIAL,
-    )
-    .map_err(|_| ApprovalStoreError::InvalidTransition)?;
-    let approval = match begin.provenance() {
-        Some(provenance) => {
-            approval.with_agent_binding(ApprovalAgentBindingDigest::from_provenance(provenance))
-        }
-        None => approval,
-    };
-    let grant = ExecutionGrant::from_parts(
-        grant_id,
-        approval_id,
-        request,
-        EffectiveExecutionPermissions::from_grant(request.requested().get()),
-        policy.revision(),
-        AuthorizationSource::AutoApprovalScope,
-        scope.expires_at(),
-        ExecutionGrantState::Consumed,
-        Some(observed_at),
-        ExecutionGrantRevision::INITIAL,
-    )
-    .map_err(|_| ApprovalStoreError::InvalidTransition)?;
-    insert_approval_tx(&transaction, &approval)?;
-    agent_provenance::record_in_transaction(&transaction, &approval, begin.provenance())?;
-    insert_grant_tx(&transaction, &grant, Some(scope_id))?;
-    update_auto_scope_tx(
-        &transaction,
-        &consumed_scope,
-        expected_scope_revision,
-        observed_at,
-    )?;
-    associate_authorized_evidence(
-        &transaction,
-        goal,
-        GoalEvidenceRef::Approval(approval.id()),
-        observed_at,
-    )?;
-    associate_authorized_evidence(
-        &transaction,
-        goal,
-        GoalEvidenceRef::Execution(begin.id()),
-        observed_at,
-    )?;
-    transaction.commit()?;
-    Ok(AutoApprovalExecutionRecord {
-        scope: consumed_scope,
-        approval,
-        grant,
-        begin: begin_record,
-    })
-}
-
-fn existing_auto_approval_execution(
-    transaction: &Transaction<'_>,
-    request: ExecutionAuthorizationRequest,
-    begin: BeginExecutionRecord,
-) -> Result<AutoApprovalExecutionRecord, ApprovalStoreError> {
-    let approval = get_approval_by_execution_tx(
-        transaction,
-        request.workspace_id(),
-        request.activity_id(),
-        request.execution_id(),
-    )?
-    .ok_or(ApprovalStoreError::ApprovalMissing)?;
-    let grant = get_grant_by_execution_tx(transaction, request.execution_id())?
-        .ok_or(ApprovalStoreError::GrantReplay)?;
-    if grant.request() != request {
-        return Err(ApprovalStoreError::IdentityConflict);
-    }
-    validate_agent_provenance_binding(&approval, begin.record().provenance())?;
-    if let Some(stored) = agent_provenance::get_in_transaction(transaction, &approval)?
-        && begin.record().provenance() != Some(&stored)
-    {
-        return Err(ApprovalStoreError::IdentityConflict);
-    }
-    let scope = get_auto_scope_by_execution_tx(transaction, request.execution_id())?
-        .ok_or(ApprovalStoreError::AutoScopeMissing)?;
-    Ok(AutoApprovalExecutionRecord {
-        scope,
-        approval,
-        grant,
-        begin,
-    })
 }
 
 /// Immutable caller context for one grant-consumption execution admission.
@@ -910,7 +680,7 @@ pub(crate) fn consume_grant_and_begin_execution(
     validate_agent_provenance_binding(&approval, begin.provenance())?;
     let policy = get_policy_tx(&transaction)?.ok_or(ApprovalStoreError::PolicyMissing)?;
     if !matches!(
-        evaluate_execution_authorization(&policy, request, Some(&grant), None, observed_at,),
+        evaluate_execution_authorization(&policy, request, Some(&grant), observed_at),
         ExecutionAuthorizationDecision::Authorized(_)
     ) {
         return Err(ApprovalStoreError::GrantMismatch);
@@ -1099,42 +869,6 @@ fn get_grant_by_approval_tx(
             &format!("{GRANT_QUERY} WHERE approval_id = ?1"),
             params![approval_id.into_uuid().as_bytes()],
             decode_grant,
-        )
-        .optional()
-        .map_err(ApprovalStoreError::from)
-}
-
-fn get_auto_scope_by_execution_tx(
-    transaction: &Transaction<'_>,
-    execution_id: forge_domain::ExecutionId,
-) -> Result<Option<AutoApprovalScope>, ApprovalStoreError> {
-    let scope_id: Option<Vec<u8>> = transaction
-        .query_row(
-            "SELECT auto_scope_id FROM execution_grants
-             WHERE execution_id = ?1 AND auto_scope_id IS NOT NULL",
-            params![execution_id.into_uuid().as_bytes()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(value) = scope_id else {
-        return Ok(None);
-    };
-    let id = AutoApprovalScopeId::from_uuid(
-        Uuid::from_slice(&value)
-            .map_err(|_| ApprovalStoreError::CorruptRecord("grant.auto_scope_id"))?,
-    );
-    get_auto_scope_tx(transaction, id)
-}
-
-fn get_auto_scope_tx(
-    transaction: &Transaction<'_>,
-    id: AutoApprovalScopeId,
-) -> Result<Option<AutoApprovalScope>, ApprovalStoreError> {
-    transaction
-        .query_row(
-            &format!("{AUTO_SCOPE_QUERY} WHERE scope_id = ?1"),
-            params![id.into_uuid().as_bytes()],
-            decode_auto_scope,
         )
         .optional()
         .map_err(ApprovalStoreError::from)
@@ -1335,32 +1069,6 @@ fn update_grant_tx(
             grant.consumed_at().map(TimestampMillis::get),
             grant.revision().get(),
             grant.id().into_uuid().as_bytes(),
-            expected_revision.get(),
-        ],
-    )?;
-    if updated == 1 {
-        Ok(())
-    } else {
-        Err(ApprovalStoreError::RevisionConflict)
-    }
-}
-
-fn update_auto_scope_tx(
-    transaction: &Transaction<'_>,
-    scope: &AutoApprovalScope,
-    expected_revision: AutoApprovalScopeRevision,
-    observed_at: TimestampMillis,
-) -> Result<(), ApprovalStoreError> {
-    let updated = transaction.execute(
-        "UPDATE auto_approval_scopes SET used_count = ?1, state = ?2,
-            updated_at_ms = ?3, revision = ?4
-         WHERE scope_id = ?5 AND state = 0 AND revision = ?6",
-        params![
-            i64::from(scope.used_count()),
-            encode_auto_state(scope.state()),
-            observed_at.get(),
-            scope.revision().get(),
-            scope.id().into_uuid().as_bytes(),
             expected_revision.get(),
         ],
     )?;
@@ -1608,14 +1316,6 @@ fn decode_bool(field: &'static str, value: i64) -> Result<bool, ApprovalStoreErr
     }
 }
 
-const fn encode_rule(value: ExecutionPolicyRule) -> i64 {
-    match value {
-        ExecutionPolicyRule::Deny => 0,
-        ExecutionPolicyRule::Ask => 1,
-        ExecutionPolicyRule::AutoEligible => 2,
-    }
-}
-
 fn decode_rule(value: i64) -> Result<ExecutionPolicyRule, ApprovalStoreError> {
     match value {
         0 => Ok(ExecutionPolicyRule::Deny),
@@ -1713,7 +1413,6 @@ const fn encode_source(value: AuthorizationSource) -> i64 {
     match value {
         AuthorizationSource::ExplicitGrant => 0,
         AuthorizationSource::AutoApprovalScope => 1,
-        AuthorizationSource::LegacyPlan06 => 2,
     }
 }
 
@@ -1759,8 +1458,8 @@ fn validate_schema_sql(
         )
         .optional()?;
     let sql = sql.ok_or(ApprovalStoreError::CorruptRecord(name))?;
-    let actual = normalized_sql(&normalize_rebuilt_approval_identifiers(&sql, name));
-    let expected = normalized_sql(expected);
+    let actual = normalize_sql(&normalize_rebuilt_approval_identifiers(&sql, name));
+    let expected = normalize_sql(expected);
     if actual == expected {
         Ok(())
     } else {
@@ -1783,13 +1482,6 @@ fn normalize_rebuilt_approval_identifiers(value: &str, name: &'static str) -> St
         .replace("\"approval_requests\"", "approval_requests")
         .replace("\"auto_approval_scopes\"", "auto_approval_scopes")
         .replace("\"execution_grants\"", "execution_grants")
-}
-
-fn normalized_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|value| !value.is_whitespace())
-        .collect()
 }
 
 fn validate_index_columns(
@@ -1845,8 +1537,6 @@ pub enum ApprovalStoreError {
     ApprovalMissing,
     #[error("execution grant is missing")]
     GrantMissing,
-    #[error("auto approval scope is missing")]
-    AutoScopeMissing,
     #[error("approval identity conflicts with durable state")]
     IdentityConflict,
     #[error("approval Workspace does not match")]
@@ -1869,8 +1559,6 @@ pub enum ApprovalStoreError {
     AdmissionEnvelopeMismatch,
     #[error(transparent)]
     AdmissionEnvelope(#[from] crate::workspace_admission_envelopes::AdmissionEnvelopeError),
-    #[error("auto approval scope does not match")]
-    AutoScopeMismatch,
     #[error("corrupt approval field {0}")]
     CorruptRecord(&'static str),
     #[error("approval cleanup plan does not match durable state")]
@@ -2042,6 +1730,51 @@ mod tests {
             forge_domain::ExecutionCommandId::new("make:ci".to_owned())?,
             session_id,
         ))
+    }
+
+    /// Nothing writes these rows any more, but older databases hold them.
+    #[test]
+    fn historical_auto_approved_rows_stay_readable() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut connection, workspace_id, activity_id) = fixture()?;
+        let approval_id = ApprovalRequestId::from_uuid(Uuid::from_u128(5));
+        let grant_id = ExecutionGrantId::from_uuid(Uuid::from_u128(6));
+        let request = auth_request(workspace_id, activity_id);
+        let ids = [
+            workspace_id.into_uuid().as_bytes().to_vec(),
+            activity_id.into_uuid().as_bytes().to_vec(),
+            Uuid::from_u128(7).as_bytes().to_vec(),
+            approval_id.into_uuid().as_bytes().to_vec(),
+            request.execution_id().into_uuid().as_bytes().to_vec(),
+            request.request_digest().as_bytes().to_vec(),
+            grant_id.into_uuid().as_bytes().to_vec(),
+        ];
+        for (bound, sql) in [
+            (
+                3,
+                "INSERT INTO auto_approval_scopes VALUES
+                (?3, ?1, ?2, 0, 1, 0, 0, 1, 100, NULL, 1, 0, 1, 2, 2)",
+            ),
+            (
+                6,
+                "INSERT INTO approval_requests VALUES
+                (?4, ?1, ?2, ?5, ?6, NULL, 0, 1, 0, 0, 1, 3, 1, 100, 2, 2)",
+            ),
+            (
+                7,
+                "INSERT INTO execution_grants VALUES
+                (?7, ?4, ?1, ?2, ?5, ?6, 0, 1, 0, 0, 1, 0, 0, 1, 1, ?3, 1, 100, 2, 2)",
+            ),
+        ] {
+            connection.execute(sql, rusqlite::params_from_iter(&ids[..bound]))?;
+        }
+
+        let approval = get_approval(&connection, approval_id)?.ok_or("approval missing")?;
+        assert_eq!(approval.state(), ApprovalRequestState::AutoApproved);
+        assert_eq!(approval.request(), request);
+        let grant = get_grant_tx(&connection.transaction()?, grant_id)?.ok_or("grant missing")?;
+        assert_eq!(grant.source(), AuthorizationSource::AutoApprovalScope);
+        assert_eq!(grant.state(), ExecutionGrantState::Consumed);
+        Ok(())
     }
 
     #[test]
@@ -2663,89 +2396,6 @@ mod tests {
                 )
             )
         ));
-        Ok(())
-    }
-
-    #[test]
-    fn auto_scope_consumption_writes_audit_grant_and_execution_atomically()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (mut connection, workspace_id, activity_id) = fixture()?;
-        let initial_policy =
-            ensure_policy(&mut connection, workspace_id, TimestampMillis::new(1)?)?;
-        let policy = WorkspacePolicy::new(
-            workspace_id,
-            initial_policy.revision().checked_next()?,
-            ExecutionPolicyRule::AutoEligible,
-            initial_policy.discovered_command_rule(),
-            initial_policy.shell_escape_rule(),
-            initial_policy.workspace_read_rule(),
-            initial_policy.workspace_write_rule(),
-            initial_policy.network_rule(),
-        );
-        let policy = replace_policy(
-            &mut connection,
-            &policy,
-            initial_policy.revision(),
-            TimestampMillis::new(2)?,
-        )?;
-        let auto_request = ExecutionAuthorizationRequest::new(
-            forge_domain::ExecutionId::from_uuid(Uuid::from_u128(20)),
-            workspace_id,
-            activity_id,
-            ExecutionRequestDigest::from_bytes([21; 32]),
-            ExecutionActionClass::DirectStructured,
-            RequestedExecutionPermissions::new(ExecutionPermissions::new(true, false, false)),
-        );
-        let scope = AutoApprovalScope::active(
-            AutoApprovalScopeId::from_uuid(Uuid::from_u128(22)),
-            workspace_id,
-            Some(activity_id),
-            ExecutionActionClass::DirectStructured,
-            ExecutionPermissions::new(true, false, false),
-            policy.revision(),
-            TimestampMillis::new(100)?,
-            AutoApprovalUseLimit::new(1)?,
-            AutoApprovalScopeRevision::INITIAL,
-        )?;
-        let persisted_scope = create_auto_scope(&mut connection, &scope, TimestampMillis::new(3)?)?;
-        assert_eq!(persisted_scope, scope);
-        let execution_request = ExecutionRequest::new(
-            ExecutionAttribution::new(auto_request.execution_id(), workspace_id, activity_id),
-            ExecutionKind::Structured {
-                program: ExecutionProgram::new(std::path::PathBuf::from("/usr/bin/true"))?,
-                arguments: Vec::new(),
-            },
-            None,
-            ExecutionLimits::new(
-                ExecutionTimeoutMillis::new(1_000)?,
-                ExecutionOutputLimit::new(1_024)?,
-            ),
-            auto_request.requested().get(),
-        )?;
-        let auto_begin = BeginExecution::from_request(
-            &execution_request,
-            auto_request.request_digest(),
-            TimestampMillis::new(5)?,
-        );
-        let result = consume_auto_scope_and_begin_execution(
-            &mut connection,
-            scope.id(),
-            scope.revision(),
-            ApprovalRequestId::from_uuid(Uuid::from_u128(23)),
-            ExecutionGrantId::from_uuid(Uuid::from_u128(24)),
-            auto_request,
-            &auto_begin,
-            TimestampMillis::new(5)?,
-            None,
-            None,
-        )?;
-        assert_eq!(result.scope().used_count(), 1);
-        assert_eq!(
-            result.approval().state(),
-            ApprovalRequestState::AutoApproved
-        );
-        assert_eq!(result.grant().state(), ExecutionGrantState::Consumed);
-        assert_eq!(result.begin().status(), BeginExecutionStatus::Created);
         Ok(())
     }
 }

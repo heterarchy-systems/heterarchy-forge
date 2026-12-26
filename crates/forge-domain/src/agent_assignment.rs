@@ -12,9 +12,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 mod origin;
-pub use origin::{
-    AgentAssignmentContinuationOrigin, AgentAssignmentHomeHandoffOrigin, AgentAssignmentOrigin,
-};
+pub use origin::{AgentAssignmentContinuationOrigin, AgentAssignmentOrigin};
 
 use crate::{
     ActivityCoordinatorActor, ActivityCoordinatorRevision, AgentInstanceId, AgentInstanceRevision,
@@ -1074,16 +1072,6 @@ impl RegisteredAgentAssignment {
         {
             return Err(AgentAssignmentTransitionError::InvalidContinuationOrigin);
         }
-        if let AgentAssignmentOrigin::HomeHandoff(origin) = self.origin
-            && (origin.preparation_id().is_nil()
-                || origin.handoff_id().is_nil()
-                || origin.predecessor_id().into_uuid().is_nil()
-                || origin.root_assignment_id().into_uuid().is_nil()
-                || origin.predecessor_id() == self.id
-                || origin.root_assignment_id() == self.id)
-        {
-            return Err(AgentAssignmentTransitionError::InvalidHomeHandoffOrigin);
-        }
         if self.state == AgentAssignmentState::Offered
             && (self.revision != AgentAssignmentRevision::INITIAL
                 || self.result.is_some()
@@ -1413,8 +1401,6 @@ impl RegisteredAgentAssignment {
 pub enum AgentAssignmentTransitionError {
     #[error("Agent assignment continuation lineage is invalid")]
     InvalidContinuationOrigin,
-    #[error("Agent assignment Home handoff origin is invalid")]
-    InvalidHomeHandoffOrigin,
     #[error("Agent assignment requires exact cut-continuation authority")]
     ContinuationAuthorityRequired,
     #[error("Agent assignment revision conflicts")]

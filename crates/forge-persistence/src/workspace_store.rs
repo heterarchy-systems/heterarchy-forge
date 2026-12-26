@@ -14,28 +14,29 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use forge_domain::CreateActivity;
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, ActivityLeaseBatchLimit, ActivityLeaseProjection,
     ActivityLeaseRevision, ActivityListLimit, ActivityProjection, ActivityRevision, ActivityState,
     ActivitySuccessor, ApprovalDecision, ApprovalRequestId, ApprovalRevision,
-    AuthorizedExecutionRead, AutoApprovalScope, AutoApprovalScopeId, BeginDiffPurge,
-    BeginExecution, BootstrapActivity, BootstrapActivityDecision, ClaimRecoveryLease,
-    CloseActivity, CompleteDiffPurge, CompleteExecution, CreateActivity, DagHeadRevision,
-    DagRevision, DagRevisionNumber, DiffId, DiffListLimit, DiffPurgeRecord, DiffRetentionKeepCount,
-    DiffRetentionPlan, DiffRetentionPlanLimit, EstablishWorkspace, ExecutionAgentProvenance,
-    ExecutionAuthorizationRequest, ExecutionGrant, ExecutionGrantId, ExecutionGrantRevision,
-    ExecutionId, ExecutionListLimit, ExecutionOutputCursor, ExecutionOutputEvent,
-    ExecutionOutputRead, FailExecution, GoalEvidenceRef, GoalId, GoalListLimit, GoalReview,
-    GoalRevision, GoalWorkAttribution, LocationId, MarkExecutionRunning, PolicyRevision,
+    AuthorizedExecutionRead, BeginDiffPurge, BeginExecution, BootstrapActivity,
+    BootstrapActivityDecision, ClaimRecoveryLease, CloseActivity, CompleteDiffPurge,
+    CompleteExecution, DagRevisionNumber, DiffId, DiffListLimit, DiffPurgeRecord,
+    DiffRetentionKeepCount, DiffRetentionPlan, DiffRetentionPlanLimit, EstablishWorkspace,
+    ExecutionAgentProvenance, ExecutionAuthorizationRequest, ExecutionGrant, ExecutionGrantId,
+    ExecutionGrantRevision, ExecutionId, ExecutionListLimit, ExecutionOutputCursor,
+    ExecutionOutputEvent, ExecutionOutputRead, FailExecution, GoalEvidenceRef, GoalId,
+    GoalListLimit, GoalReview, GoalRevision, GoalWorkAttribution, LocationId, MarkExecutionRunning,
     ReconcileExpiredActivities, RecoveryLeaseDurationMillis, RecoveryMaintenanceLease,
     RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode, RegisteredDiffEvidence,
     RegisteredExecution, RegisteredGoal, RegisteredWorkspace, ReleaseActivityLease,
     ReleaseRecoveryLease, RenewActivityLease, RenewRecoveryLease, RuntimeInstanceId,
-    SetActivityState, TimestampMillis, VerificationInputEvidence, VerificationProjection,
-    WorkspaceId, WorkspacePolicy, WorkspaceRevision, WorkspaceRoot, WorkspaceRootDecision,
-    WorkspaceRootDecisionError, WorkspaceRootFingerprint, decide_bootstrap_activity,
-    decide_workspace_root,
+    TimestampMillis, VerificationProjection, WorkspaceId, WorkspacePolicy, WorkspaceRevision,
+    WorkspaceRoot, WorkspaceRootDecision, WorkspaceRootDecisionError, WorkspaceRootFingerprint,
+    decide_bootstrap_activity, decide_workspace_root,
 };
+#[cfg(any(test, feature = "test-support"))]
+use forge_domain::{DagHeadRevision, DagRevision, SetActivityState};
 use forge_workspace::{
     ExistingWorkspaceStateLayout, ObservedRootBinding, StateLayoutError,
     WorkspaceStateExclusiveGate, WorkspaceStateGateError, WorkspaceStateLayout,
@@ -71,6 +72,7 @@ use activities::{
     map_execution_journal_error, map_root_decision_error, path_to_bytes_bounded,
     query_activity_row, query_workspace_row, validate_activity_workspace, validate_goal_actor,
 };
+pub use doctor::WorkspaceStoreHealth;
 #[cfg(test)]
 use doctor::validate_doctor_snapshot_size;
 use doctor::{
@@ -78,7 +80,7 @@ use doctor::{
 };
 pub use doctor::{
     WorkspaceDoctorCount, WorkspaceDoctorIntegrity, WorkspaceDoctorOutcome, WorkspaceDoctorReport,
-    WorkspaceDoctorSourceObservation, WorkspaceStoreHealth,
+    WorkspaceDoctorSourceObservation,
 };
 pub use error::WorkspaceStoreError;
 pub use evaluation_evidence::{
@@ -89,16 +91,14 @@ pub use recovery_run::RecoveryRunOperation;
 #[cfg(test)]
 use schema::DROPPED_V78_TABLES;
 use schema::{
-    DatabaseOwnership, WorkspaceSchemaShape, application_id, ensure_directory_identity,
-    inspect_database, inspect_directory, inspect_read_only_workspace_identity,
-    inspect_regular_file, map_agent_operations_migration_error, observe_root_fingerprint,
-    prepare_database, prepare_database_current_only, read_only_schema_shape, runtime_policy,
-    schema_version, sidecar_path, validate_owned_database, validate_runtime_policy,
-    validate_schema_shape_for_version,
+    DatabaseOwnership, WorkspaceSchemaShape, ensure_directory_identity, inspect_database,
+    inspect_directory, inspect_read_only_workspace_identity, inspect_regular_file,
+    map_agent_operations_migration_error, observe_root_fingerprint, prepare_database,
+    prepare_database_current_only, read_only_schema_shape, runtime_policy, sidecar_path,
+    validate_owned_database, validate_runtime_policy, validate_schema_shape_for_version,
 };
-pub(crate) use schema::{
-    bounded_schema_sql, collect_bounded_metadata, schema_sql_matches, table_columns,
-};
+use schema::{application_id, schema_version};
+pub(crate) use schema::{bounded_schema_sql, collect_bounded_metadata, table_columns};
 mod goal_deletion;
 mod goal_mutation;
 pub use dag_node_receipt_refs::{
@@ -907,6 +907,7 @@ impl WorkspaceStore {
     }
 
     /// Repository-style alias for workspace.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn get_workspace(&self) -> Result<RegisteredWorkspace, WorkspaceStoreError> {
         self.workspace()
     }
@@ -1180,6 +1181,7 @@ impl WorkspaceStore {
     /// Read the optional per-Workspace queue-capacity preference.
     ///
     /// A missing row remains `None`; reads never materialize the default.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn get_workspace_queue_settings(
         &self,
     ) -> Result<Option<RegisteredQueueSettings>, WorkspaceStoreError> {
@@ -1418,6 +1420,7 @@ impl WorkspaceStore {
     }
 
     /// Read the durable Workspace recovery-maintenance lease.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn get_recovery_maintenance_lease(
         &self,
     ) -> Result<RecoveryMaintenanceLease, WorkspaceStoreError> {
@@ -1433,6 +1436,7 @@ impl WorkspaceStore {
     /// The decision and, for `Acquired`, the compare-and-swap are performed in
     /// one short IMMEDIATE transaction. `Busy` and `ClaimConflict` return an
     /// unchanged lease snapshot and do not update any semantic state.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn claim_recovery_maintenance_lease<C>(
         &mut self,
         command: C,
@@ -1475,6 +1479,7 @@ impl WorkspaceStore {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn claim_recovery_maintenance_lease_with_hook<C, F>(
         &mut self,
         command: C,

@@ -1514,14 +1514,6 @@ fn source_assignment_origin(value: forge_domain::AgentAssignmentOrigin) -> Sourc
                 predecessor_id: origin.predecessor_id().into_uuid(),
             }
         }
-        forge_domain::AgentAssignmentOrigin::HomeHandoff(origin) => {
-            SourceAssignmentOrigin::HomeHandoff {
-                preparation_id: origin.preparation_id(),
-                handoff_id: origin.handoff_id(),
-                predecessor_id: origin.predecessor_id().into_uuid(),
-                root_assignment_id: origin.root_assignment_id().into_uuid(),
-            }
-        }
     }
 }
 
@@ -1699,7 +1691,6 @@ fn source_authorization_source(
         forge_domain::AuthorizationSource::AutoApprovalScope => {
             SourceAuthorizationSource::AutoApprovalScope
         }
-        forge_domain::AuthorizationSource::LegacyPlan06 => SourceAuthorizationSource::LegacyPlan06,
     }
 }
 

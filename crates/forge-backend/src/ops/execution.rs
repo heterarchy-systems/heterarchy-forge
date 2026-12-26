@@ -914,19 +914,19 @@ pub(crate) fn execute_submission(
         .with_approval_id(forge_domain::ApprovalRequestId::from_uuid(
             authority.execution_id.into_uuid(),
         ));
-    let submission = approval.submit_execution(submit).map_err(|error| {
-        if matches!(
-            error,
-            forge_control::ForgeApprovalCoordinatorError::QueueFull
-        ) {
-            ForgeError::capacity_exceeded("approval coordinator queue")
-        } else {
-            ForgeError::internal()
-        }
-    })?;
+    let submission = approval
+        .submit_execution(submit)
+        .map_err(|error| match error {
+            forge_control::ForgeApprovalCoordinatorError::QueueFull => {
+                ForgeError::capacity_exceeded("approval coordinator queue")
+            }
+            forge_control::ForgeApprovalCoordinatorError::PendingCapacity => {
+                ForgeError::capacity_exceeded("pending approvals")
+            }
+            _ => ForgeError::internal(),
+        })?;
     let status = match submission.status() {
         forge_control::ApprovalSubmissionStatus::Pending => "pending",
-        forge_control::ApprovalSubmissionStatus::Started => "started",
         forge_control::ApprovalSubmissionStatus::Existing => "existing",
         forge_control::ApprovalSubmissionStatus::Denied => "denied",
     };

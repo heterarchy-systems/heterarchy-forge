@@ -534,7 +534,6 @@ const fn execution_state_wire(value: forge_domain::ExecutionState) -> ExecutionS
 
 const fn change_set_state_wire(value: ChangeSetState) -> ChangeSetStateWire {
     match value {
-        ChangeSetState::Starting => ChangeSetStateWire::Starting,
         ChangeSetState::Applied => ChangeSetStateWire::Applied,
         ChangeSetState::Failed => ChangeSetStateWire::Failed,
     }

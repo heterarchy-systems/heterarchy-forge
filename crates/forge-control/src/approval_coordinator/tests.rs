@@ -544,7 +544,7 @@ fn approval_reply_loss_is_distinct_from_closed_before_enqueue()
         let _req = requests.recv();
     });
     let lost = client
-        .stop_workspace(WorkspaceId::from_uuid(id(0xAA01)))
+        .list_pending(scope()?)
         .err()
         .ok_or("dropped reply succeeded")?;
     dropper.join().map_err(|_| "dropper panicked")?;
@@ -563,7 +563,7 @@ fn approval_reply_loss_is_distinct_from_closed_before_enqueue()
         accepting: Arc::new(AtomicBool::new(true)),
     };
     let closed = client
-        .stop_workspace(WorkspaceId::from_uuid(id(0xAA01)))
+        .list_pending(scope()?)
         .err()
         .ok_or("closed queue succeeded")?;
     assert!(matches!(closed, ForgeApprovalCoordinatorError::Closed));
@@ -697,12 +697,8 @@ fn authorization(submit: &SubmitExecutionForApproval) -> ExecutionAuthorizationR
     )
 }
 
-fn binding(submit: &SubmitExecutionForApproval) -> Option<ApprovalAgentBindingDigest> {
-    submit
-        .origin
-        .provenance(submit.request.id())
-        .as_ref()
-        .map(ApprovalAgentBindingDigest::from_provenance)
+fn binding(submit: &SubmitExecutionForApproval) -> ApprovalAgentBindingDigest {
+    ApprovalAgentBindingDigest::from_provenance(&submit.origin.provenance(submit.request.id()))
 }
 
 #[test]
@@ -747,18 +743,6 @@ fn scripted_shutdown_error_combiner_preserves_each_independent_phase() {
 fn approval_error_projection_preserves_causal_failure_family() {
     assert_eq!(
         ForgeApprovalCoordinatorError::CleanupIncomplete
-            .view()
-            .code(),
-        ControlErrorCode::ApprovalConflict
-    );
-    assert_eq!(
-        ForgeApprovalCoordinatorError::AutoScopeUnavailable
-            .view()
-            .code(),
-        ControlErrorCode::ApprovalConflict
-    );
-    assert_eq!(
-        ForgeApprovalCoordinatorError::PendingPayloadMissing
             .view()
             .code(),
         ControlErrorCode::ApprovalConflict
@@ -839,7 +823,7 @@ fn generated_package_pending_resubmission_fences_session_and_catalog_fingerprint
         forge_domain::ExecutionActionClass::GeneratedProjectCommand
     );
     let original_authorization = authorization(&original);
-    let original_binding = binding(&original).ok_or("generated package binding missing")?;
+    let original_binding = binding(&original);
     let pending = forge_domain::RegisteredApprovalRequest::pending(
         ApprovalRequestId::from_uuid(id(10)),
         original_authorization,
@@ -864,7 +848,7 @@ fn generated_package_pending_resubmission_fences_session_and_catalog_fingerprint
     assert!(!pending_approval_matches_submission(
         &pending,
         authorization(&changed_session),
-        binding(&changed_session),
+        Some(binding(&changed_session)),
     ));
 
     let changed_fingerprint = SubmitExecutionForApproval::project_command(
@@ -878,7 +862,81 @@ fn generated_package_pending_resubmission_fences_session_and_catalog_fingerprint
     assert!(!pending_approval_matches_submission(
         &pending,
         authorization(&changed_fingerprint),
-        binding(&changed_fingerprint),
+        Some(binding(&changed_fingerprint)),
     ));
     Ok(())
+}
+
+#[test]
+fn expired_pending_entries_free_capacity_without_a_listing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut fixture = ExpiryRuntimeFixture::new()?;
+    let scope = fixture.scope.clone();
+    let owner = crate::approval_cleanup::ApprovalCleanupOwner::new();
+    let permit = fixture
+        .control
+        .take()
+        .ok_or("fixture control missing")?
+        .mint_approval_cleanup_permit(owner, scope.clone())?;
+    let (control_client, requests) = ForgeControlClient::journal_test_channel(1);
+    let handler = thread::spawn(move || {
+        while let Ok(request) = requests.recv() {
+            if let ForgeControlRequest::ApprovalCreate { request, response } = request {
+                let record = RegisteredApprovalRequest::pending(
+                    request.approval_id,
+                    request.request,
+                    PolicyRevision::INITIAL,
+                    request.activity.observed_at,
+                    request.expires_at,
+                )
+                .map_err(|_| ControlError::new(ControlErrorCode::Internal));
+                let _ignored = response.send(record);
+            }
+        }
+    });
+    let (dummy_control, _dummy_requests) = ForgeControlClient::journal_test_channel(1);
+    let mut execution = ForgeExecutionCoordinator::start(dummy_control, 1)?;
+    let (_runtime_sender, runtime_receiver) = mpsc::sync_channel(1);
+    let mut runtime = super::ApprovalRuntime::new(
+        control_client,
+        execution.client(),
+        runtime_receiver,
+        Arc::new(AtomicBool::new(true)),
+    );
+    runtime
+        .known_scopes
+        .insert(scope.workspace_id(), scope.clone());
+    runtime.cleanup_permits.insert(scope.workspace_id(), permit);
+
+    let activity_id = ActivityId::from_uuid(id(3));
+    let submit = SubmitExecutionForApproval::project_command(
+        scope.clone(),
+        activity_id,
+        forge_domain::RuntimeInstanceId::from_uuid(id(8)),
+        request(&scope, activity_id, ExecutionId::from_uuid(id(7)))?,
+        package_evidence(0x51),
+        authority(scope, activity_id, AgentSessionId::from_uuid(id(9)))?,
+    )?;
+    for (expires_at, admitted) in [(i64::MAX, false), (1, true)] {
+        runtime.pending = (0..super::MAX_PENDING_APPROVALS)
+            .map(|index| {
+                Ok((
+                    ApprovalRequestId::from_uuid(id(0x1000 + u128::try_from(index)?)),
+                    TimestampMillis::new(expires_at)?,
+                ))
+            })
+            .collect::<Result<_, Box<dyn std::error::Error>>>()?;
+        match runtime.submit_execution(&submit) {
+            Ok(submission) if admitted => {
+                assert_eq!(runtime.pending.len(), 1);
+                assert!(runtime.pending.contains_key(&submission.approval_id()));
+            }
+            Err(ForgeApprovalCoordinatorError::PendingCapacity) if !admitted => {}
+            other => return Err(format!("expiry {expires_at}: unexpected {other:?}").into()),
+        }
+    }
+    drop(runtime);
+    handler.join().map_err(|_| "approval handler panicked")?;
+    let _ = execution.shutdown()?;
+    fixture.finish()
 }

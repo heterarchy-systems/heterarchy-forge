@@ -1,21 +1,23 @@
+#[cfg(any(test, feature = "test-support"))]
+use super::SetActivityState;
 use super::{
     ACTIVITY_BY_ID_QUERY, ACTIVITY_LIST_QUERY, ACTIVITY_SELECT_COLUMNS, ActivityCoordinatorActor,
     ActivityId, ActivityLeaseBatchLimit, ActivityLeaseProjection, ActivityLeaseRevision,
     ActivityListLimit, ActivityProjection, ActivityRevision, ActivityState, ActivitySuccessor,
-    BootstrapActivity, BootstrapActivityDecision, CloseActivity, Connection, CreateActivity,
-    ExecutionStoreError, FINGERPRINT_BYTES, FINGERPRINT_BYTES_I64, GoalEvidenceRef, GoalStoreError,
-    GoalWorkAttribution, HashMap, HashSet, ID_BYTES, ID_BYTES_I64, LocationId,
-    MAX_WORKSPACE_ROOT_BYTES, OsStrExt, OsStringExt, Path, PathBuf, ReconcileExpiredActivities,
-    RegisteredActivity, RegisteredGoal, RegisteredWorkspace, ReleaseActivityLease,
-    RenewActivityLease, Row, RuntimeInstanceId, SetActivityState, TimestampMillis, Transaction,
-    TransactionBehavior, Uuid, Value, WORKSPACE_BY_SINGLETON_QUERY, WorkspaceId,
-    WorkspaceLiveBinding, WorkspaceRevision, WorkspaceRoot, WorkspaceRootDecisionError,
-    WorkspaceRootFingerprint, WorkspaceStore, WorkspaceStoreError,
+    BootstrapActivity, BootstrapActivityDecision, CloseActivity, Connection, ExecutionStoreError,
+    FINGERPRINT_BYTES, FINGERPRINT_BYTES_I64, GoalEvidenceRef, GoalStoreError, GoalWorkAttribution,
+    HashMap, HashSet, ID_BYTES, ID_BYTES_I64, LocationId, MAX_WORKSPACE_ROOT_BYTES, OsStrExt,
+    OsStringExt, Path, PathBuf, ReconcileExpiredActivities, RegisteredActivity, RegisteredGoal,
+    RegisteredWorkspace, ReleaseActivityLease, RenewActivityLease, Row, RuntimeInstanceId,
+    TimestampMillis, Transaction, TransactionBehavior, Uuid, Value, WORKSPACE_BY_SINGLETON_QUERY,
+    WorkspaceId, WorkspaceLiveBinding, WorkspaceRevision, WorkspaceRoot,
+    WorkspaceRootDecisionError, WorkspaceRootFingerprint, WorkspaceStore, WorkspaceStoreError,
     create_activity_successor_in_transaction, decide_bootstrap_activity, ensure_live_paths,
-    insert_bootstrapped_activity, insert_open_activity, params, params_from_iter,
-    replay_activity_successor, resume_released_activity, validate_activity_successor_predecessor,
+    insert_bootstrapped_activity, params, params_from_iter, replay_activity_successor,
+    resume_released_activity, validate_activity_successor_predecessor,
     workspace_activity_successors, workspace_dags, workspace_goals,
 };
+use super::{CreateActivity, insert_open_activity};
 
 impl WorkspaceStore {
     /// Create one Open Activity in this Workspace.
@@ -266,6 +268,7 @@ impl WorkspaceStore {
     }
 
     /// Compare-and-set an Activity lifecycle state.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_activity_state(
         &mut self,
         command: &SetActivityState,
@@ -497,6 +500,7 @@ impl WorkspaceStore {
     }
 
     /// Renew one live lease through the batch path.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn renew_activity_lease(
         &mut self,
         command: &RenewActivityLease,
@@ -594,6 +598,7 @@ impl WorkspaceStore {
     }
 
     /// Close one owned Activity through the batch path.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn close_activity(
         &mut self,
         command: &CloseActivity,
@@ -683,6 +688,7 @@ impl WorkspaceStore {
     }
 
     /// Release one owned lease through the batch path.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn release_activity_lease(
         &mut self,
         command: &ReleaseActivityLease,
@@ -696,6 +702,7 @@ impl WorkspaceStore {
     /// Reconcile a bounded batch of expired Open rows to Interrupted. An Open
     /// Activity with any attached session-bound Agent is retained for that
     /// participant; Activities with no Agent rows keep the existing expiry path.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn reconcile_expired_activities(
         &mut self,
         command: &ReconcileExpiredActivities,
@@ -704,6 +711,7 @@ impl WorkspaceStore {
     }
 
     /// Reconcile expired Open rows with an explicit caller-provided bound.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn reconcile_expired_activities_limited(
         &mut self,
         command: &ReconcileExpiredActivities,

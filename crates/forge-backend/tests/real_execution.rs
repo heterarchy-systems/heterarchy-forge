@@ -64,10 +64,12 @@ use forge_backend::config::BackendConfig;
 use forge_backend::http::{assemble, serve};
 use forge_control::{
     ActivityLeaseClient, AgentBindingActivateRequest, AgentBindingReserveRequest,
-    AgentDagPlanCommitRequest, AgentFocusRequest, AgentListRequest,
-    AgentOperationsDelegationReadRequest, AgentOperationsDelegationRequest,
-    CoordinatorClaimRequest, DagNodeStartRequest, ForgeApprovalCoordinator, ForgeControl,
-    ForgeControlClient, ForgeControlWorker, ForgeExecutionCoordinator, ResolvedWorkspaceScope,
+    AgentDagPlanCommitRequest, AgentExecutionAuthorityRequest, AgentFocusRequest, AgentListRequest,
+    AgentOperationsDelegationReadRequest, AgentOperationsDelegationRequest, ApprovalActivityScope,
+    ApprovalOnceRequest, ApprovalSubmissionStatus, ApprovedAgentExecutionRequest,
+    CoordinatorClaimRequest, DagNodeStartRequest, ExecutionAdmissionEnvelope,
+    ForgeApprovalCoordinator, ForgeControl, ForgeControlClient, ForgeControlWorker,
+    ForgeExecutionCoordinator, ResolvedWorkspaceScope, SubmitExecutionForApproval,
 };
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, AgentDagDraft, AgentDagPlanRequest,
@@ -76,10 +78,12 @@ use forge_domain::{
     AgentSessionOpenRequestId, AgentTransportKind, AgentWorkUpdateId, AgentWorkUpdateSequence,
     AuthenticatedPrincipal, DagAcceptanceCriterion, DagNodeDefinition, DagNodeId, DagNodeObjective,
     DagNodeOrdinal, DagNodeTitle, DagRevision, DagRevisionId, DagRevisionNumber,
-    ExecutionCommandId, ExecutionId, GoalAttribution, GoalContract, GoalId, GoalNodeAttribution,
+    ExecutionAdmissionActor, ExecutionAdmissionGrant, ExecutionAdmissionRequest,
+    ExecutionAdmissionScope, ExecutionCommandId, ExecutionGrant, ExecutionGrantId, ExecutionId,
+    ExecutionRequest, ForgeBackendId, GoalAttribution, GoalContract, GoalId, GoalNodeAttribution,
     GoalObjective, GoalStatement, LocationId, LocationRevision, OpenAgentSession,
-    RegisteredDagNode, RegisteredGoal, RuntimeInstanceId, TimestampMillis, WorkspaceId,
-    WorkspaceRoot,
+    OrchestrationIssuerId, ProjectCommandEvidence, RegisteredApprovalRequest, RegisteredDagNode,
+    RegisteredGoal, RuntimeInstanceId, TimestampMillis, WorkspaceId, WorkspaceRoot,
 };
 use forge_persistence::{
     AgentBindingActivationRequest, AgentBindingReservationRequest, AgentOperationsFreezeRequest,
@@ -606,6 +610,99 @@ fn prepare_work_focus(
             .expected_revision(),
     );
     Ok((attribution, focused.revision()))
+}
+
+/// Submit one project command and approve it once, as `approval.approve_once` does.
+fn approve_project_command(
+    fixture: &Fixture,
+    request: ExecutionRequest,
+    evidence: ProjectCommandEvidence,
+    authority: AgentExecutionAuthorityRequest,
+) -> Result<(RegisteredApprovalRequest, ExecutionGrant), Box<dyn std::error::Error>> {
+    let attribution = authority.attribution;
+    let submission = fixture.approval.client().submit_execution(
+        SubmitExecutionForApproval::project_command(
+            fixture.scope.clone(),
+            fixture.activity_id,
+            fixture.runtime_instance_id,
+            request,
+            evidence,
+            authority,
+        )?
+        .with_goal_node(attribution),
+    )?;
+    assert_eq!(submission.status(), ApprovalSubmissionStatus::Pending);
+    let (pending, _) = fixture
+        .client
+        .approval_get(fixture.scope.clone(), submission.approval_id())?
+        .ok_or("project approval row missing")?;
+    let now = timestamp_now()?;
+    let (_, grant) = fixture.client.approve_once(ApprovalOnceRequest {
+        scope: fixture.scope.clone(),
+        approval_id: pending.id(),
+        expected_revision: pending.revision(),
+        grant_id: ExecutionGrantId::from_uuid(Uuid::now_v7()),
+        observed_at: now,
+        grant_expires_at: add_millis(now, 60_000)?,
+    })?;
+    Ok((pending, grant))
+}
+
+/// Approve one project command and start it with an Orchestration admission
+/// envelope, as `execution.begin` does.
+fn start_project_command(
+    fixture: &Fixture,
+    request: ExecutionRequest,
+    evidence: ProjectCommandEvidence,
+    authority: AgentExecutionAuthorityRequest,
+) -> Result<ExecutionId, Box<dyn std::error::Error>> {
+    let (pending, grant) =
+        approve_project_command(fixture, request.clone(), evidence, authority.clone())?;
+    let backend_id = ForgeBackendId::from_uuid(BACKEND_ID);
+    let issuer = OrchestrationIssuerId::from_uuid(ISSUER_ID);
+    let issued_at = timestamp_now()?;
+    let admission = ExecutionAdmissionRequest::new(
+        ExecutionAdmissionScope::new(
+            backend_id,
+            fixture.scope.workspace_id(),
+            fixture.scope.workspace_revision(),
+        ),
+        fixture.activity_id,
+        authority.attribution,
+        ExecutionAdmissionActor::new(
+            authority.agent_id,
+            authority.expected_revision,
+            authority.session_id,
+        ),
+        request.id(),
+        pending.request().request_digest(),
+    );
+    let started = fixture.approval.client().start_approved_agent_execution(
+        ApprovedAgentExecutionRequest {
+            scope: fixture.scope.clone(),
+            activity: ApprovalActivityScope {
+                activity_id: fixture.activity_id,
+                runtime_instance_id: fixture.runtime_instance_id,
+                observed_at: issued_at,
+            },
+            grant_id: grant.id(),
+            expected_grant_revision: grant.revision(),
+            request,
+            agent_authority: authority,
+            project_command: evidence,
+            admission_envelope: ExecutionAdmissionEnvelope {
+                backend_id,
+                issuer,
+                grant: ExecutionAdmissionGrant::new(
+                    issuer,
+                    admission,
+                    issued_at,
+                    grant.expires_at(),
+                )?,
+            },
+        },
+    )?;
+    Ok(started.id())
 }
 
 fn authority_json(

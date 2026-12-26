@@ -1,5 +1,6 @@
 //! Workspace-local persistence for the bounded durable Goal contract.
 
+use crate::schema_sql::normalize_sql;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -173,13 +174,6 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), GoalStoreEr
     validate_foreign_keys(connection, "goal_verification_requirements", &["goals"])?;
     validate_foreign_keys(connection, "goal_evidence_refs", &["goals"])?;
     validate_foreign_keys(connection, "goal_completion_reviews", &["goals"])
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_ascii_whitespace())
-        .collect()
 }
 
 fn validate_foreign_keys(

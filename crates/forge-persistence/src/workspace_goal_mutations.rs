@@ -1,5 +1,6 @@
 //! Immutable Goal mutation receipts committed with the existing Goal owner.
 
+use crate::schema_sql::normalize_sql;
 use forge_domain::{
     ActivityCoordinatorActor, ActivityCoordinatorRevision, ActivityId, AgentInstanceId,
     AgentSessionId, AuthenticatedPrincipal, GoalId, GoalLifecycleAction, GoalMutationAction,
@@ -52,12 +53,6 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), GoalMutatio
         }
     }
     Ok(())
-}
-
-fn normalize_sql(sql: &str) -> String {
-    sql.chars()
-        .filter(|character| !character.is_whitespace())
-        .collect()
 }
 
 /// Original immutable receipt and the Goal projection observed in this transaction.

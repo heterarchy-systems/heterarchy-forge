@@ -35,4 +35,5 @@ workspace = true
 [dev-dependencies]
 forge-control = { path = "../forge-control", features = ["test-support"] }
 forge-domain = { path = "../forge-domain", features = ["test-support"] }
+forge-persistence = { path = "../forge-persistence", features = ["test-support"] }
 rusqlite.workspace = true

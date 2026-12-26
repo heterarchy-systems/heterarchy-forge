@@ -187,7 +187,6 @@ fn install_native_output(
     runtime.active.insert(
         fixture.execution_id,
         ActiveExecution {
-            workspace_id: fixture.workspace.scope.workspace_id(),
             running: before.clone(),
             identity,
             native_identity: Some(native_identity),

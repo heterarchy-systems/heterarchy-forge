@@ -1050,12 +1050,6 @@ impl ExecutionPermissions {
     pub const fn network(self) -> bool {
         self.network
     }
-
-    pub const fn contains(self, requested: Self) -> bool {
-        (!requested.workspace_read || self.workspace_read)
-            && (!requested.workspace_write || self.workspace_write)
-            && (!requested.network || self.network)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

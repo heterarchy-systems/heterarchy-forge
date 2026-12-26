@@ -300,7 +300,7 @@ fn encode_change_set_terminal(
     writer.push_uuid(fact.runtime_instance_id().into_uuid());
     writer.push_i64(fact.activity_lease_revision().get());
     writer.push_i64(fact.change_set_revision().get());
-    writer.push_u8(encode_change_set_state_byte(fact.state())?);
+    writer.push_u8(encode_change_set_state_byte(fact.state()));
     if let Some(code) = fact.failure_code() {
         writer.push_u8(1);
         writer.push_u8(encode_failure_code_byte(code));
@@ -852,11 +852,10 @@ fn decode_integrity_byte(value: u8) -> Result<VerificationOutputIntegrity, Effec
     }
 }
 
-const fn encode_change_set_state_byte(state: ChangeSetState) -> Result<u8, EffectFactOutboxError> {
+const fn encode_change_set_state_byte(state: ChangeSetState) -> u8 {
     match state {
-        ChangeSetState::Applied => Ok(1),
-        ChangeSetState::Failed => Ok(2),
-        ChangeSetState::Starting => Err(EffectFactOutboxError::ChangeSetNotTerminal),
+        ChangeSetState::Applied => 1,
+        ChangeSetState::Failed => 2,
     }
 }
 

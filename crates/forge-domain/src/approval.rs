@@ -326,30 +326,6 @@ impl WorkspacePolicy {
         }
     }
 
-    pub const fn direct_structured_rule(&self) -> ExecutionPolicyRule {
-        self.direct_structured
-    }
-
-    pub const fn discovered_command_rule(&self) -> ExecutionPolicyRule {
-        self.discovered_command
-    }
-
-    pub const fn shell_escape_rule(&self) -> ExecutionPolicyRule {
-        self.shell_escape
-    }
-
-    pub const fn workspace_read_rule(&self) -> ExecutionPolicyRule {
-        self.workspace_read
-    }
-
-    pub const fn workspace_write_rule(&self) -> ExecutionPolicyRule {
-        self.workspace_write
-    }
-
-    pub const fn network_rule(&self) -> ExecutionPolicyRule {
-        self.network
-    }
-
     pub const fn evaluate(
         &self,
         action: ExecutionActionClass,
@@ -453,7 +429,6 @@ impl ExecutionAuthorizationRequest {
 pub enum AuthorizationSource {
     ExplicitGrant,
     AutoApprovalScope,
-    LegacyPlan06,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -684,10 +659,6 @@ impl AutoApprovalUseLimit {
     pub const fn get(self) -> Option<u16> {
         self.0
     }
-
-    pub fn permits(self, used_count: u64) -> bool {
-        self.0.is_none_or(|limit| used_count < u64::from(limit))
-    }
 }
 
 #[must_use]
@@ -811,49 +782,6 @@ impl AutoApprovalScope {
 
     pub const fn revision(&self) -> AutoApprovalScopeRevision {
         self.revision
-    }
-
-    pub fn covers(
-        &self,
-        request: ExecutionAuthorizationRequest,
-        current_policy_revision: PolicyRevision,
-        observed_at: TimestampMillis,
-    ) -> bool {
-        self.state == AutoApprovalScopeState::Active
-            && self.workspace_id == request.workspace_id()
-            && (self.activity_id.is_none() || self.activity_id == Some(request.activity_id()))
-            && self.action == request.action()
-            && self.permission_ceiling.contains(request.requested().get())
-            && self.policy_revision == current_policy_revision
-            && self.max_uses.permits(u64::from(self.used_count))
-            && observed_at.get() < self.expires_at.get()
-    }
-
-    pub fn consume(
-        &self,
-        request: ExecutionAuthorizationRequest,
-        current_policy_revision: PolicyRevision,
-        expected_revision: AutoApprovalScopeRevision,
-        observed_at: TimestampMillis,
-    ) -> Result<Self, ApprovalDomainError> {
-        if self.revision != expected_revision {
-            return Err(ApprovalDomainError::RevisionConflict);
-        }
-        if !self.covers(request, current_policy_revision, observed_at) {
-            return Err(ApprovalDomainError::AutoScopeMismatch);
-        }
-        let used_count = self
-            .used_count
-            .checked_add(1)
-            .ok_or(ApprovalDomainError::UseCountOverflow)?;
-        Ok(Self {
-            used_count,
-            revision: self
-                .revision
-                .checked_next()
-                .map_err(|_| ApprovalDomainError::RevisionOverflow)?,
-            ..self.clone()
-        })
     }
 
     pub fn revoke(
@@ -1081,7 +1009,6 @@ pub fn evaluate_execution_authorization(
     policy: &WorkspacePolicy,
     request: ExecutionAuthorizationRequest,
     explicit_grant: Option<&ExecutionGrant>,
-    auto_scope: Option<&AutoApprovalScope>,
     observed_at: TimestampMillis,
 ) -> ExecutionAuthorizationDecision {
     if policy.workspace_id() != request.workspace_id() {
@@ -1101,15 +1028,6 @@ pub fn evaluate_execution_authorization(
         return ExecutionAuthorizationDecision::Authorized(ExecutionAuthorization {
             source: AuthorizationSource::ExplicitGrant,
             effective: grant.effective(),
-        });
-    }
-    if disposition == ExecutionPolicyDisposition::AutoEligible
-        && let Some(scope) = auto_scope
-        && scope.covers(request, policy.revision(), observed_at)
-    {
-        return ExecutionAuthorizationDecision::Authorized(ExecutionAuthorization {
-            source: AuthorizationSource::AutoApprovalScope,
-            effective: EffectiveExecutionPermissions::from_grant(request.requested().get()),
         });
     }
     ExecutionAuthorizationDecision::ApprovalRequired
@@ -1272,7 +1190,6 @@ mod tests {
                 &policy,
                 original,
                 Some(&grant),
-                None,
                 TimestampMillis::new(10)?,
             ),
             ExecutionAuthorizationDecision::Authorized(_)
@@ -1294,7 +1211,6 @@ mod tests {
                     &policy,
                     changed,
                     Some(&grant),
-                    None,
                     TimestampMillis::new(10)?,
                 ),
                 ExecutionAuthorizationDecision::ApprovalRequired
@@ -1305,7 +1221,6 @@ mod tests {
                 &policy,
                 request(10, 2, 3, 4, original.action(), original.requested().get()),
                 Some(&grant),
-                None,
                 TimestampMillis::new(10)?,
             ),
             ExecutionAuthorizationDecision::Denied
@@ -1315,131 +1230,7 @@ mod tests {
                 &policy,
                 original,
                 Some(&grant),
-                None,
                 TimestampMillis::new(100)?,
-            ),
-            ExecutionAuthorizationDecision::ApprovalRequired
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn unlimited_count_preserves_expiry_revocation_and_permission_fences()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let original = request(
-            1,
-            2,
-            3,
-            4,
-            ExecutionActionClass::DiscoveredProjectCommand,
-            ExecutionPermissions::new(true, false, false),
-        );
-        let now = TimestampMillis::new(10)?;
-        let mut scope = AutoApprovalScope::active(
-            AutoApprovalScopeId::from_uuid(Uuid::from_u128(17)),
-            original.workspace_id(),
-            Some(original.activity_id()),
-            original.action(),
-            ExecutionPermissions::new(true, false, false),
-            PolicyRevision::INITIAL,
-            TimestampMillis::new(100)?,
-            AutoApprovalUseLimit::unlimited(),
-            AutoApprovalScopeRevision::INITIAL,
-        )?;
-        for _ in 0..32 {
-            scope = scope.consume(original, PolicyRevision::INITIAL, scope.revision(), now)?;
-        }
-        assert_eq!(scope.used_count(), 32);
-        assert_eq!(scope.max_uses().get(), None);
-        assert!(scope.covers(original, PolicyRevision::INITIAL, now));
-        assert!(!scope.covers(
-            original,
-            PolicyRevision::INITIAL,
-            TimestampMillis::new(100)?
-        ));
-        assert!(!scope.covers(original, PolicyRevision::new(2)?, now));
-        let outside = request(
-            9,
-            2,
-            3,
-            4,
-            original.action(),
-            ExecutionPermissions::new(true, false, false),
-        );
-        let network = request(
-            1,
-            2,
-            3,
-            4,
-            original.action(),
-            ExecutionPermissions::new(true, false, true),
-        );
-        assert!(!scope.covers(outside, PolicyRevision::INITIAL, now));
-        assert!(!scope.covers(network, PolicyRevision::INITIAL, now));
-        let revoked = scope.revoke(scope.revision())?;
-        assert!(!revoked.covers(original, PolicyRevision::INITIAL, now));
-        assert!(AutoApprovalUseLimit::new(0).is_err());
-        assert!(AutoApprovalUseLimit::new(10)?.permits(9));
-        assert!(!AutoApprovalUseLimit::new(10)?.permits(10));
-        Ok(())
-    }
-
-    #[test]
-    fn auto_scope_is_workspace_activity_action_permission_time_and_quota_bound()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let policy =
-            WorkspacePolicy::conservative_default(WorkspaceId::from_uuid(Uuid::from_u128(1)));
-        let original = request(
-            1,
-            2,
-            3,
-            4,
-            ExecutionActionClass::DiscoveredProjectCommand,
-            ExecutionPermissions::new(true, false, false),
-        );
-        let scope = AutoApprovalScope::active(
-            AutoApprovalScopeId::from_uuid(Uuid::from_u128(7)),
-            original.workspace_id(),
-            Some(original.activity_id()),
-            original.action(),
-            ExecutionPermissions::new(true, false, false),
-            policy.revision(),
-            TimestampMillis::new(100)?,
-            AutoApprovalUseLimit::new(1)?,
-            AutoApprovalScopeRevision::INITIAL,
-        )?;
-        assert!(matches!(
-            evaluate_execution_authorization(
-                &policy,
-                original,
-                None,
-                Some(&scope),
-                TimestampMillis::new(10)?,
-            ),
-            ExecutionAuthorizationDecision::Authorized(_)
-        ));
-        let consumed = scope.consume(
-            original,
-            policy.revision(),
-            scope.revision(),
-            TimestampMillis::new(10)?,
-        )?;
-        assert!(!consumed.covers(original, policy.revision(), TimestampMillis::new(11)?));
-        let network = request(
-            1,
-            2,
-            8,
-            9,
-            original.action(),
-            ExecutionPermissions::new(true, false, true),
-        );
-        assert_eq!(
-            evaluate_execution_authorization(
-                &policy,
-                network,
-                None,
-                Some(&scope),
-                TimestampMillis::new(10)?,
             ),
             ExecutionAuthorizationDecision::ApprovalRequired
         );

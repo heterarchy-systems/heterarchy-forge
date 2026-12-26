@@ -7,6 +7,7 @@ use super::{
     EXPECTED_EXECUTIONS_STATE_INDEX_SQL, EXPECTED_EXECUTIONS_TABLE_SQL, ExecutionStoreError,
     OptionalExtension, Transaction, params,
 };
+use crate::schema_sql::normalize_sql;
 
 pub(crate) fn create_schema(connection: &Connection) -> Result<(), ExecutionStoreError> {
     for ddl in [
@@ -170,18 +171,11 @@ pub(super) fn validate_schema_sql(
         )
         .optional()?;
     let sql = sql.ok_or(ExecutionStoreError::CorruptRecord(name))?;
-    if normalized_sql(&sql) == normalized_sql(expected) {
+    if normalize_sql(&sql) == normalize_sql(expected) {
         Ok(())
     } else {
         Err(ExecutionStoreError::CorruptRecord(name))
     }
-}
-
-pub(super) fn normalized_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|value| !value.is_whitespace())
-        .collect()
 }
 
 pub(super) type ColumnShape = (&'static str, &'static str, i64, i64);

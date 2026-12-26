@@ -198,8 +198,7 @@ where
             | ForgeControlRequest::RecoveryMaintenanceGet { .. }) => {
                 reject_queued_recovery(request);
             }
-            request @ (ForgeControlRequest::EnsureWorkspacePolicy { .. }
-            | ForgeControlRequest::WorkspaceQueueSettingsGet { .. }
+            request @ (ForgeControlRequest::WorkspaceQueueSettingsGet { .. }
             | ForgeControlRequest::WorkspaceQueueSettingsReplace { .. }
             | ForgeControlRequest::GoalDelete { .. }
             | ForgeControlRequest::GoalDeletePending { .. }
@@ -209,11 +208,7 @@ where
             | ForgeControlRequest::ApprovalGetWithGrant { .. }
             | ForgeControlRequest::ApprovalApproveOnce { .. }
             | ForgeControlRequest::ApprovalDecide { .. }
-            | ForgeControlRequest::AutoApprovalScopeCreate { .. }
-            | ForgeControlRequest::AutoApprovalScopeRevoke { .. }
-            | ForgeControlRequest::AutoApprovalScopeGet { .. }
             | ForgeControlRequest::ApprovalGrantConsume { .. }
-            | ForgeControlRequest::AutoApprovalConsume { .. }
             | ForgeControlRequest::ApprovalCleanupPermitMint { .. }
             | ForgeControlRequest::ApprovalCleanupPrepare { .. }
             | ForgeControlRequest::ApprovalCleanupApply { .. }
@@ -420,9 +415,6 @@ pub(super) fn reject_queued_workspace(request: ForgeControlRequest) {
 
 pub(super) fn reject_queued_approval(request: ForgeControlRequest) {
     match request {
-        ForgeControlRequest::EnsureWorkspacePolicy { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
         ForgeControlRequest::WorkspaceQueueSettingsGet { response, .. } => {
             let _ignored =
                 response.send(Err(ControlError::new(ControlErrorCode::WorkerShuttingDown)));
@@ -453,17 +445,7 @@ pub(super) fn reject_queued_approval(request: ForgeControlRequest) {
         ForgeControlRequest::ApprovalApproveOnce { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
-        ForgeControlRequest::AutoApprovalScopeCreate { response, .. }
-        | ForgeControlRequest::AutoApprovalScopeRevoke { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::AutoApprovalScopeGet { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
         ForgeControlRequest::ApprovalGrantConsume { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::AutoApprovalConsume { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::ApprovalCleanupApply { response, .. }

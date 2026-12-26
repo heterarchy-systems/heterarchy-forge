@@ -6,6 +6,7 @@ use forge_domain::{
 };
 
 use super::*;
+use crate::schema_sql::normalize_sql;
 
 fn fixture() -> Result<(Connection, WorkspaceId, ActivityId), Box<dyn std::error::Error>> {
     let connection = Connection::open_in_memory()?;
@@ -710,7 +711,7 @@ fn verification_begin_replay_conflicts_and_recovery_preserve_identity()
         VerificationInputEvidence, VerificationInputFingerprint, VerificationInputPolicy,
         VerificationRunDisposition,
     };
-    for expired in [false, true] {
+    for attached in [false, true] {
         let mut fixture = agent_fixture()?;
         let id = ExecutionId::from_uuid(Uuid::from_u128(0xD702));
         let (begin, input) = begin_verified(&mut fixture, id)?;
@@ -742,7 +743,7 @@ fn verification_begin_replay_conflicts_and_recovery_preserve_identity()
             Err(workspace_verification::VerificationStoreError::IdentityConflict)
         ));
         transaction.commit()?;
-        let recovered = if expired {
+        if attached {
             let _running = mark_execution_running(
                 &mut fixture.connection,
                 MarkExecutionRunning::new(
@@ -751,19 +752,18 @@ fn verification_begin_replay_conflicts_and_recovery_preserve_identity()
                     TimestampMillis::new(21)?,
                 ),
             )?;
-            reconcile_expired_authority_executions(
-                &mut fixture.connection,
-                TimestampMillis::new(1001)?,
-                ExecutionListLimit::new(8)?,
-            )?
         } else {
-            reconcile_interrupted_executions(
-                &mut fixture.connection,
-                TimestampMillis::new(22)?,
-                ExecutionListLimit::new(8)?,
-            )?
-        };
-        if expired {
+            fixture.connection.execute(
+                "UPDATE agent_instances SET attachment_state = 1 WHERE agent_id = ?1",
+                params![fixture.agent_id.into_uuid().as_bytes()],
+            )?;
+        }
+        let recovered = reconcile_expired_authority_executions(
+            &mut fixture.connection,
+            TimestampMillis::new(1001)?,
+            ExecutionListLimit::new(8)?,
+        )?;
+        if attached {
             assert!(recovered.is_empty());
             assert_eq!(
                 get_execution(&fixture.connection, id)?.map(|record| record.state()),
@@ -1424,59 +1424,6 @@ fn authorized_execution_read_rejects_current_agent_drift() -> Result<(), Box<dyn
 }
 
 #[test]
-fn authorized_output_read_checks_provenance_and_cursor_in_one_snapshot()
--> Result<(), Box<dyn std::error::Error>> {
-    let (mut fixture, execution_id, valid) = authorized_fixture(630)?;
-    let event = ExecutionOutputEvent::Chunk(ExecutionOutputChunk::new(
-        execution_id,
-        ExecutionOutputSequence::new(1)?,
-        ExecutionOutputStream::Stdout,
-        b"authorized",
-    )?);
-    append_output_events(&mut fixture.connection, std::slice::from_ref(&event))?;
-    let read = read_output_events_authorized(
-        &fixture.connection,
-        fixture.activity_id,
-        execution_id,
-        &valid,
-        ExecutionOutputCursor::initial(execution_id),
-        MIN_EXECUTION_OUTPUT_READ_BYTES,
-        1,
-    )?;
-    assert_eq!(read.events(), std::slice::from_ref(&event));
-
-    let mut wrong_principal = AgentAuthoritySpec::valid();
-    wrong_principal.principal =
-        AuthenticatedPrincipal::DirectToken(DirectTokenId::from_uuid(Uuid::from_u128(631)));
-    let wrong = agent_provenance(&fixture, execution_id, wrong_principal, "make:ci")?;
-    assert!(matches!(
-        read_output_events_authorized(
-            &fixture.connection,
-            fixture.activity_id,
-            execution_id,
-            &wrong,
-            ExecutionOutputCursor::initial(execution_id),
-            MIN_EXECUTION_OUTPUT_READ_BYTES,
-            1,
-        ),
-        Err(ExecutionStoreError::AgentAuthorityConflict)
-    ));
-    assert!(matches!(
-        read_output_events_authorized(
-            &fixture.connection,
-            fixture.activity_id,
-            execution_id,
-            &valid,
-            ExecutionOutputCursor::initial(ExecutionId::from_uuid(Uuid::from_u128(999))),
-            MIN_EXECUTION_OUTPUT_READ_BYTES,
-            1,
-        ),
-        Err(ExecutionStoreError::InvalidOutputCursor)
-    ));
-    Ok(())
-}
-
-#[test]
 fn authorized_execution_read_returns_record_and_output_from_one_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     let (mut fixture, execution_id, valid) = authorized_fixture(640)?;
@@ -1567,7 +1514,7 @@ fn schema_constants_match_created_sql_and_shape() -> Result<(), Box<dyn std::err
             params![kind, name],
             |row| row.get(0),
         )?;
-        assert_eq!(normalized_sql(&actual), normalized_sql(expected), "{name}");
+        assert_eq!(normalize_sql(&actual), normalize_sql(expected), "{name}");
     }
     validate_schema(&connection)?;
     Ok(())
@@ -1620,8 +1567,8 @@ fn v30_output_events_migrate_to_exact_current_schema() -> Result<(), Box<dyn std
         |row| row.get(0),
     )?;
     assert_eq!(
-        normalized_sql(&actual_sql),
-        normalized_sql(EXPECTED_EXECUTION_OUTPUT_EVENTS_TABLE_SQL)
+        normalize_sql(&actual_sql),
+        normalize_sql(EXPECTED_EXECUTION_OUTPUT_EVENTS_TABLE_SQL)
     );
     let row_count: i64 = connection.query_row(
         "SELECT COUNT(*) FROM execution_output_events WHERE execution_id = ?1",
@@ -1964,49 +1911,6 @@ fn lifecycle_is_cas_guarded_and_evidence_round_trips() -> Result<(), Box<dyn std
         ),
         Err(ExecutionStoreError::Terminal)
     ));
-    Ok(())
-}
-
-#[test]
-fn restart_reconciliation_interrupts_only_bounded_active_rows()
--> Result<(), Box<dyn std::error::Error>> {
-    let (mut connection, workspace_id, activity_id) = fixture()?;
-    for id in 10..13 {
-        let request = request(id, workspace_id, activity_id, true)?;
-        let _record = begin_execution(
-            &mut connection,
-            &BeginExecution::from_request(
-                &request,
-                ExecutionRequestDigest::from_bytes([u8::try_from(id)?; 32]),
-                TimestampMillis::new(i64::try_from(id)?)?,
-            ),
-        )?;
-    }
-    let first = reconcile_interrupted_executions(
-        &mut connection,
-        TimestampMillis::new(20)?,
-        ExecutionListLimit::new(2)?,
-    )?;
-    assert_eq!(first.len(), 2);
-    assert!(
-        first
-            .iter()
-            .all(|record| record.state() == ExecutionState::Interrupted)
-    );
-    let remaining = reconcile_interrupted_executions(
-        &mut connection,
-        TimestampMillis::new(21)?,
-        ExecutionListLimit::new(2)?,
-    )?;
-    assert_eq!(remaining.len(), 1);
-    assert!(
-        reconcile_interrupted_executions(
-            &mut connection,
-            TimestampMillis::new(22)?,
-            ExecutionListLimit::new(2)?,
-        )?
-        .is_empty()
-    );
     Ok(())
 }
 

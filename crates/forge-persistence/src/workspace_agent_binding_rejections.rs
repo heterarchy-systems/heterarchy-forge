@@ -1,5 +1,6 @@
 //! Immutable terminal rejection receipts for invalid reserved Agent bindings.
 
+use crate::schema_sql::normalize_sql_ignoring_case;
 use forge_domain::{
     AgentBindingRejectionReason, AgentBindingRejectionReceipt, AgentBindingRejectionRequest,
     AgentTransportKind, AuthenticatedPrincipal, TimestampMillis, WorkspaceId,
@@ -52,7 +53,9 @@ pub(crate) fn validate_schema(
             |row| row.get(0),
         )
         .optional()?;
-    if actual.as_deref().map(normalize_sql) != Some(normalize_sql(TABLE_SQL)) {
+    if actual.as_deref().map(normalize_sql_ignoring_case)
+        != Some(normalize_sql_ignoring_case(TABLE_SQL))
+    {
         return Err(AgentBindingRejectionStoreError::DamagedSchema(TABLE));
     }
     for (name, expected) in [
@@ -66,7 +69,9 @@ pub(crate) fn validate_schema(
                 |row| row.get(0),
             )
             .optional()?;
-        if trigger.as_deref().map(normalize_sql) != Some(normalize_sql(expected)) {
+        if trigger.as_deref().map(normalize_sql_ignoring_case)
+            != Some(normalize_sql_ignoring_case(expected))
+        {
             return Err(AgentBindingRejectionStoreError::DamagedSchema(name));
         }
     }
@@ -712,14 +717,6 @@ fn decode_digest(value: Vec<u8>) -> Result<[u8; 32], AgentBindingRejectionStoreE
     }
     Ok(out)
 }
-fn normalize_sql(value: &str) -> String {
-    value
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .map(|b| b.to_ascii_lowercase() as char)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::format_collect)]

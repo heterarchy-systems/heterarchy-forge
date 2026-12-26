@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = []
+test-support = []
+
 [dependencies]
 forge-domain = { path = "../forge-domain" }
 forge-wire = { path = "../forge-wire" }

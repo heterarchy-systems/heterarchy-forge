@@ -1,3 +1,4 @@
+use crate::schema_sql::normalize_sql;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -167,8 +168,8 @@ pub(crate) fn migrate_v78_drop_changeset_fks(
         "CREATE TABLE \"diff_evidence\" (",
         1,
     );
-    if normalized_sql(&existing_sql) == normalized_sql(EXPECTED_DIFF_EVIDENCE_TABLE_SQL)
-        || normalized_sql(&existing_sql) == normalized_sql(&quoted_expected)
+    if normalize_sql(&existing_sql) == normalize_sql(EXPECTED_DIFF_EVIDENCE_TABLE_SQL)
+        || normalize_sql(&existing_sql) == normalize_sql(&quoted_expected)
     {
         let has_retention: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'diff_evidence_retention_idx')",
@@ -1405,22 +1406,15 @@ fn validate_schema_sql(
             1,
         )
     });
-    if normalized_sql(&sql) == normalized_sql(expected)
+    if normalize_sql(&sql) == normalize_sql(expected)
         || quoted
             .as_deref()
-            .is_some_and(|expected_quoted| normalized_sql(&sql) == normalized_sql(expected_quoted))
+            .is_some_and(|expected_quoted| normalize_sql(&sql) == normalize_sql(expected_quoted))
     {
         Ok(())
     } else {
         Err(DiffStoreError::CorruptRecord(name))
     }
-}
-
-fn normalized_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|value| !value.is_whitespace())
-        .collect()
 }
 
 fn validate_index_columns(
@@ -1535,7 +1529,7 @@ mod tests {
                 params![kind, name],
                 |row| row.get(0),
             )?;
-            assert_eq!(normalized_sql(&actual), normalized_sql(expected), "{name}");
+            assert_eq!(normalize_sql(&actual), normalize_sql(expected), "{name}");
         }
         validate_schema(&connection)?;
         Ok(())

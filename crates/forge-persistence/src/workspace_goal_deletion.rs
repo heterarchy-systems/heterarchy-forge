@@ -7,6 +7,7 @@
 //! [`record_cleanup_progress`].  No filesystem, Git, process, or network effect is
 //! performed here.
 
+use crate::schema_sql::normalize_sql;
 use std::collections::HashSet;
 
 #[cfg(test)]
@@ -192,6 +193,7 @@ impl GoalDeletionStage {
         self.next_goal_revision
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub const fn cleanup_status(&self) -> GoalDeletionCleanupStatus {
         if self.cleanup_id.is_some() {
             GoalDeletionCleanupStatus::Pending { remaining: 0 }
@@ -424,13 +426,6 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), GoalDeletio
             ("created_at_ms", "INTEGER", 1, 0),
         ],
     )
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect()
 }
 
 fn read_schema_sql(

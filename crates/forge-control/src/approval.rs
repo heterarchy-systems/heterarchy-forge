@@ -1,14 +1,11 @@
 use forge_domain::{
     ActivityId, ApprovalAgentBindingDigest, ApprovalDecision, ApprovalRequestId,
-    ApprovalRequestState, ApprovalRevision, AutoApprovalScope, BeginExecution,
-    ExecutionActionClass, ExecutionAgentProvenance, ExecutionAuthorizationRequest, ExecutionGrant,
-    ExecutionGrantId, ExecutionGrantRevision, ExecutionListLimit, ExecutionPolicyDisposition,
-    GoalWorkAttribution, ProjectCommandEvidence, RegisteredApprovalRequest, RuntimeInstanceId,
-    TimestampMillis, WorkspacePolicy,
+    ApprovalRequestState, ApprovalRevision, BeginExecution, ExecutionActionClass,
+    ExecutionAgentProvenance, ExecutionAuthorizationRequest, ExecutionGrant, ExecutionGrantId,
+    ExecutionGrantRevision, ExecutionListLimit, ExecutionPolicyDisposition, GoalWorkAttribution,
+    ProjectCommandEvidence, RegisteredApprovalRequest, RuntimeInstanceId, TimestampMillis,
 };
-use forge_persistence::{
-    AutoApprovalExecutionRecord, BeginExecutionRecord, ExecutionAdmissionContext,
-};
+use forge_persistence::{BeginExecutionRecord, ExecutionAdmissionContext};
 use forge_workspace::ExistingWorkspaceStateLayout;
 
 use crate::AgentExecutionAuthorityRequest;
@@ -63,125 +60,17 @@ pub(crate) type ApprovalExecutionGrantReadback = Option<(
     Option<ExecutionGrant>,
 )>;
 
+/// Agent project-command authority behind one grant-consuming execution.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AutoApprovalScopeCreateRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub auto_scope: AutoApprovalScope,
-    pub created_at: TimestampMillis,
-}
-
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AutoApprovalScopeRevokeRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub auto_scope_id: forge_domain::AutoApprovalScopeId,
-    pub expected_revision: forge_domain::AutoApprovalScopeRevision,
-    pub observed_at: TimestampMillis,
-}
-
-/// Discriminated origin for explicit-grant execution admission.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExecutionAdmissionOrigin {
-    Direct {
-        goal: Option<GoalWorkAttribution>,
-    },
-    AgentProjectCommand {
-        goal: Option<GoalWorkAttribution>,
-        authority: Box<AgentExecutionAuthorityRequest>,
-        project_command: ProjectCommandEvidence,
-        verification: Option<forge_domain::VerificationInputEvidence>,
-        /// Optional Orchestration-issued admission envelope joined into the same
-        /// authoritative transaction as the grant consumption and execution begin.
-        admission_envelope: Option<Box<ExecutionAdmissionEnvelope>>,
-    },
-}
-
-impl ExecutionAdmissionOrigin {
-    const fn goal(&self) -> Option<GoalWorkAttribution> {
-        match self {
-            Self::Direct { goal } | Self::AgentProjectCommand { goal, .. } => *goal,
-        }
-    }
-
-    const fn verification(&self) -> Option<forge_domain::VerificationInputEvidence> {
-        match self {
-            Self::Direct { .. } => None,
-            Self::AgentProjectCommand { verification, .. } => *verification,
-        }
-    }
-
-    fn agent_authority(&self) -> Option<&AgentExecutionAuthorityRequest> {
-        match self {
-            Self::Direct { .. } => None,
-            Self::AgentProjectCommand { authority, .. } => Some(authority),
-        }
-    }
-
-    const fn project_command(&self) -> Option<ProjectCommandEvidence> {
-        match self {
-            Self::Direct { .. } => None,
-            Self::AgentProjectCommand {
-                project_command, ..
-            } => Some(*project_command),
-        }
-    }
-
-    fn admission_envelope(&self) -> Option<&ExecutionAdmissionEnvelope> {
-        match self {
-            Self::Direct { .. } => None,
-            Self::AgentProjectCommand {
-                admission_envelope, ..
-            } => admission_envelope.as_deref(),
-        }
-    }
-}
-
-/// Discriminated origin for auto-approved execution admission.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AutoApprovalOrigin {
-    Direct {
-        goal: Option<GoalWorkAttribution>,
-    },
-    AgentProjectCommand {
-        goal: Option<GoalWorkAttribution>,
-        authority: Box<AgentExecutionAuthorityRequest>,
-        project_command: ProjectCommandEvidence,
-        verification: Option<forge_domain::VerificationInputEvidence>,
-    },
-}
-
-impl AutoApprovalOrigin {
-    const fn goal(&self) -> Option<GoalWorkAttribution> {
-        match self {
-            Self::Direct { goal } | Self::AgentProjectCommand { goal, .. } => *goal,
-        }
-    }
-
-    const fn verification(&self) -> Option<forge_domain::VerificationInputEvidence> {
-        match self {
-            Self::Direct { .. } => None,
-            Self::AgentProjectCommand { verification, .. } => *verification,
-        }
-    }
-
-    fn agent_authority(&self) -> Option<&AgentExecutionAuthorityRequest> {
-        match self {
-            Self::Direct { .. } => None,
-            Self::AgentProjectCommand { authority, .. } => Some(authority),
-        }
-    }
-
-    const fn project_command(&self) -> Option<ProjectCommandEvidence> {
-        match self {
-            Self::Direct { .. } => None,
-            Self::AgentProjectCommand {
-                project_command, ..
-            } => Some(*project_command),
-        }
-    }
+pub struct ExecutionAdmissionOrigin {
+    pub goal: Option<GoalWorkAttribution>,
+    pub authority: Box<AgentExecutionAuthorityRequest>,
+    pub project_command: ProjectCommandEvidence,
+    pub verification: Option<forge_domain::VerificationInputEvidence>,
+    /// Optional Orchestration-issued admission envelope joined into the same
+    /// authoritative transaction as the grant consumption and execution begin.
+    pub admission_envelope: Option<Box<ExecutionAdmissionEnvelope>>,
 }
 
 #[must_use]
@@ -218,43 +107,6 @@ pub struct ApprovalGrantConsumeResult {
     journal: crate::execution_journal::ExecutionJournalAuthority,
 }
 
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AutoApprovalConsumeRequest {
-    pub scope: ResolvedWorkspaceScope,
-    pub activity: ApprovalActivityScope,
-    pub auto_scope_id: forge_domain::AutoApprovalScopeId,
-    pub expected_scope_revision: forge_domain::AutoApprovalScopeRevision,
-    pub approval_id: ApprovalRequestId,
-    pub grant_id: ExecutionGrantId,
-    pub request: ExecutionAuthorizationRequest,
-    pub begin: BeginExecution,
-    pub origin: AutoApprovalOrigin,
-}
-
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AutoApprovalConsumeResult {
-    scope: ResolvedWorkspaceScope,
-    layout: ExistingWorkspaceStateLayout,
-    record: AutoApprovalExecutionRecord,
-    journal: crate::execution_journal::ExecutionJournalAuthority,
-}
-
-impl AutoApprovalConsumeResult {
-    pub(crate) const fn journal(&self) -> &crate::execution_journal::ExecutionJournalAuthority {
-        &self.journal
-    }
-
-    pub const fn layout(&self) -> &ExistingWorkspaceStateLayout {
-        &self.layout
-    }
-
-    pub const fn record(&self) -> &AutoApprovalExecutionRecord {
-        &self.record
-    }
-}
-
 impl ApprovalGrantConsumeResult {
     pub(crate) const fn journal(&self) -> &crate::execution_journal::ExecutionJournalAuthority {
         &self.journal
@@ -270,21 +122,6 @@ impl ApprovalGrantConsumeResult {
 }
 
 impl ForgeControl {
-    pub fn ensure_workspace_policy(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-    ) -> Result<WorkspacePolicy, ControlError> {
-        let (fresh_scope, mut store) = self.open_exact_workspace(scope)?;
-        let policy = store
-            .ensure_workspace_policy(observed_at)
-            .map_err(map_activity_store_error)?;
-        if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
-            return Err(ControlError::committed());
-        }
-        Ok(policy)
-    }
-
     pub fn create_pending_approval(
         &self,
         request: &ApprovalCreateRequest,
@@ -499,71 +336,6 @@ impl ForgeControl {
         Ok(approval)
     }
 
-    pub fn create_auto_approval_scope(
-        &self,
-        request: &AutoApprovalScopeCreateRequest,
-    ) -> Result<AutoApprovalScope, ControlError> {
-        if request.auto_scope.workspace_id() != request.scope.workspace_id() {
-            return Err(ControlError::new(ControlErrorCode::ApprovalConflict));
-        }
-        let (fresh_scope, mut store) = self.open_exact_workspace(&request.scope)?;
-        let policy = store
-            .ensure_workspace_policy(request.created_at)
-            .map_err(map_activity_store_error)?;
-        if request.auto_scope.policy_revision() != policy.revision() {
-            return Err(ControlError::new(ControlErrorCode::ApprovalConflict));
-        }
-        let scope = store
-            .create_auto_approval_scope(&request.auto_scope, request.created_at)
-            .map_err(map_activity_store_error)?;
-        if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
-            return Err(ControlError::committed());
-        }
-        Ok(scope)
-    }
-
-    pub fn revoke_auto_approval_scope(
-        &self,
-        request: &AutoApprovalScopeRevokeRequest,
-    ) -> Result<AutoApprovalScope, ControlError> {
-        let (fresh_scope, mut store) = self.open_exact_workspace(&request.scope)?;
-        let scope = store
-            .revoke_auto_approval_scope(
-                request.auto_scope_id,
-                request.expected_revision,
-                request.observed_at,
-            )
-            .map_err(map_activity_store_error)?;
-        if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
-            return Err(ControlError::committed());
-        }
-        Ok(scope)
-    }
-
-    /// Read one exact Auto Approval scope without creating, renewing, or
-    /// revoking authority. The caller owns the Workspace scope identity;
-    /// persistence remains the source of TTL/quota/revision truth.
-    pub fn get_auto_approval_scope(
-        &self,
-        scope: &ResolvedWorkspaceScope,
-        id: forge_domain::AutoApprovalScopeId,
-    ) -> Result<Option<AutoApprovalScope>, ControlError> {
-        let (fresh_scope, store) = self.open_exact_workspace(scope)?;
-        let result = store
-            .get_auto_approval_scope(id)
-            .map_err(map_activity_store_error)?;
-        if result
-            .as_ref()
-            .is_some_and(|auto_scope| auto_scope.workspace_id() != fresh_scope.workspace_id())
-        {
-            return Err(ControlError::new(ControlErrorCode::ApprovalConflict));
-        }
-        if !self.committed_scope_matches_with_store(&fresh_scope, &store) {
-            return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
-        }
-        Ok(result)
-    }
-
     pub(crate) fn consume_execution_grant(
         &self,
         request: &ApprovalGrantConsumeRequest,
@@ -571,31 +343,22 @@ impl ForgeControl {
         self.require_open_provenance_session(request.begin.provenance())?;
         let (scope, layout, mut store) = self.open_effect_workspace(&request.scope)?;
         self.ensure_non_overlapping_effect_scope(&scope, layout.workspace_root())?;
-        if request.begin.provenance().is_none() {
-            authorize_owned_live_activity(
-                &store,
-                crate::FileActivityScope {
-                    activity_id: request.activity.activity_id,
-                    runtime_instance_id: request.activity.runtime_instance_id,
-                    observed_at: request.activity.observed_at,
-                },
-            )?;
-        }
         if request.begin.observed_at() != request.activity.observed_at {
             return Err(ControlError::new(ControlErrorCode::ApprovalConflict));
         }
         if !agent_provenance_matches(
-            request.origin.agent_authority(),
-            request.origin.project_command(),
+            &request.origin.authority,
+            request.origin.project_command,
             request.begin.provenance(),
         ) {
             return Err(ControlError::new(ControlErrorCode::ExecutionConflict));
         }
         let admission =
-            ExecutionAdmissionContext::new(request.origin.goal(), request.origin.verification());
+            ExecutionAdmissionContext::new(request.origin.goal, request.origin.verification);
         let admission_envelope = request
             .origin
-            .admission_envelope()
+            .admission_envelope
+            .as_deref()
             .map(|envelope| {
                 // The compared admission request is server-derived: exact
                 // workspace scope revision, activity, provenance actor fence,
@@ -665,64 +428,6 @@ impl ForgeControl {
         })
     }
 
-    pub(crate) fn consume_auto_approval(
-        &self,
-        request: &AutoApprovalConsumeRequest,
-    ) -> Result<AutoApprovalConsumeResult, ControlError> {
-        self.require_open_provenance_session(request.begin.provenance())?;
-        let (scope, layout, mut store) = self.open_effect_workspace(&request.scope)?;
-        self.ensure_non_overlapping_effect_scope(&scope, layout.workspace_root())?;
-        if request.begin.provenance().is_none() {
-            authorize_owned_live_activity(
-                &store,
-                crate::FileActivityScope {
-                    activity_id: request.activity.activity_id,
-                    runtime_instance_id: request.activity.runtime_instance_id,
-                    observed_at: request.activity.observed_at,
-                },
-            )?;
-        }
-        if request.begin.observed_at() != request.activity.observed_at {
-            return Err(ControlError::new(ControlErrorCode::ApprovalConflict));
-        }
-        if !agent_provenance_matches(
-            request.origin.agent_authority(),
-            request.origin.project_command(),
-            request.begin.provenance(),
-        ) {
-            return Err(ControlError::new(ControlErrorCode::ExecutionConflict));
-        }
-        let record = store
-            .consume_auto_scope_and_begin_execution(
-                request.auto_scope_id,
-                request.expected_scope_revision,
-                request.approval_id,
-                request.grant_id,
-                request.request,
-                &request.begin,
-                request.activity.observed_at,
-                request.origin.goal(),
-                request.origin.verification(),
-            )
-            .map_err(map_activity_store_error)?;
-        if !self.committed_scope_matches_with_store(&scope, &store) {
-            return Err(ControlError::committed());
-        }
-        let journal = crate::execution_journal::ExecutionJournalAuthority::capture(
-            &scope,
-            &layout,
-            &store,
-            record.begin().record(),
-        )
-        .map_err(|_| ControlError::committed())?;
-        Ok(AutoApprovalConsumeResult {
-            scope,
-            layout,
-            record,
-            journal,
-        })
-    }
-
     /// An approval can remain pending after a logical Chat session closes.
     /// Resolve the catalog immediately before the Workspace transaction that
     /// consumes authority; a legacy/null provenance is never new authority.
@@ -764,23 +469,16 @@ fn approval_execution_matches(
 }
 
 fn agent_provenance_matches(
-    authority: Option<&AgentExecutionAuthorityRequest>,
-    project_command: Option<ProjectCommandEvidence>,
+    authority: &AgentExecutionAuthorityRequest,
+    project_command: ProjectCommandEvidence,
     provenance: Option<&forge_domain::ExecutionAgentProvenance>,
 ) -> bool {
-    match (authority, provenance) {
-        (None, None) => true,
-        (Some(authority), Some(provenance)) => {
-            let expected = match project_command {
-                Some(evidence) => authority
-                    .provenance(provenance.execution_id())
-                    .with_project_command(evidence),
-                None => authority.provenance(provenance.execution_id()),
-            };
-            expected == *provenance
-        }
-        (Some(_), None) | (None, Some(_)) => false,
-    }
+    provenance.is_some_and(|provenance| {
+        authority
+            .provenance(provenance.execution_id())
+            .with_project_command(project_command)
+            == *provenance
+    })
 }
 
 #[cfg(test)]
@@ -1195,7 +893,7 @@ mod tests {
                 expected_grant_revision: grant.revision(),
                 request: authorization,
                 begin,
-                origin: ExecutionAdmissionOrigin::AgentProjectCommand {
+                origin: ExecutionAdmissionOrigin {
                     goal: None,
                     authority: Box::new(authority),
                     project_command: evidence,

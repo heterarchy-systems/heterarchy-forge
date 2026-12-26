@@ -88,10 +88,6 @@ async fn run_pending_flow(
         1
     );
     assert_pending_rows(fixture, &elapsed, &active, true)?;
-    let stopped = fixture.approval.client().stop_owned()?;
-    assert_eq!(stopped.pending_cancelled(), 0);
-    assert_eq!(stopped.executions_cancelled(), 0);
-    assert_pending_rows(fixture, &elapsed, &active, true)?;
 
     let location = fixture
         .client

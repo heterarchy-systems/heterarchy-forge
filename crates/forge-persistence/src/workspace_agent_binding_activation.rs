@@ -9,6 +9,7 @@
 //! the binding. The manifest digest seals the historical import; subsequent
 //! membership commits are supplied by trusted destination composition.
 
+use crate::schema_sql::normalize_sql_tokens;
 use forge_domain::{
     ActivityId, AgentDeclaredRole, AgentDisplayName, AgentInstanceId, AgentSessionId,
     AgentTransportKind, AuthenticatedPrincipal, RegisteredAgentInstance, TimestampMillis,
@@ -205,7 +206,7 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), AgentBindin
         |row| row.get(0),
     )?;
     if i64::try_from(actual.len()).ok() != Some(length)
-        || normalize_sql(&actual) != normalize_sql(ACTIVATIONS_TABLE_SQL)
+        || normalize_sql_tokens(&actual) != normalize_sql_tokens(ACTIVATIONS_TABLE_SQL)
     {
         return Err(AgentBindingActivationError::DamagedSchema(
             ACTIVATIONS_TABLE,
@@ -726,16 +727,4 @@ fn validate_foreign_keys(connection: &Connection) -> Result<(), AgentBindingActi
         ));
     }
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .trim()
-        .trim_end_matches(';')
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace("( ", "(")
-        .replace(" )", ")")
-        .replace(" ,", ",")
 }

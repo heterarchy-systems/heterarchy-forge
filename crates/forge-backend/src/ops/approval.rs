@@ -1,9 +1,6 @@
 //! Typed local Approval mutations over the Forge control authority.
 //!
-//! These operations deliberately call [`ForgeControlClient`] directly. The
-//! process-level approval coordinator owns retained pending payload cleanup;
-//! its `approve_once` path also starts execution and therefore cannot be used
-//! for the local grant handoff.
+//! These operations deliberately call [`ForgeControlClient`] directly.
 
 use serde::Deserialize;
 use serde_json::Value;

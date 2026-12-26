@@ -5,6 +5,7 @@
 //! composition boundary.  This journal does not activate bindings, write
 //! membership/event/inbox state, or change the legacy freeze row.
 
+use crate::schema_sql::normalize_sql_tokens;
 use forge_domain::{TimestampMillis, TimestampMillisError, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
@@ -169,7 +170,7 @@ pub(crate) fn validate_schema(
         |row| row.get(0),
     )?;
     if i64::try_from(actual.len()).ok() != Some(length)
-        || normalize_sql(&actual) != normalize_sql(DELEGATIONS_TABLE_SQL)
+        || normalize_sql_tokens(&actual) != normalize_sql_tokens(DELEGATIONS_TABLE_SQL)
     {
         return Err(AgentOperationsDelegationError::DamagedSchema(
             DELEGATIONS_TABLE,
@@ -670,16 +671,4 @@ fn validate_foreign_keys(connection: &Connection) -> Result<(), AgentOperationsD
         ));
     }
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .trim()
-        .trim_end_matches(';')
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace("( ", "(")
-        .replace(" )", ")")
-        .replace(" ,", ",")
 }

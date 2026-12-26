@@ -9,6 +9,7 @@
 //! receipts, and effect-outbox writes are deliberately outside this module:
 //! the participation plane is Orchestration-owned.
 
+use crate::schema_sql::normalize_sql_tokens;
 use forge_domain::{
     ActivityCoordinatorRevision, ActivityId, AgentHandoff, AgentInstanceId, AgentInstanceRevision,
     AgentInstanceRevisionError, AgentSessionId, DetachAgent, TimestampMillis, WorkspaceId,
@@ -132,7 +133,7 @@ pub(crate) fn validate_schema(
         |row| row.get(0),
     )?;
     if i64::try_from(actual.len()).ok() != Some(length)
-        || normalize_sql(&actual) != normalize_sql(TABLE_SQL)
+        || normalize_sql_tokens(&actual) != normalize_sql_tokens(TABLE_SQL)
     {
         return Err(AgentDepartureReconciliationError::DamagedSchema);
     }
@@ -874,18 +875,6 @@ fn validate_foreign_keys(connection: &Connection) -> Result<(), AgentDepartureRe
         return Err(AgentDepartureReconciliationError::DamagedSchema);
     }
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .trim()
-        .trim_end_matches(';')
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace("( ", "(")
-        .replace(" )", ")")
-        .replace(" ,", ",")
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 //! This module stores only a Workspace-attributed preference and never creates
 //! a missing row while reading it.
 
+use crate::schema_sql::schema_sql_matches;
 use forge_domain::{TimestampMillis, TimestampMillisError, WorkspaceId};
 use heterarchy_orchestration_policy::QueueCapacity;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -430,17 +431,6 @@ fn validate_exact_length(
         );
     }
     Ok(())
-}
-
-fn schema_sql_matches(actual: &str, expected: &str) -> bool {
-    actual
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .map(|byte| byte.to_ascii_lowercase())
-        .eq(expected
-            .bytes()
-            .filter(|byte| !byte.is_ascii_whitespace())
-            .map(|byte| byte.to_ascii_lowercase()))
 }
 
 #[derive(Debug)]

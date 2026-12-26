@@ -1,146 +1,50 @@
 use super::{
-    ActivityId, AgentExecutionAuthorityRequest, ApprovalActivityScope, ApprovalRequestId,
-    AutoApprovalScopeId, AutoApprovalScopeRevision, BeginExecution, ExecutionActionClass,
-    ExecutionAuthorizationRequest, ExecutionGrantId, ExecutionGrantRevision, ExecutionId,
-    ExecutionKind, ExecutionLaunchKind, ExecutionRequest, ForgeExecutionCoordinatorError,
-    GoalWorkAttribution, PackageVExecutableCapability, ProjectCommandClass, ProjectCommandEvidence,
-    PublishedVerificationInput, RequestedExecutionPermissions, ResolvedWorkspaceScope,
-    RuntimeInstanceId, RustCiToolchainCapability, TimestampMillis, execution_request_digest,
+    ActivityId, AgentExecutionAuthorityRequest, ApprovalActivityScope, BeginExecution,
+    ExecutionActionClass, ExecutionAuthorizationRequest, ExecutionGrantId, ExecutionGrantRevision,
+    ExecutionId, ExecutionKind, ExecutionLaunchKind, ExecutionRequest,
+    ForgeExecutionCoordinatorError, GoalWorkAttribution, PackageVExecutableCapability,
+    ProjectCommandClass, ProjectCommandEvidence, PublishedVerificationInput,
+    RequestedExecutionPermissions, ResolvedWorkspaceScope, RuntimeInstanceId,
+    RustCiToolchainCapability, TimestampMillis, execution_request_digest,
     is_exact_project_verify_request, is_exact_research_package_request,
     is_exact_rust_generated_package_request,
 };
 
-/// Discriminated origin shared across approval submission, pending payloads,
-/// and execution admission so direct and Agent-authorized project-command
-/// executions cannot mix authority or command evidence.
+/// Agent project-command authority behind one approval submission.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ExecutionOrigin {
-    Direct {
-        goal: Option<GoalWorkAttribution>,
-    },
-    AgentProjectCommand {
-        goal: Option<GoalWorkAttribution>,
-        authority: Box<AgentExecutionAuthorityRequest>,
-        project_command: ProjectCommandEvidence,
-    },
+pub(crate) struct ExecutionOrigin {
+    pub(crate) goal: Option<GoalWorkAttribution>,
+    pub(crate) authority: Box<AgentExecutionAuthorityRequest>,
+    pub(crate) project_command: ProjectCommandEvidence,
 }
 
 impl ExecutionOrigin {
-    pub(crate) const fn goal(&self) -> Option<GoalWorkAttribution> {
-        match self {
-            Self::Direct { goal } | Self::AgentProjectCommand { goal, .. } => *goal,
-        }
-    }
-
-    pub(crate) fn set_goal(&mut self, attribution: GoalWorkAttribution) {
-        match self {
-            Self::Direct { goal } | Self::AgentProjectCommand { goal, .. } => {
-                *goal = Some(attribution);
-            }
-        }
-    }
-
-    pub(crate) fn action_for(&self, request: &ExecutionRequest) -> ExecutionActionClass {
-        match self {
-            Self::Direct { .. } => match request.kind() {
-                ExecutionKind::Structured { .. } => ExecutionActionClass::DirectStructured,
-                ExecutionKind::Shell { .. } => ExecutionActionClass::ShellEscape,
-            },
-            Self::AgentProjectCommand {
-                project_command, ..
-            } => match project_command.class() {
-                ProjectCommandClass::Verify => ExecutionActionClass::DiscoveredProjectCommand,
-                ProjectCommandClass::GeneratedPackage => {
-                    ExecutionActionClass::GeneratedProjectCommand
-                }
-            },
+    pub(crate) const fn action(&self) -> ExecutionActionClass {
+        match self.project_command.class() {
+            ProjectCommandClass::Verify => ExecutionActionClass::DiscoveredProjectCommand,
+            ProjectCommandClass::GeneratedPackage => ExecutionActionClass::GeneratedProjectCommand,
         }
     }
 
     pub(crate) fn provenance(
         &self,
         execution_id: ExecutionId,
-    ) -> Option<forge_domain::ExecutionAgentProvenance> {
-        match self {
-            Self::Direct { .. } => None,
-            Self::AgentProjectCommand {
-                authority,
-                project_command,
-                ..
-            } => Some(
-                authority
-                    .provenance(execution_id)
-                    .with_project_command(*project_command),
-            ),
-        }
-    }
-
-    pub(crate) fn into_start_origin(self) -> ExecutionStartOrigin {
-        match self {
-            Self::Direct { goal } => ExecutionStartOrigin::Direct { goal },
-            Self::AgentProjectCommand {
-                goal,
-                authority,
-                project_command,
-            } => ExecutionStartOrigin::AgentProjectCommand {
-                goal,
-                authority,
-                project_command,
-                verification_input: None,
-                admission_envelope: None,
-            },
-        }
+    ) -> forge_domain::ExecutionAgentProvenance {
+        self.authority
+            .provenance(execution_id)
+            .with_project_command(self.project_command)
     }
 }
 
-/// Discriminated origin for execution admission inside the execution
-/// coordinator, keeping verification inputs and admission envelopes strictly
-/// inside the Agent project-command variant.
+/// Agent project-command authority for one execution start, with the
+/// verification input and admission envelope that belong to it.
 #[derive(Debug)]
-pub(crate) enum ExecutionStartOrigin {
-    Direct {
-        goal: Option<GoalWorkAttribution>,
-    },
-    AgentProjectCommand {
-        goal: Option<GoalWorkAttribution>,
-        authority: Box<AgentExecutionAuthorityRequest>,
-        project_command: ProjectCommandEvidence,
-        verification_input: Option<Box<PublishedVerificationInput>>,
-        admission_envelope: Option<Box<crate::ExecutionAdmissionEnvelope>>,
-    },
-}
-
-impl ExecutionStartOrigin {
-    pub(super) const fn goal(&self) -> Option<GoalWorkAttribution> {
-        match self {
-            Self::Direct { goal } | Self::AgentProjectCommand { goal, .. } => *goal,
-        }
-    }
-
-    pub(super) fn agent_authority(&self) -> Option<&AgentExecutionAuthorityRequest> {
-        match self {
-            Self::Direct { .. } => None,
-            Self::AgentProjectCommand { authority, .. } => Some(authority),
-        }
-    }
-
-    pub(super) fn verification_input(&self) -> Option<&PublishedVerificationInput> {
-        match self {
-            Self::Direct { .. } => None,
-            Self::AgentProjectCommand {
-                verification_input, ..
-            } => verification_input.as_deref(),
-        }
-    }
-
-    pub(super) fn take_verification_input(&mut self) -> Option<PublishedVerificationInput> {
-        match self {
-            Self::Direct { .. } => None,
-            Self::AgentProjectCommand {
-                verification_input, ..
-            } => verification_input.take().map(|input| *input),
-        }
-    }
+pub(crate) struct ExecutionStartOrigin {
+    pub(super) goal: Option<GoalWorkAttribution>,
+    pub(super) authority: Box<AgentExecutionAuthorityRequest>,
+    pub(super) project_command: ProjectCommandEvidence,
+    pub(super) verification_input: Option<Box<PublishedVerificationInput>>,
+    pub(super) admission_envelope: Option<Box<crate::ExecutionAdmissionEnvelope>>,
 }
 
 #[derive(Debug)]
@@ -148,7 +52,8 @@ pub(crate) struct ExecutionCoordinatorStartRequest {
     pub(super) scope: ResolvedWorkspaceScope,
     pub(super) activity_id: ActivityId,
     pub(super) runtime_instance_id: RuntimeInstanceId,
-    pub(super) authorization: CoordinatorAuthorization,
+    pub(super) grant_id: ExecutionGrantId,
+    pub(super) grant_revision: ExecutionGrantRevision,
     pub(super) authorization_request: ExecutionAuthorizationRequest,
     pub(super) request: ExecutionRequest,
     pub(super) origin: ExecutionStartOrigin,
@@ -206,7 +111,7 @@ impl ApprovedAgentExecutionRequest {
             action,
             RequestedExecutionPermissions::new(request.permissions()),
         );
-        let origin = ExecutionStartOrigin::AgentProjectCommand {
+        let origin = ExecutionStartOrigin {
             goal: Some(agent_authority.attribution.into()),
             authority: Box::new(agent_authority),
             project_command,
@@ -278,99 +183,30 @@ impl ExecutionCoordinatorStartRequest {
             scope,
             activity_id,
             runtime_instance_id,
-            authorization: CoordinatorAuthorization::Explicit {
-                grant_id,
-                grant_revision,
-            },
-            authorization_request,
-            request,
-            origin,
-        }
-    }
-
-    pub(crate) fn new_auto(
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        runtime_instance_id: RuntimeInstanceId,
-        authorization: AutoCoordinatorAuthorization,
-        authorization_request: ExecutionAuthorizationRequest,
-        request: ExecutionRequest,
-        origin: ExecutionStartOrigin,
-    ) -> Self {
-        Self {
-            scope,
-            activity_id,
-            runtime_instance_id,
-            authorization: CoordinatorAuthorization::Auto(authorization),
-            authorization_request,
-            request,
-            origin,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AutoCoordinatorAuthorization {
-    pub(super) auto_scope_id: AutoApprovalScopeId,
-    pub(super) auto_scope_revision: AutoApprovalScopeRevision,
-    pub(super) approval_id: ApprovalRequestId,
-    pub(super) grant_id: ExecutionGrantId,
-}
-
-impl AutoCoordinatorAuthorization {
-    pub(crate) const fn new(
-        auto_scope_id: AutoApprovalScopeId,
-        auto_scope_revision: AutoApprovalScopeRevision,
-        approval_id: ApprovalRequestId,
-        grant_id: ExecutionGrantId,
-    ) -> Self {
-        Self {
-            auto_scope_id,
-            auto_scope_revision,
-            approval_id,
             grant_id,
+            grant_revision,
+            authorization_request,
+            request,
+            origin,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CoordinatorAuthorization {
-    Explicit {
-        grant_id: ExecutionGrantId,
-        grant_revision: ExecutionGrantRevision,
-    },
-    Auto(AutoCoordinatorAuthorization),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ExecutionStartOriginIdentity {
-    Direct {
-        goal: Option<GoalWorkAttribution>,
-    },
-    AgentProjectCommand {
-        goal: Option<GoalWorkAttribution>,
-        authority: Box<AgentExecutionAuthorityRequest>,
-        project_command: ProjectCommandEvidence,
-        admission_envelope: Option<Box<crate::ExecutionAdmissionEnvelope>>,
-    },
+pub(super) struct ExecutionStartOriginIdentity {
+    pub(super) goal: Option<GoalWorkAttribution>,
+    pub(super) authority: Box<AgentExecutionAuthorityRequest>,
+    pub(super) project_command: ProjectCommandEvidence,
+    pub(super) admission_envelope: Option<Box<crate::ExecutionAdmissionEnvelope>>,
 }
 
 impl ExecutionStartOriginIdentity {
     pub(super) fn from_origin(origin: &ExecutionStartOrigin) -> Self {
-        match origin {
-            ExecutionStartOrigin::Direct { goal } => Self::Direct { goal: *goal },
-            ExecutionStartOrigin::AgentProjectCommand {
-                goal,
-                authority,
-                project_command,
-                admission_envelope,
-                ..
-            } => Self::AgentProjectCommand {
-                goal: *goal,
-                authority: authority.clone(),
-                project_command: *project_command,
-                admission_envelope: admission_envelope.clone(),
-            },
+        Self {
+            goal: origin.goal,
+            authority: origin.authority.clone(),
+            project_command: origin.project_command,
+            admission_envelope: origin.admission_envelope.clone(),
         }
     }
 }
@@ -380,7 +216,9 @@ pub(super) struct ExecutionStartIdentity {
     pub(super) scope: ResolvedWorkspaceScope,
     pub(super) activity_id: ActivityId,
     pub(super) runtime_instance_id: RuntimeInstanceId,
-    pub(super) authorization_replay: StartAuthorizationReplayIdentity,
+    /// Pre-consumption grant identity: a retry under another grant is not a replay.
+    pub(super) grant_id: ExecutionGrantId,
+    pub(super) grant_revision: ExecutionGrantRevision,
     pub(super) authorization_request: ExecutionAuthorizationRequest,
     pub(super) request: ExecutionRequest,
     pub(super) origin: ExecutionStartOriginIdentity,
@@ -392,16 +230,8 @@ impl ExecutionStartIdentity {
             scope: request.scope.clone(),
             activity_id: request.activity_id,
             runtime_instance_id: request.runtime_instance_id,
-            authorization_replay: match request.authorization {
-                CoordinatorAuthorization::Explicit {
-                    grant_id,
-                    grant_revision,
-                } => StartAuthorizationReplayIdentity::Explicit {
-                    grant_id,
-                    grant_revision,
-                },
-                CoordinatorAuthorization::Auto(_) => StartAuthorizationReplayIdentity::Auto,
-            },
+            grant_id: request.grant_id,
+            grant_revision: request.grant_revision,
             authorization_request: request.authorization_request,
             request: request.request.clone(),
             origin: ExecutionStartOriginIdentity::from_origin(&request.origin),
@@ -409,46 +239,24 @@ impl ExecutionStartIdentity {
     }
 }
 
-/// The authorization portion of an active Start replay identity.
-///
-/// Explicit grants are stable across retries and must retain their exact
-/// pre-consumption identity. Auto-approval selectors are freshly issued for
-/// retries, so only their authorization mode participates in active replay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StartAuthorizationReplayIdentity {
-    Explicit {
-        grant_id: ExecutionGrantId,
-        grant_revision: ExecutionGrantRevision,
-    },
-    Auto,
-}
-
 pub(super) fn begin_execution_for_start(
     start: &ExecutionCoordinatorStartRequest,
     execution_id: ExecutionId,
     observed_at: TimestampMillis,
 ) -> Result<BeginExecution, ForgeExecutionCoordinatorError> {
-    let begin = BeginExecution::from_request(
+    let provenance = start
+        .origin
+        .authority
+        .provenance(execution_id)
+        .with_project_command(start.origin.project_command);
+    BeginExecution::from_request(
         &start.request,
         start.authorization_request.request_digest(),
         observed_at,
-    );
-    let begin = match &start.origin {
-        ExecutionStartOrigin::AgentProjectCommand {
-            authority,
-            project_command,
-            ..
-        } => {
-            let provenance = authority
-                .provenance(execution_id)
-                .with_project_command(*project_command);
-            begin
-                .with_provenance(provenance)
-                .map_err(|_| ForgeExecutionCoordinatorError::AttributionMismatch)?
-        }
-        ExecutionStartOrigin::Direct { .. } => begin,
-    };
-    Ok(begin.with_runtime_owner(start.runtime_instance_id))
+    )
+    .with_provenance(provenance)
+    .map(|begin| begin.with_runtime_owner(start.runtime_instance_id))
+    .map_err(|_| ForgeExecutionCoordinatorError::AttributionMismatch)
 }
 
 pub(super) fn derive_approved_agent_action(
@@ -469,32 +277,19 @@ pub(super) fn derive_approved_agent_action(
 pub(super) fn validate_start_request(
     start: &ExecutionCoordinatorStartRequest,
 ) -> Result<(), ForgeExecutionCoordinatorError> {
-    let origin_matches_action = match (&start.origin, start.authorization_request.action()) {
+    let origin_matches_action = matches!(
         (
-            ExecutionStartOrigin::AgentProjectCommand {
-                project_command,
-                verification_input,
-                ..
-            },
-            ExecutionActionClass::DiscoveredProjectCommand,
-        ) => project_command.class() == ProjectCommandClass::Verify && verification_input.is_some(),
+            start.origin.project_command.class(),
+            start.authorization_request.action(),
+        ),
         (
-            ExecutionStartOrigin::AgentProjectCommand {
-                project_command,
-                verification_input,
-                ..
-            },
-            ExecutionActionClass::GeneratedProjectCommand,
-        ) => {
-            project_command.class() == ProjectCommandClass::GeneratedPackage
-                && verification_input.is_some()
-        }
-        (
-            ExecutionStartOrigin::Direct { .. },
-            ExecutionActionClass::DirectStructured | ExecutionActionClass::ShellEscape,
-        ) => true,
-        _ => false,
-    };
+            ProjectCommandClass::Verify,
+            ExecutionActionClass::DiscoveredProjectCommand
+        ) | (
+            ProjectCommandClass::GeneratedPackage,
+            ExecutionActionClass::GeneratedProjectCommand
+        )
+    ) && start.origin.verification_input.is_some();
     if start.request.workspace_id() != start.scope.workspace_id()
         || start.request.activity_id() != start.activity_id
         || start.authorization_request.execution_id() != start.request.id()
@@ -516,21 +311,15 @@ pub(super) fn derive_launch_kind_parts(
     origin: &ExecutionStartOrigin,
     capability: Option<&RustCiToolchainCapability>,
 ) -> Result<ExecutionLaunchKind, ForgeExecutionCoordinatorError> {
-    match (action, origin) {
-        (
-            ExecutionActionClass::DiscoveredProjectCommand,
-            ExecutionStartOrigin::AgentProjectCommand {
-                authority,
-                project_command,
-                ..
-            },
-        ) => {
-            if project_command.class() != ProjectCommandClass::Verify
-                || !is_exact_project_verify_request(authority.command_id.as_str(), request)
+    let command_id = origin.authority.command_id.as_str();
+    match action {
+        ExecutionActionClass::DiscoveredProjectCommand => {
+            if origin.project_command.class() != ProjectCommandClass::Verify
+                || !is_exact_project_verify_request(command_id, request)
             {
                 return Err(ForgeExecutionCoordinatorError::RustCiCommandMismatch);
             }
-            if is_exact_research_package_request(authority.command_id.as_str(), request) {
+            if is_exact_research_package_request(command_id, request) {
                 let capability = PackageVExecutableCapability::prepare_current()
                     .map_err(ForgeExecutionCoordinatorError::PackageVExecutableUnavailable)?;
                 capability
@@ -541,26 +330,15 @@ pub(super) fn derive_launch_kind_parts(
             revalidate_rust_tooling(capability)?;
             Ok(ExecutionLaunchKind::RustCi)
         }
-        (
-            ExecutionActionClass::GeneratedProjectCommand,
-            ExecutionStartOrigin::AgentProjectCommand {
-                authority,
-                project_command,
-                ..
-            },
-        ) => {
-            if project_command.class() != ProjectCommandClass::GeneratedPackage
-                || !is_exact_rust_generated_package_request(authority.command_id.as_str(), request)
+        ExecutionActionClass::GeneratedProjectCommand => {
+            if origin.project_command.class() != ProjectCommandClass::GeneratedPackage
+                || !is_exact_rust_generated_package_request(command_id, request)
             {
                 return Err(ForgeExecutionCoordinatorError::RustCiCommandMismatch);
             }
             revalidate_rust_tooling(capability)?;
             Ok(ExecutionLaunchKind::RustCiGeneratedPackage)
         }
-        (
-            ExecutionActionClass::DirectStructured | ExecutionActionClass::ShellEscape,
-            ExecutionStartOrigin::Direct { .. },
-        ) => Ok(ExecutionLaunchKind::Baseline),
         _ => Err(ForgeExecutionCoordinatorError::AttributionMismatch),
     }
 }

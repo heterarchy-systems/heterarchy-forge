@@ -19,8 +19,6 @@ use super::{
     ApprovalCreateRequest, ApprovalDecisionRequest, ApprovalExecutionGrantReadback,
     ApprovalExpiryPlan, ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult,
     ApprovalOnceRequest, ApprovalRequestId, Arc, AtomicBool, AuthorizedExecutionRead,
-    AutoApprovalConsumeRequest, AutoApprovalConsumeResult, AutoApprovalScope,
-    AutoApprovalScopeCreateRequest, AutoApprovalScopeId, AutoApprovalScopeRevokeRequest,
     ClaimRecoveryLease, CloseActivity, CompleteExecution, ControlClientError, ControlError,
     ControlErrorCode, CoordinatorClaimRequest, CoordinatorGetRequest, CoordinatorTransferRequest,
     DagNodeAssignmentSnapshot, DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
@@ -49,7 +47,7 @@ use super::{
     StoredDagRevision, SyncSender, TimestampMillis, TrySendError, VerificationProjection,
     WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
     WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceId,
-    WorkspaceLocator, WorkspacePolicy, WorkspaceQueueSettingsRequest, WriterLeaseAcquireRequest,
+    WorkspaceLocator, WorkspaceQueueSettingsRequest, WriterLeaseAcquireRequest,
     WriterLeaseGetRequest, WriterLeaseListPage, WriterLeaseListRequest,
     WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
     map_queue_enqueue_error, mpsc, queue_attribution_for_request, queue_timestamp_micros,
@@ -1542,13 +1540,6 @@ impl ForgeControlClient {
         })
     }
 
-    pub fn ensure_workspace_policy(
-        &self,
-        scope: ResolvedWorkspaceScope,
-    ) -> Result<WorkspacePolicy, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::EnsureWorkspacePolicy { scope, response })
-    }
-
     pub fn create_pending_approval(
         &self,
         request: ApprovalCreateRequest,
@@ -1607,44 +1598,11 @@ impl ForgeControlClient {
         self.submit(|response| ForgeControlRequest::ApprovalDecide { request, response })
     }
 
-    pub fn create_auto_approval_scope(
-        &self,
-        request: AutoApprovalScopeCreateRequest,
-    ) -> Result<AutoApprovalScope, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::AutoApprovalScopeCreate { request, response })
-    }
-
-    pub fn revoke_auto_approval_scope(
-        &self,
-        request: AutoApprovalScopeRevokeRequest,
-    ) -> Result<AutoApprovalScope, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::AutoApprovalScopeRevoke { request, response })
-    }
-
-    pub fn get_auto_approval_scope(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        id: AutoApprovalScopeId,
-    ) -> Result<Option<AutoApprovalScope>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::AutoApprovalScopeGet {
-            scope,
-            id,
-            response,
-        })
-    }
-
     pub(crate) fn consume_execution_grant(
         &self,
         request: ApprovalGrantConsumeRequest,
     ) -> Result<ApprovalGrantConsumeResult, ControlClientError> {
         self.submit(|response| ForgeControlRequest::ApprovalGrantConsume { request, response })
-    }
-
-    pub(crate) fn consume_auto_approval(
-        &self,
-        request: AutoApprovalConsumeRequest,
-    ) -> Result<AutoApprovalConsumeResult, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::AutoApprovalConsume { request, response })
     }
 
     pub(crate) fn mint_approval_cleanup_permit(

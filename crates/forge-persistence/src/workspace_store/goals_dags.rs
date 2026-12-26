@@ -1,12 +1,13 @@
 use super::{
-    ActivityCoordinatorActor, ActivityId, DagHeadRevision, DagRevision, DagRevisionNumber,
-    ExecutionId, GoalCompletionReceipt, GoalEvidenceRecord, GoalId, GoalListLimit, GoalReview,
-    GoalRevision, GoalStoreError, RegisteredDagNode, RegisteredGoal, TimestampMillis,
-    TransactionBehavior, Uuid, WorkspaceId, WorkspaceRevision, WorkspaceStore, WorkspaceStoreError,
-    decode_activity, decode_workspace, query_activity_row, query_workspace_row,
-    validate_activity_workspace, validate_goal_actor, workspace_agent_assignments,
-    workspace_coordinators, workspace_dags, workspace_goals,
+    ActivityCoordinatorActor, ActivityId, DagRevisionNumber, ExecutionId, GoalCompletionReceipt,
+    GoalEvidenceRecord, GoalId, GoalListLimit, GoalReview, GoalRevision, GoalStoreError,
+    RegisteredDagNode, RegisteredGoal, TimestampMillis, TransactionBehavior, Uuid, WorkspaceId,
+    WorkspaceRevision, WorkspaceStore, WorkspaceStoreError, decode_activity, decode_workspace,
+    query_activity_row, query_workspace_row, validate_activity_workspace, validate_goal_actor,
+    workspace_agent_assignments, workspace_coordinators, workspace_dags, workspace_goals,
 };
+#[cfg(any(test, feature = "test-support"))]
+use super::{DagHeadRevision, DagRevision};
 
 impl WorkspaceStore {
     /// Insert one optional durable Goal contract. Goal creation does not start
@@ -54,32 +55,6 @@ impl WorkspaceStore {
         let result =
             workspace_goals::list_goals(&self.connection, workspace_id, activity_id, limit)?;
         self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Persist a pure-domain Goal lifecycle projection using exact revision
-    /// compare-and-set. Completed Goals use [`Self::complete_goal`] instead.
-    pub fn update_goal(
-        &mut self,
-        actor: ActivityCoordinatorActor,
-        goal: &RegisteredGoal,
-        expected_revision: GoalRevision,
-        admitted_at: TimestampMillis,
-    ) -> Result<RegisteredGoal, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        validate_goal_actor(actor, goal)?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let _binding = workspace_coordinators::authorize_live_in_transaction(
-            &transaction,
-            actor,
-            admitted_at,
-        )?;
-        let result =
-            workspace_goals::update_goal_in_transaction(&transaction, goal, expected_revision)?;
-        transaction.commit()?;
-        self.confirm_planning_commit()?;
         Ok(result)
     }
 
@@ -161,6 +136,7 @@ impl WorkspaceStore {
         Ok(result)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn insert_dag_revision(
         &mut self,
         revision: &DagRevision,
@@ -270,6 +246,7 @@ impl WorkspaceStore {
     }
 
     /// Read one bounded page of immutable evidence attributed to an exact
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_dag_node(
         &mut self,
         request: workspace_dags::DagNodeTransition,
@@ -308,6 +285,7 @@ impl WorkspaceStore {
     /// admission boundary. The underlying deterministic transition remains
     /// available through [`Self::complete_dag_node`] for trusted internal
     /// paths.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn complete_dag_node_authorized(
         &mut self,
         request: workspace_dags::DagNodeTransition,

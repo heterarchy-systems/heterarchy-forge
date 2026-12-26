@@ -5,6 +5,7 @@
 //! a heartbeat or a second lease table.  Focus events and public work updates
 //! are append-only records and contain only bounded operator-safe data.
 
+use crate::schema_sql::normalize_sql;
 use std::collections::BTreeMap;
 
 use forge_domain::{
@@ -279,13 +280,6 @@ fn validate_schema_foreign_keys(connection: &Connection) -> Result<(), AgentStor
         ],
     )?;
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect()
 }
 
 fn validate_columns(

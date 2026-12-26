@@ -18,6 +18,7 @@ use super::{
     workspace_recovery, workspace_root_binding, workspace_semantic_events, workspace_verification,
     workspace_writer_leases,
 };
+use crate::schema_sql::schema_sql_matches;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DatabaseOwnership {
@@ -1212,18 +1213,6 @@ where
         values.push(decode(row)?);
     }
     Ok(values)
-}
-
-pub(crate) fn schema_sql_matches(actual: &str, expected: &str) -> bool {
-    let actual_bytes = actual
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .map(|byte| byte.to_ascii_lowercase());
-    let expected_bytes = expected
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .map(|byte| byte.to_ascii_lowercase());
-    actual_bytes.eq(expected_bytes)
 }
 
 #[derive(Debug)]

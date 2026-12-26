@@ -1362,8 +1362,7 @@ fn map_activity_store_code(error: WorkspaceStoreError) -> ControlError {
         }
         WorkspaceStoreError::Approval(
             forge_persistence::ApprovalStoreError::ApprovalMissing
-            | forge_persistence::ApprovalStoreError::GrantMissing
-            | forge_persistence::ApprovalStoreError::AutoScopeMissing,
+            | forge_persistence::ApprovalStoreError::GrantMissing,
         ) => ControlErrorCode::ApprovalNotFound,
         WorkspaceStoreError::Approval(forge_persistence::ApprovalStoreError::InvalidExpiry) => {
             ControlErrorCode::ApprovalExpired

@@ -13,9 +13,9 @@ use forge_workspace::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::schema_sql::schema_sql_matches;
 use crate::workspace_store::{
-    WorkspaceStoreError, bounded_schema_sql, collect_bounded_metadata, schema_sql_matches,
-    table_columns,
+    WorkspaceStoreError, bounded_schema_sql, collect_bounded_metadata, table_columns,
 };
 
 pub(crate) const WORKSPACE_ROOT_BINDING_TABLE_SQL: &str = "CREATE TABLE workspace_root_binding (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), workspace_id BLOB NOT NULL UNIQUE REFERENCES workspace(workspace_id) CHECK(length(workspace_id) = 16), fingerprint_version INTEGER NOT NULL CHECK(fingerprint_version = 2), volume_identity_kind INTEGER NOT NULL CHECK(volume_identity_kind IN (1, 2, 3)), volume_identity BLOB NOT NULL CHECK((volume_identity_kind = 1 AND length(volume_identity) = 16) OR (volume_identity_kind = 2 AND length(volume_identity) = 8) OR (volume_identity_kind = 3 AND length(volume_identity) = 8)), root_inode_le BLOB NOT NULL CHECK(length(root_inode_le) = 8))";

@@ -43,12 +43,11 @@ fn list_only_cleanup_flow(fixture: &Fixture) -> Result<(), Box<dyn std::error::E
     )?;
     let _inserted = store.insert_pending_approval(&pending)?;
     drop(store);
-    let listed = fixture
-        .approval
-        .client()
-        .list_pending(fixture.scope.clone())?;
+    let mut approval =
+        ForgeApprovalCoordinator::start(fixture.client.clone(), fixture.execution.client())?;
+    let listed = approval.client().list_pending(fixture.scope.clone())?;
     assert_eq!(listed.len(), 1);
-    let stopped = fixture.approval.client().stop_owned()?;
+    let stopped = approval.shutdown()?;
     assert_eq!(stopped.pending_cancelled(), 0);
     assert_eq!(stopped.executions_cancelled(), 0);
     let store = WorkspaceStore::open_existing(&layout)?;

@@ -2,17 +2,19 @@ use std::fs;
 use std::path::PathBuf;
 
 use forge_control::{
-    ApprovalSubmissionStatus, AutoApprovalScopeCreateRequest, ControlErrorCode,
+    AgentExecutionAuthorityRequest, ApprovalSubmissionStatus, ControlErrorCode,
     ForgeApprovalCoordinator, ForgeControl, ForgeControlWorker, ForgeExecutionCoordinator,
     SemanticEventsPageRequest, SubmitExecutionForApproval, WorkspaceSemanticSnapshotRequest,
 };
 use forge_domain::{
-    ActivityId, AutoApprovalScope, AutoApprovalScopeId, AutoApprovalScopeRevision,
-    AutoApprovalScopeState, AutoApprovalUseLimit, EstablishWorkspace, ExecutionActionClass,
-    ExecutionAttribution, ExecutionId, ExecutionKind, ExecutionLimits, ExecutionOutputLimit,
-    ExecutionPermissions, ExecutionProgram, ExecutionRequest, ExecutionTimeoutMillis, LocationId,
-    LocationRevision, PolicyRevision, RuntimeInstanceId, TimestampMillis, WorkspaceId,
-    WorkspaceRevision, WorkspaceRoot,
+    ActivityId, AgentInstanceId, AgentInstanceRevision, AgentSessionId, AuthenticatedPrincipal,
+    DagNodeId, DagNodeRevision, DagRevisionNumber, EstablishWorkspace, ExecutionAttribution,
+    ExecutionCommandId, ExecutionId, ExecutionKind, ExecutionLimits, ExecutionListLimit,
+    ExecutionOutputLimit, ExecutionPermissions, ExecutionProgram, ExecutionRequest,
+    ExecutionTimeoutMillis, FileContentHash, GoalId, GoalNodeAttribution, GoalRevision, LocationId,
+    LocationRevision, ProjectCommandCatalogFingerprint, ProjectCommandClass,
+    ProjectCommandEvidence, RuntimeInstanceId, TimestampMillis, WorkspaceId, WorkspaceRevision,
+    WorkspaceRoot,
 };
 use forge_persistence::{GlobalRegistry, WorkspaceStore};
 use forge_workspace::{LocationService, WorkspaceStateLayout};
@@ -123,13 +125,33 @@ fn pending_execution_request(
     )?)
 }
 
+fn authority(
+    fixture: &Fixture,
+) -> Result<AgentExecutionAuthorityRequest, Box<dyn std::error::Error>> {
+    Ok(AgentExecutionAuthorityRequest {
+        session_id: AgentSessionId::from_uuid(Uuid::from_u128(0xA108)),
+        scope: fixture.scope.clone(),
+        activity_id: fixture.activity_id,
+        agent_id: AgentInstanceId::from_uuid(Uuid::from_u128(0xA109)),
+        expected_revision: AgentInstanceRevision::INITIAL,
+        principal: AuthenticatedPrincipal::TrustedStdio,
+        attribution: GoalNodeAttribution::new(
+            GoalId::from_uuid(Uuid::from_u128(0xA10A)),
+            GoalRevision::INITIAL,
+            DagRevisionNumber::INITIAL,
+            DagNodeId::from_uuid(Uuid::from_u128(0xA10B)),
+            DagNodeRevision::INITIAL,
+        ),
+        command_id: ExecutionCommandId::new("make:ci".to_owned())?,
+    })
+}
+
 #[test]
-fn stop_owned_is_scoped_to_the_coordinator_that_admitted_the_work()
+fn shutdown_is_scoped_to_the_coordinator_that_admitted_the_work()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut fixture = fixture()?;
     let execution_id = ExecutionId::from_uuid(Uuid::from_u128(0xA105));
     let approval_id = forge_domain::ApprovalRequestId::from_uuid(Uuid::from_u128(0xA106));
-    let auto_scope_id = AutoApprovalScopeId::from_uuid(Uuid::from_u128(0xA107));
 
     let mut execution_a = ForgeExecutionCoordinator::start(fixture.control_client.clone(), 1)?;
     let execution_client_a = execution_a.client();
@@ -143,28 +165,9 @@ fn stop_owned_is_scoped_to_the_coordinator_that_admitted_the_work()
         ForgeApprovalCoordinator::start(fixture.control_client.clone(), execution_client_b)?;
     let approval_client_b = approval_b.client();
 
-    let auto_scope = approval_client_a
-        .register_auto_scope(AutoApprovalScopeCreateRequest {
-            scope: fixture.scope.clone(),
-            auto_scope: AutoApprovalScope::active(
-                auto_scope_id,
-                fixture.scope.workspace_id(),
-                None,
-                ExecutionActionClass::DiscoveredProjectCommand,
-                ExecutionPermissions::new(true, false, false),
-                PolicyRevision::INITIAL,
-                timestamp(3_600_004)?,
-                AutoApprovalUseLimit::new(5)?,
-                AutoApprovalScopeRevision::INITIAL,
-            )?,
-            created_at: timestamp(4)?,
-        })
-        .map_err(|error| format!("register_auto_scope: {error:?}"))?;
-    assert_eq!(auto_scope.id(), auto_scope_id);
-
     let submitted = approval_client_a
         .submit_execution(
-            SubmitExecutionForApproval::direct(
+            SubmitExecutionForApproval::project_command(
                 fixture.scope.clone(),
                 fixture.activity_id,
                 fixture.runtime_instance_id,
@@ -173,7 +176,14 @@ fn stop_owned_is_scoped_to_the_coordinator_that_admitted_the_work()
                     fixture.scope.workspace_id(),
                     fixture.activity_id,
                 )?,
-            )
+                ProjectCommandEvidence::new(
+                    ProjectCommandClass::Verify,
+                    ProjectCommandCatalogFingerprint::from_hash(FileContentHash::from_bytes(
+                        [0xA8; FileContentHash::BYTE_LEN],
+                    )),
+                ),
+                authority(&fixture)?,
+            )?
             .with_approval_id(approval_id),
         )
         .map_err(|error| format!("submit_execution: {error:?}"))?;
@@ -184,54 +194,30 @@ fn stop_owned_is_scoped_to_the_coordinator_that_admitted_the_work()
     assert_eq!(pending_before.len(), 1);
     assert_eq!(pending_before[0].approval_id(), approval_id);
     assert!(pending_before[0].actionable());
-    let auto_scope_before = fixture
-        .control_client
-        .get_auto_approval_scope(fixture.scope.clone(), auto_scope_id)?
-        .ok_or("registered auto scope disappeared")?;
-    assert_eq!(auto_scope_before, auto_scope);
-    assert_eq!(auto_scope_before.state(), AutoApprovalScopeState::Active);
 
     let observed_by_b = approval_client_b.list_pending(fixture.scope.clone())?;
     assert_eq!(observed_by_b.len(), 1);
     assert_eq!(observed_by_b[0].approval_id(), approval_id);
     assert!(!observed_by_b[0].actionable());
 
-    let b_stop = approval_client_b.stop_owned()?;
+    let b_stop = approval_b.shutdown()?;
     assert_eq!(b_stop.pending_cancelled(), 0);
     assert_eq!(b_stop.executions_cancelled(), 0);
-
-    let pending_after_b = approval_client_a.list_pending(fixture.scope.clone())?;
-    assert_eq!(pending_after_b, pending_before);
-    let auto_scope_after_b = fixture
-        .control_client
-        .get_auto_approval_scope(fixture.scope.clone(), auto_scope_id)?
-        .ok_or("B.stop_owned revoked A's auto scope")?;
-    assert_eq!(auto_scope_after_b, auto_scope_before);
-    assert_eq!(auto_scope_after_b.state(), AutoApprovalScopeState::Active);
-
-    // stop_owned closes only this coordinator's owned state; B remains a
-    // usable participant for later reads and responses.
     assert_eq!(
-        approval_client_b.list_pending(fixture.scope.clone())?,
-        observed_by_b
+        approval_client_a.list_pending(fixture.scope.clone())?,
+        pending_before
     );
 
-    let a_stop = approval_client_a.stop_owned()?;
+    let a_stop = approval_a.shutdown()?;
     assert_eq!(a_stop.pending_cancelled(), 1);
     assert_eq!(a_stop.executions_cancelled(), 0);
     assert!(
-        approval_client_b
-            .list_pending(fixture.scope.clone())?
+        fixture
+            .control_client
+            .list_pending_approvals(fixture.scope.clone(), ExecutionListLimit::new(8)?)?
             .is_empty()
     );
-    let auto_scope_after_a = fixture
-        .control_client
-        .get_auto_approval_scope(fixture.scope.clone(), auto_scope_id)?
-        .ok_or("A.stop_owned removed the auto scope row")?;
-    assert_eq!(auto_scope_after_a.state(), AutoApprovalScopeState::Revoked);
 
-    let _ = approval_a.shutdown()?;
-    let _ = approval_b.shutdown()?;
     let _ = execution_a.shutdown()?;
     let _ = execution_b.shutdown()?;
     fixture.control_worker.shutdown()?;

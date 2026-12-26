@@ -1,5 +1,6 @@
 //! Durable request, attempt, and node-workspace handoff receipts for DAG completion.
 
+use crate::schema_sql::normalize_sql;
 use forge_domain::{
     ActivityId, DagNodeId, DagNodeRevision, DagRevisionNumber, ExecutionId, GoalId, GoalRevision,
     TimestampMillis, WorkspaceId, WorkspaceRevision,
@@ -701,11 +702,4 @@ fn valid_commit_oid(value: &str) -> bool {
 
 fn valid_tree_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect()
 }

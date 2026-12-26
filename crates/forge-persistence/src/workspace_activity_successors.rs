@@ -1,5 +1,6 @@
 //! `SQLite` authority for append-only terminal Activity successor relations.
 
+use crate::schema_sql::schema_sql_matches;
 use forge_domain::{
     ActivityId, ActivityRevision, ActivitySuccessor, ActivitySuccessorError, AgentSessionId,
     RuntimeInstanceId, TimestampMillis, WorkspaceId,
@@ -289,17 +290,6 @@ fn validate_exact_length(
 
 fn decode_uuid(field: &'static str, bytes: &[u8]) -> Result<Uuid, ActivitySuccessorStoreError> {
     Uuid::from_slice(bytes).map_err(|_| ActivitySuccessorStoreError::CorruptRecord(field))
-}
-
-fn schema_sql_matches(actual: &str, expected: &str) -> bool {
-    actual
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .map(|byte| byte.to_ascii_lowercase())
-        .eq(expected
-            .bytes()
-            .filter(|byte| !byte.is_ascii_whitespace())
-            .map(|byte| byte.to_ascii_lowercase()))
 }
 
 #[derive(Debug, Error)]

@@ -5,6 +5,7 @@
 //! the `SQLite` identity, replay, and requirement-link records which make those
 //! effects attributable and restart-safe.
 
+use crate::schema_sql::normalize_sql;
 use std::collections::{HashMap, HashSet};
 
 use forge_domain::{
@@ -1516,11 +1517,4 @@ fn validate_foreign_keys(
         return Err(VerificationStoreError::DamagedSchema(table));
     }
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_ascii_whitespace())
-        .collect()
 }

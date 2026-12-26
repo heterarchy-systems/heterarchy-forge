@@ -1,8 +1,5 @@
 use super::*;
-use forge_control::{
-    AgentExecutionAuthorityRequest, DagNodeUpdateRequest, FileActivityScope,
-    SubmitExecutionForApproval,
-};
+use forge_control::{AgentExecutionAuthorityRequest, DagNodeUpdateRequest, FileActivityScope};
 use forge_domain::{
     DagEdge, DagNodeLifecycle, DagNodeVerificationDeclaration, WorkspaceRelativePath,
 };
@@ -283,19 +280,12 @@ async fn run_isolated_gate(
         attribution,
         command_id: ExecutionCommandId::new(project_command_id.as_str().to_owned())?,
     };
-    let approval = fixture.approval.client();
-    let submitted = approval.submit_execution(
-        SubmitExecutionForApproval::project_command(
-            fixture.scope.clone(),
-            fixture.activity_id,
-            fixture.runtime_instance_id,
-            resolved.request().clone(),
-            project_evidence,
-            authority,
-        )?
-        .with_goal_node(attribution),
+    let started = start_project_command(
+        fixture,
+        resolved.request().clone(),
+        project_evidence,
+        authority,
     )?;
-    let started = approval.approve_once(submitted.approval_id())?;
     assert_eq!(started, execution_id);
     wait_for_terminal(fixture, execution_id).await?;
     Ok(execution_id)

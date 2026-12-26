@@ -98,8 +98,7 @@ pub use approval::ExecutionAdmissionEnvelope;
 pub use approval::{
     ApprovalActivityScope, ApprovalCreateRequest, ApprovalDecisionRequest,
     ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
-    AutoApprovalConsumeRequest, AutoApprovalConsumeResult, AutoApprovalOrigin,
-    AutoApprovalScopeCreateRequest, AutoApprovalScopeRevokeRequest, ExecutionAdmissionOrigin,
+    ExecutionAdmissionOrigin,
 };
 pub use approval_coordinator::{
     ApprovalSubmission, ApprovalSubmissionStatus, ForgeApprovalCoordinator,

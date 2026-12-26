@@ -3,21 +3,19 @@ use super::{
     AgentBindingActivateRequest, AgentBindingRejectRequest, AgentBindingReserveReferenceRequest,
     AgentBindingReserveRequest, AgentOperationsDelegateReferenceRequest,
     AgentOperationsDelegationRequest, ApprovalCreateRequest, ApprovalDecisionRequest,
-    ApprovalGrantConsumeRequest, ApprovalOnceRequest, Arc, AtomicBool, AutoApprovalConsumeRequest,
-    AutoApprovalScope, AutoApprovalScopeCreateRequest, AutoApprovalScopeRevokeRequest,
-    CloseActivity, ControlError, ControlErrorCode, DeleteOrphanDiffArtifactRequest,
-    DeleteOrphanDiffArtifactResult, DiffArtifactDoctorRequest, DiffArtifactDoctorResult,
-    DiffDoctorRequest, DiffDoctorResult, DiffListRequest, DiffListResult, DiffPurgeRequest,
-    DiffPurgeResult, DiffReadRequest, DiffReadResult, DiffRetentionPlanRequest,
-    DiffRetentionPlanResult, EvaluationClockReading, ForgeControl, ForgeControlRequest, LocationId,
-    LocationRevision, MAX_APPROVAL_WINDOW_MILLIS, MIN_APPROVAL_WINDOW_MILLIS, Ordering,
-    OwnedActivityLease, QueueConfigError, QueueMailbox, Receiver, RecoveryLeaseDurationMillis,
-    ReleaseActivityLease, ReleaseRecoveryLease, RenewActivityLease, RenewRecoveryLease,
-    ResolvedWorkspaceScope, Response, RuntimeInstanceId, SetLocationState, ShutdownReport,
-    SystemTime, TimestampMillis, UNIX_EPOCH, WorkspaceDoctorRequest, WorkspaceDoctorResult,
-    WorkspaceLocator, WorkspaceStoreError, WriterLeaseAcquireRequest, WriterLeaseReleaseRequest,
-    WriterLeaseRenewRequest, drain_queued_queue, drain_queued_requests, reject_queued_execution,
-    send_response,
+    ApprovalGrantConsumeRequest, ApprovalOnceRequest, Arc, AtomicBool, CloseActivity, ControlError,
+    ControlErrorCode, DeleteOrphanDiffArtifactRequest, DeleteOrphanDiffArtifactResult,
+    DiffArtifactDoctorRequest, DiffArtifactDoctorResult, DiffDoctorRequest, DiffDoctorResult,
+    DiffListRequest, DiffListResult, DiffPurgeRequest, DiffPurgeResult, DiffReadRequest,
+    DiffReadResult, DiffRetentionPlanRequest, DiffRetentionPlanResult, EvaluationClockReading,
+    ForgeControl, ForgeControlRequest, LocationId, LocationRevision, MAX_APPROVAL_WINDOW_MILLIS,
+    MIN_APPROVAL_WINDOW_MILLIS, Ordering, OwnedActivityLease, QueueConfigError, QueueMailbox,
+    Receiver, RecoveryLeaseDurationMillis, ReleaseActivityLease, ReleaseRecoveryLease,
+    RenewActivityLease, RenewRecoveryLease, ResolvedWorkspaceScope, Response, RuntimeInstanceId,
+    SetLocationState, ShutdownReport, SystemTime, TimestampMillis, UNIX_EPOCH,
+    WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceLocator, WorkspaceStoreError,
+    WriterLeaseAcquireRequest, WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
+    drain_queued_queue, drain_queued_requests, reject_queued_execution, send_response,
 };
 
 pub(super) fn dispatch_general_request(
@@ -560,7 +558,6 @@ pub(super) fn dispatch_activity_request(control: &ForgeControl, request: ForgeCo
         | ForgeControlRequest::HomeTransferSource { .. }
         | ForgeControlRequest::RecoveryMaintenanceDurable { .. }
         | ForgeControlRequest::RecoveryMaintenanceGet { .. }
-        | ForgeControlRequest::EnsureWorkspacePolicy { .. }
         | ForgeControlRequest::WorkspaceQueueSettingsGet { .. }
         | ForgeControlRequest::WorkspaceQueueSettingsReplace { .. }
         | ForgeControlRequest::GoalDelete { .. }
@@ -571,11 +568,7 @@ pub(super) fn dispatch_activity_request(control: &ForgeControl, request: ForgeCo
         | ForgeControlRequest::ApprovalGetWithGrant { .. }
         | ForgeControlRequest::ApprovalApproveOnce { .. }
         | ForgeControlRequest::ApprovalDecide { .. }
-        | ForgeControlRequest::AutoApprovalScopeCreate { .. }
-        | ForgeControlRequest::AutoApprovalScopeRevoke { .. }
-        | ForgeControlRequest::AutoApprovalScopeGet { .. }
         | ForgeControlRequest::ApprovalGrantConsume { .. }
-        | ForgeControlRequest::AutoApprovalConsume { .. }
         | ForgeControlRequest::DiffList { .. }
         | ForgeControlRequest::DiffRead { .. }
         | ForgeControlRequest::DiffDoctor { .. }
@@ -696,8 +689,7 @@ pub(super) fn dispatch_effect_request(control: &ForgeControl, request: ForgeCont
         return;
     };
     match request {
-        request @ (ForgeControlRequest::EnsureWorkspacePolicy { .. }
-        | ForgeControlRequest::WorkspaceQueueSettingsGet { .. }
+        request @ (ForgeControlRequest::WorkspaceQueueSettingsGet { .. }
         | ForgeControlRequest::WorkspaceQueueSettingsReplace { .. }
         | ForgeControlRequest::GoalDelete { .. }
         | ForgeControlRequest::GoalDeletePending { .. }
@@ -707,11 +699,7 @@ pub(super) fn dispatch_effect_request(control: &ForgeControl, request: ForgeCont
         | ForgeControlRequest::ApprovalGetWithGrant { .. }
         | ForgeControlRequest::ApprovalApproveOnce { .. }
         | ForgeControlRequest::ApprovalDecide { .. }
-        | ForgeControlRequest::AutoApprovalScopeCreate { .. }
-        | ForgeControlRequest::AutoApprovalScopeRevoke { .. }
-        | ForgeControlRequest::AutoApprovalScopeGet { .. }
-        | ForgeControlRequest::ApprovalGrantConsume { .. }
-        | ForgeControlRequest::AutoApprovalConsume { .. }) => {
+        | ForgeControlRequest::ApprovalGrantConsume { .. }) => {
             dispatch_approval_request(control, request);
         }
         request @ ForgeControlRequest::HomeTransferSource { .. } => {
@@ -1747,11 +1735,6 @@ pub(super) fn dispatch_home_transfer_source_request(
 
 pub(super) fn dispatch_approval_request(control: &ForgeControl, request: ForgeControlRequest) {
     match request {
-        ForgeControlRequest::EnsureWorkspacePolicy { scope, response } => {
-            let result = runtime_timestamp_millis()
-                .and_then(|observed_at| control.ensure_workspace_policy(&scope, observed_at));
-            let _ignored = response.send(result);
-        }
         ForgeControlRequest::WorkspaceQueueSettingsGet { scope, response } => {
             let _ignored = response.send(control.workspace_queue_settings(&scope));
         }
@@ -1801,31 +1784,9 @@ pub(super) fn dispatch_approval_request(control: &ForgeControl, request: ForgeCo
                 .and_then(|request| control.decide_pending_approval(&request));
             let _ignored = response.send(result);
         }
-        ForgeControlRequest::AutoApprovalScopeCreate { request, response } => {
-            let result = rebase_auto_scope_create(request)
-                .and_then(|request| control.create_auto_approval_scope(&request));
-            let _ignored = response.send(result);
-        }
-        ForgeControlRequest::AutoApprovalScopeRevoke { request, response } => {
-            let result = rebase_auto_scope_revoke(request)
-                .and_then(|request| control.revoke_auto_approval_scope(&request));
-            let _ignored = response.send(result);
-        }
-        ForgeControlRequest::AutoApprovalScopeGet {
-            scope,
-            id,
-            response,
-        } => {
-            let _ignored = response.send(control.get_auto_approval_scope(&scope, id));
-        }
         ForgeControlRequest::ApprovalGrantConsume { request, response } => {
             let result = rebase_grant_consume(request)
                 .and_then(|request| control.consume_execution_grant(&request));
-            let _ignored = response.send(result);
-        }
-        ForgeControlRequest::AutoApprovalConsume { request, response } => {
-            let result = rebase_auto_approval_consume(request)
-                .and_then(|request| control.consume_auto_approval(&request));
             let _ignored = response.send(result);
         }
         other => dispatch_supervisor_request(control, other),
@@ -2024,51 +1985,9 @@ pub(super) fn rebase_approval_decision(
     Ok(request)
 }
 
-pub(super) fn rebase_auto_scope_create(
-    request: AutoApprovalScopeCreateRequest,
-) -> Result<AutoApprovalScopeCreateRequest, ControlError> {
-    let (created_at, expires_at) =
-        approval_window(request.created_at, request.auto_scope.expires_at())?;
-    let auto_scope = AutoApprovalScope::from_parts(
-        request.auto_scope.id(),
-        request.auto_scope.workspace_id(),
-        request.auto_scope.activity_id(),
-        request.auto_scope.action(),
-        request.auto_scope.permission_ceiling(),
-        request.auto_scope.policy_revision(),
-        expires_at,
-        request.auto_scope.max_uses(),
-        request.auto_scope.used_count(),
-        request.auto_scope.state(),
-        request.auto_scope.revision(),
-    )
-    .map_err(|error| ControlError::with_source(ControlErrorCode::InvalidInput, error))?;
-    Ok(AutoApprovalScopeCreateRequest {
-        scope: request.scope,
-        auto_scope,
-        created_at,
-    })
-}
-
-pub(super) fn rebase_auto_scope_revoke(
-    mut request: AutoApprovalScopeRevokeRequest,
-) -> Result<AutoApprovalScopeRevokeRequest, ControlError> {
-    request.observed_at = runtime_timestamp_millis()?;
-    Ok(request)
-}
-
 pub(super) fn rebase_grant_consume(
     mut request: ApprovalGrantConsumeRequest,
 ) -> Result<ApprovalGrantConsumeRequest, ControlError> {
-    let observed_at = runtime_timestamp_millis()?;
-    request.activity.observed_at = observed_at;
-    request.begin = request.begin.with_observed_at(observed_at);
-    Ok(request)
-}
-
-pub(super) fn rebase_auto_approval_consume(
-    mut request: AutoApprovalConsumeRequest,
-) -> Result<AutoApprovalConsumeRequest, ControlError> {
     let observed_at = runtime_timestamp_millis()?;
     request.activity.observed_at = observed_at;
     request.begin = request.begin.with_observed_at(observed_at);

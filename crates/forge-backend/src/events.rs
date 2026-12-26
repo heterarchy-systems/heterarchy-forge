@@ -221,6 +221,9 @@ const EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(25);
 /// context (a blocking worker); frames cross to the response stream over a
 /// bounded channel. The poll source is the durable table — polling is
 /// delivery cadence, not authority.
+///
+/// One channel slot is reserved up front for the final resync hint: the
+/// slow-consumer close happens exactly when every other slot is full.
 pub fn replay_and_tail(
     query: &dyn EventQuery,
     scope: &ResolvedWorkspaceScope,
@@ -229,6 +232,9 @@ pub fn replay_and_tail(
     poll_interval: Duration,
     exit: &dyn Fn() -> bool,
 ) -> StreamEnd {
+    let Ok(hint) = frames.try_reserve() else {
+        return StreamEnd::Completed;
+    };
     let mut first_page = true;
     loop {
         if exit() {
@@ -236,8 +242,9 @@ pub fn replay_and_tail(
         }
         match query.page(scope, cursor, crate::config::MAX_EVENT_PAGE_ROWS) {
             Ok(page) => {
-                if let Some(end) = initial_cursor_error(frames, first_page, cursor, &page) {
-                    return end;
+                if let Some(reason) = initial_cursor_error(first_page, cursor, &page) {
+                    send_resync(hint, reason, Some(page.high_water));
+                    return StreamEnd::Completed;
                 }
                 first_page = false;
                 for event in &page.events {
@@ -246,13 +253,13 @@ pub fn replay_and_tail(
                         sequence: event.sequence,
                         data,
                     };
-                    if let Err(end) = send_frame(frames, frame, page.high_water, exit) {
-                        return end;
+                    if let Err(end) = send_frame(frames, frame, exit) {
+                        return close_stream(hint, end, page.high_water);
                     }
                     cursor = event.sequence;
                 }
-                if let Err(end) = send_frame(frames, Frame::KeepAlive, page.high_water, exit) {
-                    return end;
+                if let Err(end) = send_frame(frames, Frame::KeepAlive, exit) {
+                    return close_stream(hint, end, page.high_water);
                 }
             }
             Err(error) => {
@@ -274,7 +281,7 @@ pub fn replay_and_tail(
                         StreamEnd::Completed,
                     ),
                 };
-                send_resync(frames, reason, None);
+                send_resync(hint, reason, None);
                 return end;
             }
         }
@@ -292,33 +299,36 @@ pub fn replay_and_tail(
     }
 }
 
-fn initial_cursor_error(
-    frames: &mpsc::Sender<Frame>,
-    first_page: bool,
-    cursor: u64,
-    page: &EventPage,
-) -> Option<StreamEnd> {
+fn initial_cursor_error(first_page: bool, cursor: u64, page: &EventPage) -> Option<&'static str> {
     if !first_page {
-        return None;
-    }
-    let reason = if cursor < page.retained_low {
+        None
+    } else if cursor < page.retained_low {
         Some("the requested cursor is older than the retained event history")
     } else if cursor > page.high_water {
         Some("the requested cursor is ahead of the durable event history")
     } else {
         None
-    }?;
-    send_resync(frames, reason, Some(page.high_water));
-    Some(StreamEnd::Completed)
+    }
 }
 
-/// Emit one best-effort resynchronization hint; the stream terminates either way.
-fn send_resync(frames: &mpsc::Sender<Frame>, reason: &str, high_water: Option<u64>) {
-    let _ = frames.try_send(Frame::Resync(StreamResyncHint {
+/// Emit the one final resynchronization hint into its reserved slot.
+fn send_resync(hint: mpsc::Permit<'_, Frame>, reason: &str, high_water: Option<u64>) {
+    hint.send(Frame::Resync(StreamResyncHint {
         resync_required: true,
         reason: reason.into(),
         high_water,
     }));
+}
+
+fn close_stream(hint: mpsc::Permit<'_, Frame>, end: StreamEnd, high_water: u64) -> StreamEnd {
+    if end == StreamEnd::SlowConsumerClosed {
+        send_resync(
+            hint,
+            "the subscriber buffer overflowed; reconnect and replay from your last sequence",
+            Some(high_water),
+        );
+    }
+    end
 }
 
 const SLOW_CONSUMER_GRACE: Duration = Duration::from_secs(1);
@@ -326,7 +336,6 @@ const SLOW_CONSUMER_GRACE: Duration = Duration::from_secs(1);
 fn send_frame(
     frames: &mpsc::Sender<Frame>,
     mut frame: Frame,
-    high_water: u64,
     exit: &dyn Fn() -> bool,
 ) -> Result<(), StreamEnd> {
     let deadline = Instant::now() + SLOW_CONSUMER_GRACE;
@@ -340,11 +349,6 @@ fn send_frame(
                     return Err(StreamEnd::Completed);
                 }
                 if Instant::now() >= deadline {
-                    send_resync(
-                        frames,
-                        "the subscriber buffer overflowed; reconnect and replay from your last sequence",
-                        Some(high_water),
-                    );
                     return Err(StreamEnd::SlowConsumerClosed);
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -414,9 +418,9 @@ mod tests {
     }
 
     #[test]
-    fn saturated_replay_sender_closes_within_the_slow_consumer_bound()
+    fn saturated_subscriber_still_receives_the_resync_hint_within_the_bound()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (frames, _receiver) = mpsc::channel(1);
+        let (frames, mut receiver) = mpsc::channel(2);
         assert!(frames.try_send(Frame::KeepAlive).is_ok());
         let started = Instant::now();
         let result = replay_and_tail(
@@ -429,6 +433,11 @@ mod tests {
         );
         assert_eq!(result, StreamEnd::SlowConsumerClosed);
         assert!(started.elapsed() < SLOW_CONSUMER_GRACE + Duration::from_secs(1));
+        assert!(matches!(receiver.try_recv(), Ok(Frame::KeepAlive)));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(Frame::Resync(hint)) if hint.high_water == Some(1)
+        ));
         Ok(())
     }
 

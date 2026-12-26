@@ -301,10 +301,6 @@ enum SupervisorRequest {
         id: ExecutionId,
         response: Response<bool>,
     },
-    CancelWorkspace {
-        workspace_id: WorkspaceId,
-        response: Response<usize>,
-    },
     StopAll {
         response: Response<usize>,
     },
@@ -565,16 +561,6 @@ impl ExecutionSupervisorClient {
 
     pub fn cancel_execution(&self, id: ExecutionId) -> Result<bool, ExecutionSupervisorError> {
         self.submit(|response| SupervisorRequest::Cancel { id, response })
-    }
-
-    pub fn cancel_workspace(
-        &self,
-        workspace_id: WorkspaceId,
-    ) -> Result<usize, ExecutionSupervisorError> {
-        self.submit(|response| SupervisorRequest::CancelWorkspace {
-            workspace_id,
-            response,
-        })
     }
 
     /// Cancel every active process group and wait until each owned handle has

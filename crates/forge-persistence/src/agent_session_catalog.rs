@@ -6,6 +6,7 @@
 //! intentionally has no Workspace, Activity, Goal, transcript, `ChatGPT`, or
 //! bearer-secret authority.
 
+use crate::schema_sql::normalize_sql_tokens;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -680,22 +681,10 @@ fn validate_schema_sql(
         params![object_type, name],
         |row| row.get(0),
     )?;
-    if normalize_sql(&sql) != normalize_sql(expected) {
+    if normalize_sql_tokens(&sql) != normalize_sql_tokens(expected) {
         return Err(AgentSessionCatalogError::Schema(name));
     }
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .trim()
-        .trim_end_matches(';')
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace("( ", "(")
-        .replace(" )", ")")
-        .replace(" ,", ",")
 }
 
 fn collect_bounded_metadata<T, F>(

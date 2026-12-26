@@ -3,10 +3,9 @@
 
 use crate::control::{
     DagRunCandidateAdmissionGetRequest, DagRunCandidateAdmissionRequest,
-    DagRunCandidateSettleRequest, DagRunCandidateSettlementGetRequest, DagRunConvergeRequest,
-    DagRunMemberCaptureRequest, DagRunPurgeRequest, DagRunSettleRequest,
-    DagRunSettlementGetRequest, DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
-    MAX_DAG_RUN_CONVERGENCE_CANDIDATES, ResolvedWorkspaceScope,
+    DagRunCandidateSettlementGetRequest, DagRunConvergeRequest, DagRunMemberCaptureRequest,
+    DagRunPurgeRequest, DagRunSettleRequest, DagRunSettlementGetRequest, DagRunWorkspaceGetRequest,
+    DagRunWorkspaceProvisionRequest, MAX_DAG_RUN_CONVERGENCE_CANDIDATES, ResolvedWorkspaceScope,
 };
 use forge_domain::{AgentSessionId, AuthenticatedPrincipal};
 use serde::de::DeserializeOwned;
@@ -142,108 +141,6 @@ impl ForgeHttpClient {
             )?;
         }
         Ok(view)
-    }
-
-    /// Explicitly settle the approved changed paths for one scoped candidate.
-    pub async fn dag_run_candidate_settle(
-        &self,
-        request: &DagRunCandidateSettleRequest,
-    ) -> Result<DagRunCandidateSettlementReceiptWire, ForgeHttpClientError> {
-        let authority = request.member_authority;
-        for id in [
-            request.activity_id.into_uuid(),
-            request.session_id.into_uuid(),
-            request.coordinator_agent_id.into_uuid(),
-            request.dag_run_id.into_uuid(),
-            request.member_id.into_uuid(),
-            request.admission_id.into_uuid(),
-            request.settlement_id.into_uuid(),
-            authority.agent_id().into_uuid(),
-            authority.writer_lease_id().into_uuid(),
-            authority.session_id().into_uuid(),
-        ] {
-            validate_non_nil(id)?;
-        }
-        if !is_canonical_blake3(&request.expected_baseline_tree_blake3)
-            || !is_canonical_blake3(&request.expected_candidate_tree_blake3)
-            || request.approved_paths.is_empty()
-            || request
-                .approved_paths
-                .windows(2)
-                .any(|pair| pair[0] >= pair[1])
-        {
-            return Err(ForgeHttpClientError::InvalidRequest);
-        }
-        validate_commit_oid(&request.expected_candidate_commit_oid)?;
-        let attribution = authority.attribution();
-        let approved_paths = request
-            .approved_paths
-            .iter()
-            .map(|path| {
-                path.as_path()
-                    .to_str()
-                    .map(str::to_owned)
-                    .ok_or(ForgeHttpClientError::InvalidRequest)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let fields = json!({
-            "actor": actor_dto(&request.scope, request.session_id, request.principal),
-            "activity_id": request.activity_id.into_uuid(),
-            "coordinator_agent_id": request.coordinator_agent_id.into_uuid(),
-            "member_authority": {
-                "actor": actor_dto(&request.scope, authority.session_id(), authority.principal()),
-                "authority": {
-                    "agent_id": authority.agent_id().into_uuid(),
-                    "expected_agent_revision": authority.expected_agent_revision().get(),
-                    "goal_id": attribution.goal_id().into_uuid(),
-                    "expected_goal_revision": attribution.expected_goal_revision().get(),
-                    "dag_revision": attribution.dag_revision().get(),
-                    "node_id": attribution.node_id().into_uuid(),
-                    "expected_node_revision": attribution.expected_node_revision().get(),
-                    "writer_lease_id": authority.writer_lease_id().into_uuid(),
-                    "expected_writer_lease_revision": authority.expected_writer_lease_revision().get(),
-                },
-            },
-            "dag_run_id": request.dag_run_id.into_uuid(),
-            "member_id": request.member_id.into_uuid(),
-            "admission_id": request.admission_id.into_uuid(),
-            "settlement_id": request.settlement_id.into_uuid(),
-            "expected_admission_request_digest": encode_hex(&request.expected_admission_request_digest),
-            "expected_admission_agent_revision": request.expected_admission_agent_revision.get(),
-            "expected_admission_writer_lease_revision": request.expected_admission_writer_lease_revision.get(),
-            "expected_source_scope_digest": encode_hex(&request.expected_source_scope_digest),
-            "expected_baseline_tree_blake3": request.expected_baseline_tree_blake3,
-            "expected_proposal_digest": encode_hex(&request.expected_proposal_digest),
-            "expected_candidate_commit_oid": request.expected_candidate_commit_oid,
-            "expected_candidate_tree_blake3": request.expected_candidate_tree_blake3,
-            "expected_candidate_diff_digest": encode_hex(&request.expected_candidate_diff_digest),
-            "approved_paths": approved_paths.clone(),
-        });
-        let receipt: DagRunCandidateSettlementReceiptWire = self
-            .execute_dag_run_command(CommandOp::DagRunCandidateSettle, &request.scope, fields)
-            .await?;
-        validate_candidate_settlement_receipt_wire(
-            &receipt,
-            request.scope.workspace_id().into_uuid(),
-            request.dag_run_id.into_uuid(),
-            request.member_id.into_uuid(),
-            request.settlement_id.into_uuid(),
-        )?;
-        if receipt.state != crate::ops::dag_run::SettlementJournalStateWire::Applied
-            || receipt.request_digest.is_empty()
-            || receipt.admission_request_digest
-                != encode_hex(&request.expected_admission_request_digest)
-            || receipt.source_scope_digest != encode_hex(&request.expected_source_scope_digest)
-            || receipt.baseline_tree_blake3 != request.expected_baseline_tree_blake3
-            || receipt.proposal_digest != encode_hex(&request.expected_proposal_digest)
-            || receipt.candidate_commit_oid != request.expected_candidate_commit_oid
-            || receipt.candidate_tree_blake3 != request.expected_candidate_tree_blake3
-            || receipt.candidate_diff_digest != encode_hex(&request.expected_candidate_diff_digest)
-            || receipt.approved_paths != approved_paths
-        {
-            return Err(ForgeHttpClientError::Protocol);
-        }
-        Ok(receipt)
     }
 
     /// Read one candidate settlement journal without issuing a write command.

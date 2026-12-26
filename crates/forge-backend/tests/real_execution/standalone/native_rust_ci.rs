@@ -13,7 +13,6 @@ pub(super) mod generated_after_disable;
 
 use forge_control::{
     AgentExecutionAuthorityRequest, FileActivityScope, ProjectCommandId, ProjectCommandListRequest,
-    SubmitExecutionForApproval,
 };
 use forge_domain::{
     ExecutionCommandId, ExecutionOutputCursor, ExecutionOutputEvent, ProjectCommandEvidence,
@@ -486,38 +485,13 @@ fn prepare_native_project_approval_for(
         attribution: fixture.attribution,
         command_id: command_id.clone(),
     };
-    let submission = fixture.approval.client().submit_execution(
-        SubmitExecutionForApproval::project_command(
-            fixture.scope.clone(),
-            fixture.activity_id,
-            fixture.runtime_instance_id,
-            resolved.request().clone(),
-            evidence,
-            authority_request.clone(),
-        )?
-        .with_goal_node(fixture.attribution),
-    )?;
-    assert_eq!(
-        submission.status(),
-        forge_control::ApprovalSubmissionStatus::Pending
-    );
-    let pending = fixture
-        .client
-        .approval_get(fixture.scope.clone(), submission.approval_id())?
-        .map(|(approval, _)| approval)
-        .ok_or("native project approval row missing")?;
     let issued_at = timestamp_now()?;
-    let grant = fixture
-        .client
-        .approve_once(forge_control::ApprovalOnceRequest {
-            scope: fixture.scope.clone(),
-            approval_id: pending.id(),
-            expected_revision: pending.revision(),
-            grant_id: forge_domain::ExecutionGrantId::from_uuid(Uuid::now_v7()),
-            observed_at: add_millis(issued_at, 1)?,
-            grant_expires_at: add_millis(issued_at, 60_000)?,
-        })?
-        .1;
+    let (pending, grant) = approve_project_command(
+        fixture,
+        resolved.request().clone(),
+        evidence,
+        authority_request.clone(),
+    )?;
     Ok(NativeApprovedProject {
         execution_id,
         authority_request,

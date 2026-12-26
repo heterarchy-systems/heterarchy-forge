@@ -1,7 +1,5 @@
 use super::*;
-use forge_control::{
-    AgentExecutionAuthorityRequest, FileActivityScope, SubmitExecutionForApproval,
-};
+use forge_control::{AgentExecutionAuthorityRequest, FileActivityScope};
 use sha2::{Digest, Sha256};
 use std::time::Instant;
 
@@ -101,23 +99,12 @@ fn approved_execution(fixture: &Fixture) -> Result<ExecutionId, Box<dyn std::err
         attribution: fixture.attribution,
         command_id: ExecutionCommandId::new(project_command_id.as_str().to_owned())?,
     };
-    let approval = fixture.approval.client();
-    let submitted = approval.submit_execution(
-        SubmitExecutionForApproval::project_command(
-            fixture.scope.clone(),
-            fixture.activity_id,
-            fixture.runtime_instance_id,
-            resolved.request().clone(),
-            project_evidence,
-            authority,
-        )?
-        .with_goal_node(fixture.attribution),
+    let started = start_project_command(
+        fixture,
+        resolved.request().clone(),
+        project_evidence,
+        authority,
     )?;
-    assert_eq!(
-        submitted.status(),
-        forge_control::ApprovalSubmissionStatus::Pending
-    );
-    let started = approval.approve_once(submitted.approval_id())?;
     assert_eq!(started, execution_id);
     Ok(execution_id)
 }

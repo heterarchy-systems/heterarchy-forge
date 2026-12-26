@@ -5,6 +5,7 @@
 //! attribution, exact DAG head CAS, and the idempotent request ledger are
 //! validated in one immediate transaction.
 
+use crate::schema_sql::normalize_sql;
 use forge_domain::{
     ActivityCoordinatorActor, ActivityCoordinatorRevision, ActivityId, AgentDagDraftDigest,
     AgentDagPlanReceipt, AgentDagPlanRequest, AgentDagPlanRequestId, AgentWorkPhase,
@@ -567,13 +568,6 @@ fn decode_principal(
 
 fn decode_uuid(value: &[u8], field: &'static str) -> Result<Uuid, AgentDagStoreError> {
     Uuid::from_slice(value).map_err(|_| AgentDagStoreError::CorruptRecord(field))
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect()
 }
 
 #[derive(Debug, Error)]

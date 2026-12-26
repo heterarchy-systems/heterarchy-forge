@@ -441,6 +441,7 @@ impl ForgeControl {
     /// transaction; an exactly repeated live claim is idempotent; a different
     /// live owner is rejected as `Busy`; and a same-owner claim with a
     /// different live expiry is rejected as `ClaimConflict`.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn claim_recovery_maintenance_lease(
         &self,
         scope: &ResolvedWorkspaceScope,

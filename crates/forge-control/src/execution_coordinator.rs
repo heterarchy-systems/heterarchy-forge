@@ -12,13 +12,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use forge_domain::{
-    ActivityId, ApprovalRequestId, AutoApprovalScopeId, AutoApprovalScopeRevision, BeginExecution,
-    CompleteExecution, ExecutionActionClass, ExecutionAuthorizationRequest, ExecutionFailureCode,
-    ExecutionGrantId, ExecutionGrantRevision, ExecutionId, ExecutionKind, ExecutionOutputCursor,
-    ExecutionOutputEvent, ExecutionOutputEventKey, ExecutionOutputRead, ExecutionRequest,
-    ExecutionRevision, ExecutionState, FailExecution, GoalWorkAttribution, MarkExecutionRunning,
-    ProjectCommandClass, ProjectCommandEvidence, RegisteredExecution,
-    RequestedExecutionPermissions, RuntimeInstanceId, TimestampMillis, WorkspaceId,
+    ActivityId, BeginExecution, CompleteExecution, ExecutionActionClass,
+    ExecutionAuthorizationRequest, ExecutionFailureCode, ExecutionGrantId, ExecutionGrantRevision,
+    ExecutionId, ExecutionKind, ExecutionOutputCursor, ExecutionOutputEvent,
+    ExecutionOutputEventKey, ExecutionOutputRead, ExecutionRequest, ExecutionRevision,
+    ExecutionState, FailExecution, GoalWorkAttribution, MarkExecutionRunning, ProjectCommandClass,
+    ProjectCommandEvidence, RegisteredExecution, RequestedExecutionPermissions, RuntimeInstanceId,
+    TimestampMillis,
 };
 use forge_execution::{
     ExecutionLaunchKind, ExecutionSupervisor, ExecutionSupervisorError, ExecutionSupervisorEvent,
@@ -37,17 +37,14 @@ mod runtime;
 mod start_diagnostic;
 mod wait;
 
-pub use origin::{ApprovedAgentExecutionRequest, ExecutionStartDisposition, ExecutionStartResult};
-pub(crate) use origin::{
-    AutoCoordinatorAuthorization, ExecutionCoordinatorStartRequest, ExecutionOrigin,
-    ExecutionStartOrigin,
-};
-use origin::{
-    CoordinatorAuthorization, ExecutionStartIdentity, begin_execution_for_start,
-    derive_launch_kind_parts, validate_start_request,
-};
 #[cfg(test)]
-use origin::{ExecutionStartOriginIdentity, StartAuthorizationReplayIdentity};
+use origin::ExecutionStartOriginIdentity;
+pub use origin::{ApprovedAgentExecutionRequest, ExecutionStartDisposition, ExecutionStartResult};
+pub(crate) use origin::{ExecutionCoordinatorStartRequest, ExecutionOrigin, ExecutionStartOrigin};
+use origin::{
+    ExecutionStartIdentity, begin_execution_for_start, derive_launch_kind_parts,
+    validate_start_request,
+};
 #[cfg(test)]
 use runtime::{
     AckReadback, CoordinatorReceive, JournalWorkState, OutputAckState, PendingOutput, PendingStart,
@@ -74,8 +71,7 @@ use crate::execution_journal::{
 };
 use crate::{
     AgentExecutionAuthorityRequest, ApprovalActivityScope, ApprovalGrantConsumeRequest,
-    AutoApprovalConsumeRequest, ControlClientError, FileActivityScope, ForgeControlClient,
-    ResolvedWorkspaceScope,
+    ControlClientError, FileActivityScope, ForgeControlClient, ResolvedWorkspaceScope,
 };
 
 const COORDINATOR_QUEUE_CAPACITY: usize = 16;
@@ -111,10 +107,6 @@ enum CoordinatorRequest {
         authority: Box<AgentExecutionAuthorityRequest>,
         id: ExecutionId,
         response: Response<bool>,
-    },
-    StopWorkspace {
-        workspace_id: WorkspaceId,
-        response: Response<usize>,
     },
     StopAll {
         response: Response<usize>,
@@ -168,16 +160,6 @@ impl ForgeExecutionCoordinatorClient {
         self.submit(|response| CoordinatorRequest::CancelAgent {
             authority: Box::new(authority),
             id,
-            response,
-        })
-    }
-
-    pub fn stop_workspace(
-        &self,
-        workspace_id: WorkspaceId,
-    ) -> Result<usize, ForgeExecutionCoordinatorError> {
-        self.submit(|response| CoordinatorRequest::StopWorkspace {
-            workspace_id,
             response,
         })
     }

@@ -6,15 +6,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, ActivityLeaseRevision, ActivityListLimit,
-    ActivityProjection, ApprovalRequestId, AuthorizedExecutionRead, AutoApprovalScope,
-    AutoApprovalScopeId, ClaimRecoveryLease, CloseActivity, CompleteExecution, DagNodeId,
-    DagRevisionNumber, EvaluationClockReading, ExecutionGrant, ExecutionId, ExecutionListLimit,
-    ExecutionOutputCursor, ExecutionOutputEvent, FailExecution, GoalId, GoalListLimit, GoalReview,
-    LocationId, LocationRevision, MarkExecutionRunning, RecoveryLeaseDurationMillis,
-    RecoveryMaintenanceLease, RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode,
-    RegisteredExecution, RegisteredGoal, RegisteredLocation, ReleaseActivityLease,
-    ReleaseRecoveryLease, RenewActivityLease, RenewRecoveryLease, RuntimeInstanceId,
-    SetLocationState, TimestampMillis, VerificationProjection, WorkspaceId, WorkspacePolicy,
+    ActivityProjection, ApprovalRequestId, AuthorizedExecutionRead, ClaimRecoveryLease,
+    CloseActivity, CompleteExecution, DagNodeId, DagRevisionNumber, EvaluationClockReading,
+    ExecutionGrant, ExecutionId, ExecutionListLimit, ExecutionOutputCursor, ExecutionOutputEvent,
+    FailExecution, GoalId, GoalListLimit, GoalReview, LocationId, LocationRevision,
+    MarkExecutionRunning, RecoveryLeaseDurationMillis, RecoveryMaintenanceLease,
+    RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode, RegisteredExecution,
+    RegisteredGoal, RegisteredLocation, ReleaseActivityLease, ReleaseRecoveryLease,
+    RenewActivityLease, RenewRecoveryLease, RuntimeInstanceId, SetLocationState, TimestampMillis,
+    VerificationProjection, WorkspaceId,
 };
 use forge_persistence::{
     ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId, DagNodeAssignmentSnapshot,
@@ -41,8 +41,6 @@ use crate::agent_session::AgentSessionResolveRequest;
 use crate::approval::{
     ApprovalCreateRequest, ApprovalDecisionRequest, ApprovalExecutionGrantReadback,
     ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
-    AutoApprovalConsumeRequest, AutoApprovalConsumeResult, AutoApprovalScopeCreateRequest,
-    AutoApprovalScopeRevokeRequest,
 };
 use crate::approval_cleanup::{
     ApprovalCleanupOwner, ApprovalCleanupPermit, ApprovalCleanupPlan, ApprovalCleanupReadback,

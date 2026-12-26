@@ -1,8 +1,10 @@
 //! Durable persistence adapters for Heterarchy Forge.
 
+#[cfg(any(test, feature = "test-support"))]
 mod agent_session_catalog;
 mod dag_run_settled;
 mod global_registry;
+mod schema_sql;
 mod workspace_activity_successors;
 mod workspace_admission_envelopes;
 mod workspace_agent_assignments;
@@ -62,6 +64,7 @@ pub(crate) mod legacy_agent_seed;
 #[cfg(test)]
 pub(crate) mod evaluation_schema_fixture;
 
+#[cfg(any(test, feature = "test-support"))]
 pub use agent_session_catalog::{
     AGENT_SESSION_APPLICATION_ID, AGENT_SESSION_SCHEMA_VERSION, AgentSessionCatalog,
     AgentSessionCatalogError,
@@ -73,7 +76,9 @@ pub use dag_run_settled::{
 };
 pub use forge_domain::AuthorizedExecutionRead;
 pub use forge_domain::{AgentBindingRejectionReceipt, AgentBindingRejectionRequest};
-pub use global_registry::{GlobalRegistry, RegistryError, RegistryHealth};
+#[cfg(any(test, feature = "test-support"))]
+pub use global_registry::RegistryHealth;
+pub use global_registry::{GlobalRegistry, RegistryError};
 pub use workspace_activity_successors::ActivitySuccessorStoreError;
 pub use workspace_admission_envelopes::{
     AdmissionConsumeOutcome, AdmissionEnvelopeConsumption, AdmissionEnvelopeError,
@@ -104,7 +109,7 @@ pub use workspace_approvals::ExecutionAdmissionContext;
 pub use workspace_approvals::{
     ApprovalAuthorityCleanupReport, ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId,
     ApprovalCleanupMode, ApprovalCleanupPlan, ApprovalCleanupReadback, ApprovalCleanupRejection,
-    ApprovalCleanupSelector, ApprovalStoreError, AutoApprovalExecutionRecord,
+    ApprovalCleanupSelector, ApprovalStoreError,
 };
 pub use workspace_coordinators::CoordinatorStoreError;
 pub use workspace_dag_node_candidates::{

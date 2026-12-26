@@ -9,6 +9,7 @@
 //! event existed are unknowable; the guarantee is migration-forward from the
 //! histories that remain durably observable when schema v52 is installed.
 
+use crate::schema_sql::normalize_sql_ignoring_case;
 use forge_domain::{GoalId, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -60,7 +61,9 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), GoalStoreEr
                 |row| row.get(0),
             )
             .optional()?;
-        if actual.as_deref().map(normalize_sql) != Some(normalize_sql(expected)) {
+        if actual.as_deref().map(normalize_sql_ignoring_case)
+            != Some(normalize_sql_ignoring_case(expected))
+        {
             return Err(GoalStoreError::DamagedSchema(name));
         }
     }
@@ -110,11 +113,4 @@ pub(crate) fn greatest_created_at_ms(
         )
         .optional()
         .map_err(Into::into)
-}
-
-fn normalize_sql(sql: &str) -> String {
-    sql.chars()
-        .filter(|character| !character.is_whitespace())
-        .map(|character| character.to_ascii_lowercase())
-        .collect()
 }

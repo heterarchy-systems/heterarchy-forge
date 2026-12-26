@@ -9,6 +9,7 @@
 //! state is intentionally not duplicated; the digest commits only to the
 //! canonical subject identity of the transition.
 
+use crate::schema_sql::normalize_sql_ignoring_case;
 use forge_domain::{
     ActivityId, ChangeSetId, DagNodeId, DagRevisionNumber, DiffId, ExecutionId, GoalId,
     TimestampMillis, VerificationInputId, WorkspaceId,
@@ -627,19 +628,11 @@ pub(crate) fn validate_schema(connection: &Connection) -> Result<(), SemanticEve
             params![kind, name],
             |row| row.get(0),
         )?;
-        if normalize_sql(&actual) != normalize_sql(expected_sql) {
+        if normalize_sql_ignoring_case(&actual) != normalize_sql_ignoring_case(expected_sql) {
             return Err(SemanticEventError::DamagedSchema(name));
         }
     }
     Ok(())
-}
-
-fn normalize_sql(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .map(|character| character.to_ascii_lowercase())
-        .collect()
 }
 
 #[derive(Debug, Error)]

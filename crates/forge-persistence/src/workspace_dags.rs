@@ -107,6 +107,7 @@ impl DagNodeEvidenceSummary {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn insert_revision(
     connection: &mut Connection,
     revision: &DagRevision,
@@ -497,6 +498,7 @@ pub(crate) fn get_revision(
     Ok(result)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn start_node(
     connection: &mut Connection,
     request: DagNodeTransition,
@@ -628,6 +630,7 @@ fn ensure_declared_upstreams_verified_in_transaction(
 /// current Activity/session/principal tuple in the same transaction as the
 /// node CAS. The transition itself does not require Agent focus; source-write
 /// authority remains a separate focus/lease contract.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn complete_node_authorized(
     connection: &mut Connection,
     request: DagNodeTransition,
