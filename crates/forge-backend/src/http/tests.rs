@@ -34,35 +34,6 @@ impl crate::bridge::CommandExecutor for DrainProbe {
     }
 }
 
-/// Occupy the real control worker at its external session-authority port.
-/// Readiness reads queued behind it must retain their slot and shutdown owner.
-struct BlockedSessionAuthority {
-    entered: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
-}
-
-impl forge_control::AgentSessionAuthority for BlockedSessionAuthority {
-    fn open(
-        &self,
-        _request: &forge_domain::OpenAgentSession,
-    ) -> Result<forge_domain::AgentSessionOpenOutcome, forge_control::ControlError> {
-        Err(forge_control::AgentSessionAuthorityFailure::Unavailable.into_control_error())
-    }
-
-    fn resolve(
-        &self,
-        _request: forge_control::AgentSessionResolveRequest,
-    ) -> Result<Option<forge_domain::RegisteredAgentSession>, forge_control::ControlError> {
-        if let Some(entered) = self.entered.lock().ok().and_then(|mut slot| slot.take()) {
-            let _ = entered.send(());
-        }
-        if let Some(release) = self.release.lock().ok().and_then(|mut slot| slot.take()) {
-            let _ = release.blocking_recv();
-        }
-        Ok(None)
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn readiness_cancellation_and_timeout_retain_capacity_and_shutdown_ownership()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -72,28 +43,31 @@ async fn readiness_cancellation_and_timeout_retain_capacity_and_shutdown_ownersh
         let root = std::env::temp_dir().join(format!("forge-readiness-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&root)?;
         let registry = forge_persistence::GlobalRegistry::open(root.join("registry.sqlite3"))?;
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let control = forge_control::ForgeControl::new(
-            forge_workspace::LocationService::new(registry),
-            Box::new(BlockedSessionAuthority {
-                entered: std::sync::Mutex::new(Some(entered_tx)),
-                release: std::sync::Mutex::new(Some(release_rx)),
-            }),
-            forge_control::WorktreesConfig {
-                node_worktrees_root: root.join("node-worktrees"),
-                dag_run_worktrees_root: root.join("dag-run-worktrees"),
-            },
-        );
-        let (client, mut worker) = forge_control::ForgeControlWorker::start(control)?;
+        let (client, mut worker) =
+            forge_control::ForgeControlWorker::start(forge_control::ForgeControl::new(registry))?;
+        // Another writer's transaction keeps the worker inside one registration
+        // for as long as the Registry busy timeout, well past the probe budget.
+        let writer = rusqlite::Connection::open(root.join("registry.sqlite3"))?;
+        writer.execute_batch("BEGIN IMMEDIATE")?;
         let blocked_client = client.clone();
-        let blocked = tokio::task::spawn_blocking(move || {
-            blocked_client.agent_session_resolve(forge_control::AgentSessionResolveRequest {
-                session_id: forge_domain::AgentSessionId::from_uuid(uuid::Uuid::now_v7()),
-                principal: forge_domain::AuthenticatedPrincipal::TrustedStdio,
-            })
-        });
-        tokio::time::timeout(Duration::from_secs(2), entered_rx).await??;
+        let request = forge_control::RegisterLocationRequest {
+            id: forge_domain::LocationId::from_uuid(uuid::Uuid::now_v7()),
+            name: "blocked".to_owned(),
+            selected_path: root.clone(),
+            observed_at: forge_domain::TimestampMillis::new(1)?,
+        };
+        let blocked =
+            tokio::task::spawn_blocking(move || blocked_client.register_location(request));
+        loop {
+            let reader = client.clone();
+            let read = tokio::task::spawn_blocking(move || reader.location_list());
+            if tokio::time::timeout(Duration::from_millis(100), read)
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
         let config = crate::BackendConfig::new(
             std::net::IpAddr::from([127, 0, 0, 1]),
             0,
@@ -135,8 +109,8 @@ async fn readiness_cancellation_and_timeout_retain_capacity_and_shutdown_ownersh
         let available_while_blocked = state.ready_probe.available_permits();
         let pending = state.shutdown(Duration::ZERO).await;
         let response = super::readyz(axum::extract::State(state.clone())).await;
-        let _ = release_tx.send(());
-        let _resolve_result = blocked.await?;
+        writer.execute_batch("ROLLBACK")?;
+        blocked.await??;
         let settled = state.shutdown(Duration::from_secs(2)).await;
         worker.shutdown()?;
         std::fs::remove_dir_all(root)?;
@@ -182,7 +156,7 @@ async fn cancelling_shutdown_observer_retains_one_cleanup_owner()
     let root = std::env::temp_dir().join(format!("forge-cleanup-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&root)?;
     let (client, mut worker) =
-        forge_control::ForgeControlWorker::start(forge_control::ForgeControl::for_test(
+        forge_control::ForgeControlWorker::start(forge_control::ForgeControl::new(
             forge_persistence::GlobalRegistry::open(root.join("registry.sqlite3"))?,
         ))?;
     let state = super::AppState::new(

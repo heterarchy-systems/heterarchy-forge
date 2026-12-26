@@ -23,7 +23,6 @@ hyper-util.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 
@@ -31,7 +30,5 @@ uuid.workspace = true
 workspace = true
 
 [dev-dependencies]
-forge-control = { path = "../forge-control", features = ["test-support"] }
-forge-domain = { path = "../forge-domain", features = ["test-support"] }
-forge-persistence = { path = "../forge-persistence", features = ["test-support"] }
 rusqlite.workspace = true
+sha2.workspace = true

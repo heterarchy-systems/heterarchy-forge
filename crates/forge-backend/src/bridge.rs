@@ -125,16 +125,7 @@ impl ControlBridge {
     pub fn start(
         client: &ForgeControlClient,
         config: &crate::config::BackendConfig,
-        destination_id: uuid::Uuid,
     ) -> Result<Self, std::io::Error> {
-        if destination_id.is_nil() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "destination id must be non-nil",
-            ));
-        }
-        let backend_id = config.backend_id();
-        let issuer = config.issuer();
         let queue_capacity = config.max_inflight_commands();
         let workers = config.bridge_workers();
         if queue_capacity == 0 {
@@ -147,19 +138,13 @@ impl ControlBridge {
         let receiver = Arc::new(std::sync::Mutex::new(queue_receiver));
         let shared = Arc::new(Shared::default());
         let mut worker_joins: Vec<std::thread::JoinHandle<()>> = Vec::new();
-        let deps = crate::ops::BridgeClients {
-            control: client.clone(),
-            backend_id,
-            issuer,
-            destination_id,
-        };
         for index in 0..workers.max(1) {
-            let deps = deps.clone();
+            let client = client.clone();
             let receiver = Arc::clone(&receiver);
             let join = match std::thread::Builder::new()
                 .name(format!("forge-backend-bridge-{index}"))
                 .spawn(move || {
-                    run_worker(&deps, &receiver);
+                    run_worker(&client, &receiver);
                 }) {
                 Ok(join) => join,
                 Err(error) => {
@@ -181,7 +166,7 @@ impl ControlBridge {
     }
 }
 
-fn run_worker(deps: &crate::ops::BridgeClients, receiver: &std::sync::Mutex<mpsc::Receiver<Job>>) {
+fn run_worker(client: &ForgeControlClient, receiver: &std::sync::Mutex<mpsc::Receiver<Job>>) {
     loop {
         let job = {
             let Ok(mut queue) = receiver.lock() else {
@@ -192,7 +177,7 @@ fn run_worker(deps: &crate::ops::BridgeClients, receiver: &std::sync::Mutex<mpsc
         let Some(job) = job else {
             return;
         };
-        let outcome = BridgeOutcome::Completed(crate::ops::execute_on_bridge(deps, job.command));
+        let outcome = BridgeOutcome::Completed(crate::ops::execute_on_bridge(client, job.command));
         let _ = job.reply.send(outcome);
     }
 }
@@ -286,11 +271,6 @@ fn submit_command(
     max_inflight: usize,
     command: Command,
 ) -> Result<oneshot::Receiver<BridgeOutcome>, ForgeError> {
-    if command.uses_activity_lease_lane() {
-        return Err(ForgeError::invalid_input(
-            "Activity lifecycle commands require the dedicated lane",
-        ));
-    }
     let Ok(queue) = queue.lock() else {
         return Err(ForgeError::capacity_exceeded("command bridge admission"));
     };
@@ -318,35 +298,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::sync::mpsc;
     use uuid::Uuid;
-
-    #[test]
-    fn general_bridge_rejects_lease_before_queue_or_inflight_reservation()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (sender, mut receiver) = mpsc::channel(1);
-        let queue = Mutex::new(Some(sender));
-        let shared = Arc::new(Shared::default());
-        let command = crate::parse_command(
-            crate::CommandOp::ActivityLeaseRenew,
-            Uuid::from_u128(1),
-            &serde_json::json!({
-                "scope": {"workspace_id": Uuid::from_u128(2), "workspace_revision":1,
-                    "locator":{"location_id":Uuid::from_u128(3),"expected_revision":1,"relative_root":"."}},
-                "activity_id":Uuid::from_u128(4),"runtime_instance_id":Uuid::from_u128(5),
-                "expected_lease_revision":1,"duration_ms":1000,
-            }),
-        )?;
-        assert!(matches!(submit_command(&queue, &shared, 1, command),
-            Err(error) if error.code() == crate::ErrorCode::InvalidInput));
-        assert_eq!(
-            shared.inflight.load(std::sync::atomic::Ordering::Acquire),
-            0
-        );
-        assert!(matches!(
-            receiver.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
-        Ok(())
-    }
 
     #[test]
     fn admission_count_survives_saturation_and_tracks_execution()

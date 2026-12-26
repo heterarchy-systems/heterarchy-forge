@@ -34,7 +34,7 @@ use crate::bridge::ControlBridge;
 use crate::bridge::{BridgeOutcome, CommandExecutor};
 use crate::config::BackendConfig;
 use crate::envelope::{Reply, RequestEnvelope};
-use crate::error::ForgeError;
+use crate::error::{ErrorCode, ForgeError};
 use crate::ops::{CommandOp, parse_command};
 
 /// Observable shutdown phases.
@@ -184,42 +184,24 @@ pub async fn serve(state: AppState) -> Result<SocketAddr, std::io::Error> {
     Ok(bound)
 }
 
-/// Assemble transport over the provided control authority and bounded workers.
-/// The host must inject its selected session authority into that control owner.
+/// Assemble transport over the control worker and its bounded bridge.
 ///
 /// # Errors
 /// Fails when a bridge worker thread cannot be spawned.
-#[derive(Debug, Clone, Copy)]
-pub struct BackendClients<'a> {
-    pub control: &'a forge_control::ForgeControlClient,
-    pub activity_leases: &'a forge_control::ActivityLeaseClient,
-    pub runtime_instance_id: Uuid,
-    pub destination_id: Uuid,
-}
-
 pub fn assemble(
     config: BackendConfig,
-    clients: BackendClients<'_>,
+    control: &forge_control::ForgeControlClient,
+    runtime_instance: Uuid,
 ) -> Result<AppState, std::io::Error> {
-    let BackendClients {
-        control: client,
-        activity_leases,
-        runtime_instance_id,
-        destination_id,
-    } = clients;
-    let lease_bridge = crate::lease_bridge::ActivityLeaseBridge::start(activity_leases)?;
-    let bridge = ControlBridge::start(client, &config, destination_id)?;
-    let executor =
-        crate::lease_bridge::RoutingExecutor::new(Arc::new(bridge), Arc::new(lease_bridge));
-    let state = AppState::new(
+    let bridge = ControlBridge::start(control, &config)?;
+    Ok(AppState::new(
         config,
-        Arc::new(executor),
+        Arc::new(bridge),
         LiveRuntimeHandles {
-            probe: Arc::new(client.clone()),
-            runtime_instance: runtime_instance_id,
+            probe: Arc::new(control.clone()),
+            runtime_instance,
         },
-    );
-    Ok(state)
+    ))
 }
 
 /// The exact request-scoped auth check. Returns the typed failure reply.
@@ -243,23 +225,13 @@ fn reject(request_id: Option<Uuid>, error: &ForgeError) -> Response {
     let request_id = request_id.unwrap_or_else(Uuid::nil);
     let reply = Reply::failure(request_id, error);
     let status = match error.code() {
-        crate::error::ErrorCode::AuthFailed | crate::error::ErrorCode::InvalidInput => {
-            StatusCode::BAD_REQUEST
-        }
-        crate::error::ErrorCode::CapacityExceeded
-        | crate::error::ErrorCode::DependencyUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-        crate::error::ErrorCode::UnknownOutcome => StatusCode::ACCEPTED,
-        crate::error::ErrorCode::ForgeUnavailable
-        | crate::error::ErrorCode::WorkspaceConfinementDenied
-        | crate::error::ErrorCode::WorkspaceRootConflict
-        | crate::error::ErrorCode::WorkspaceIdentityConflict
-        | crate::error::ErrorCode::WorkspaceRemovalBlocked
-        | crate::error::ErrorCode::InvalidPathKind
-        | crate::error::ErrorCode::StaleRevision
-        | crate::error::ErrorCode::LeaseConflict
-        | crate::error::ErrorCode::PlanningConflict
-        | crate::error::ErrorCode::SourceConflict
-        | crate::error::ErrorCode::ResyncRequired => StatusCode::CONFLICT,
+        ErrorCode::AuthFailed | ErrorCode::InvalidInput => StatusCode::BAD_REQUEST,
+        ErrorCode::CapacityExceeded => StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::UnknownOutcome => StatusCode::ACCEPTED,
+        ErrorCode::ForgeUnavailable
+        | ErrorCode::WorkspaceRootConflict
+        | ErrorCode::WorkspaceIdentityConflict
+        | ErrorCode::StaleRevision => StatusCode::CONFLICT,
     };
     (status, Json(reply)).into_response()
 }
@@ -282,8 +254,7 @@ const READY_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Readiness: liveness plus one real bounded control-worker read. Unlike
 /// `/healthz`, a failing control dependency fails readiness while liveness
-/// stays true, so Orchestration outage never removes the process from
-/// supervision — only from traffic.
+/// stays true.
 async fn readyz(State(state): State<AppState>) -> Response {
     if state.phase() != ShutdownPhase::Admitting {
         return readyz_body(false, "the backend is shutting down", None);
@@ -385,10 +356,7 @@ async fn capability(State(state): State<AppState>) -> Response {
         "runtime_instance": state.runtime.runtime_instance,
         "supported_ops": CommandOp::ALL
             .iter()
-            .map(|op| json!({
-                "op": op.as_str(),
-                "session_bound": op.requires_session_authority(),
-            }))
+            .map(|op| json!({"op": op.as_str(), "session_bound": false}))
             .collect::<Vec<_>>(),
         "bounds": {
             "max_body_bytes": crate::config::MAX_BODY_BYTES,
@@ -440,8 +408,6 @@ async fn commands(
         Err(error) => return reject(Some(request_id), &error),
     };
     let readback = command.readback_hint();
-    // Admission is the bounded queue submit; the control authority performs
-    // current session and exact effect checks on the worker.
     let receiver = {
         let _admission = match state.admission_read() {
             Ok(guard) => guard,
@@ -456,7 +422,7 @@ async fn commands(
     match tokio::time::timeout(deadline, receiver).await {
         Ok(Ok(BridgeOutcome::Completed(result))) => match result {
             Ok(result) => ok(request_id, result),
-            Err(error) if error.code() == crate::error::ErrorCode::UnknownOutcome => {
+            Err(error) if error.code() == ErrorCode::UnknownOutcome => {
                 let error = error.with_readback(readback);
                 reject(Some(request_id), &error)
             }

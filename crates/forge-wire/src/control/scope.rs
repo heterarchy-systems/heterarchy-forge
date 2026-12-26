@@ -43,10 +43,6 @@ impl ResolvedWorkspaceScope {
         self.workspace_revision
     }
 
-    pub const fn revision(&self) -> WorkspaceRevision {
-        self.workspace_revision()
-    }
-
     pub const fn locator(&self) -> &WorkspaceLocator {
         &self.locator
     }

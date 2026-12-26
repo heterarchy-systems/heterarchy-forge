@@ -1,355 +1,175 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use forge_domain::{
-    ActivityCoordinatorActor, ActivityId, ActivityLeaseRevision, ActivityListLimit,
-    ActivityProjection, CloseActivity, DagNodeId, DagRevisionNumber, GoalId, GoalListLimit,
-    GoalReview, LocationId, LocationRevision, RegisteredActivity, RegisteredDagNode,
-    RegisteredGoal, RegisteredLocation, ReleaseActivityLease, RenewActivityLease,
-    RuntimeInstanceId, SetLocationState, TimestampMillis,
-};
-use forge_persistence::{DagNodeAssignmentSnapshot, DagNodeEvidenceScope, StoredDagRevision};
-use forge_workspace::WorkspaceLocator;
-use heterarchy_orchestration_policy::ServiceClass;
+use forge_domain::TimestampMillis;
+use heterarchy_orchestration_policy::TimestampMicros;
 
-use crate::activity_observation::{ActivityReadRequest, ActivityReadSnapshot};
-use crate::activity_successor::ActivitySuccessorCreateRequest;
-use crate::agent::{
-    AgentContextRequest, AgentFocusRequest, AgentListRequest, AgentWorkUpdateRequest,
-};
-use crate::agent_coordination::{
-    AgentCoordinationQuery, AgentCoordinationView, AgentInboxListRequest,
-};
-use crate::agent_dag::AgentDagPlanCommitRequest;
-use crate::agent_operations_migration::{
-    AgentOperationsFreezeReadRequest, AgentOperationsFreezeReleaseRequest,
-    AgentOperationsFreezeRequest,
-};
-use crate::agent_session::AgentSessionResolveRequest;
-use crate::binding_reference::{
-    AgentBindingActivateReferenceRequest, AgentBindingReserveReferenceRequest,
-    AgentDepartureReconcileDestinationRequest, AgentOperationsDelegateReferenceRequest,
-};
-use crate::coordinator::{
-    CoordinatorClaimRequest, CoordinatorGetRequest, CoordinatorTransferRequest,
-};
-use crate::dag::{
-    DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest, DagNodeCompletionReceiptSnapshot,
-    DagNodeStartRequest, DagNodeUpdateRequest, DagSettleRequest,
-};
-use crate::dag_node_receipt_refs::{
-    DagNodeCompletionReceiptRefsListCurrentRequest, DagNodeCompletionReceiptRefsListCurrentSnapshot,
-};
-use crate::dag_run::{
-    DagRunCandidateAdmissionGetRequest, DagRunCandidateAdmissionRequest,
-    DagRunCandidateSettleRequest, DagRunCandidateSettlementGetRequest,
-    DagRunCandidateSettlementView, DagRunConvergeRequest, DagRunMemberCaptureRequest,
-    DagRunPurgeRequest, DagRunSettleOutcome, DagRunSettleRequest, DagRunSettlementGetRequest,
-    DagRunSettlementView, DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
-};
-use crate::diff::{
-    DiffDoctorRequest, DiffDoctorResult, DiffListRequest, DiffListResult, DiffReadRequest,
-    DiffReadResult,
-};
-use crate::doctor::{WorkspaceDoctorRequest, WorkspaceDoctorResult};
 use crate::error::{ControlError, ControlErrorCode};
-use crate::goal::{GoalCompletionRequest, GoalContractRevisionRequest};
-use crate::queue::{QueueAttribution, QueueDequeue, QueueEnqueueError, QueueMailbox};
-use crate::recovery::{RecoveryMaintenanceReport, RecoveryMaintenanceRequest};
-use crate::service::{
-    ActivityBootstrap, ActivityLeaseOperation, ForgeControl, MAX_ACTIVITY_LEASE_OBSERVATION_IDS,
-    OwnedActivityLease, RegisterLocationRequest, ResolvedWorkspaceScope,
-    WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
-    WorkspaceDiscoveryEntry,
-};
-
-use crate::writer_lease::{
-    WriterLeaseAcquireRequest, WriterLeaseGetRequest, WriterLeaseListPage, WriterLeaseListRequest,
-    WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
-};
-use crate::{
-    AgentBindingActivateRequest, AgentBindingActivationReadRequest, AgentBindingRejectRequest,
-    AgentBindingRejectionReadRequest, AgentBindingReservationReadRequest,
-    AgentBindingReserveRequest, AgentOperationsDelegationReadRequest,
-    AgentOperationsDelegationRequest,
-};
-
-use crate::{AgentDepartureReconcileReadRequest, AgentDepartureReconcileRequest};
-
-use crate::EffectFactOutboxReadRequest;
-
-/// Bounded admission capacity for the single-owner control worker.
-/// Temporary INC-001 mitigation; the root-cause isolation work remains required.
-pub const CONTROL_QUEUE_CAPACITY: usize = 128;
-
-/// Bounded admission capacity for the dedicated Activity lease worker.
-///
-/// Lease heartbeats and graceful close operations use a separate worker and
-/// queue so a long-running general control request cannot starve liveness.
-/// The queue remains deliberately small: callers must treat a full queue as a
-/// bounded failure and enter the existing recovery path.
-pub const ACTIVITY_LEASE_QUEUE_CAPACITY: usize = 4;
-
-/// Maximum caller-owned Activities accepted by one graceful shutdown request.
-pub const MAX_SHUTDOWN_ACTIVITIES: usize = 256;
-
-const WORKER_THREAD_NAME: &str = "heterarchy-forge-control";
-const ACTIVITY_LEASE_WORKER_THREAD_NAME: &str = "heterarchy-forge-activity-lease";
+use crate::queue::{QueueDequeue, QueueMailbox, QueueRuntimeError};
+use crate::service::ForgeControl;
 
 mod client;
-mod dispatch;
-mod drain;
 mod requests;
-mod routing;
 
-use client::ControlSender;
-pub use client::{ActivityLeaseClient, ForgeControlClient};
-pub(crate) use dispatch::runtime_timestamp_millis;
-use dispatch::{dispatch_general_request, handle_shutdown_request, run_activity_lease_worker};
-use drain::{drain_queued_queue, drain_queued_requests};
-pub(crate) use requests::ForgeControlRequest;
-pub use requests::{ControlClientError, ControlWorkerError, PendingControl, ShutdownReport};
-use requests::{Response, send_response};
-use routing::{
-    map_queue_enqueue_error, queue_attribution_for_request, queue_timestamp_micros,
-    service_class_for_request,
-};
+pub use client::ForgeControlClient;
+use requests::ForgeControlRequest;
+pub use requests::{ControlClientError, ControlWorkerError};
+
+const WORKER_THREAD_NAME: &str = "heterarchy-forge-control";
 
 /// Owner of one control service thread and its bounded queue.
 #[derive(Debug)]
 pub struct ForgeControlWorker {
-    queue: Option<QueueMailbox<ForgeControlRequest>>,
-    shutdown_sender: SyncSender<ForgeControlRequest>,
+    queue: QueueMailbox<ForgeControlRequest>,
     accepting: Arc<AtomicBool>,
-    join: Option<JoinHandle<()>>,
+    join: Option<JoinHandle<Result<(), QueueRuntimeError>>>,
 }
 
 impl ForgeControlWorker {
-    /// Start a single-owner worker with a queue bounded to 128 requests.
-    pub fn start(control: ForgeControl) -> Result<(ForgeControlClient, Self), ControlWorkerError> {
+    /// Start a single-owner worker with a bounded queue.
+    pub fn start(
+        mut control: ForgeControl,
+    ) -> Result<(ForgeControlClient, Self), ControlWorkerError> {
         let queue = QueueMailbox::new();
-        let (shutdown_sender, shutdown_receiver) = mpsc::sync_channel(1);
         let accepting = Arc::new(AtomicBool::new(true));
         let worker_accepting = Arc::clone(&accepting);
         let worker_queue = queue.clone();
         let join = thread::Builder::new()
             .name(WORKER_THREAD_NAME.to_owned())
-            .spawn(move || {
-                WorkerRuntime {
-                    control,
-                    ingress: WorkerIngress::General {
-                        queue: worker_queue,
-                        shutdown_receiver,
-                    },
-                    accepting: worker_accepting,
-                }
-                .run();
-            })
+            .spawn(move || run_worker(&mut control, &worker_queue, &worker_accepting))
             .map_err(|_| ControlWorkerError::WorkerClosed)?;
-        let sender = ControlSender::General(queue.clone());
-        let client = ForgeControlClient::new(sender, Arc::clone(&accepting));
+        let client = ForgeControlClient::new(queue.clone(), Arc::clone(&accepting));
         Ok((
             client,
             Self {
-                queue: Some(queue),
-                shutdown_sender,
+                queue,
                 accepting,
                 join: Some(join),
             },
         ))
     }
 
-    /// Start the dedicated bounded Activity lease worker.
-    ///
-    /// The returned [`ActivityLeaseClient`] is the only request handle exposed
-    /// for this lane.  Callers must retain the returned worker for as long as
-    /// the client is in use; dropping or shutting it down makes subsequent
-    /// lease operations fail closed through [`ControlClientError`].
-    pub fn start_activity_lease(
-        control: ForgeControl,
-    ) -> Result<(ActivityLeaseClient, Self), ControlWorkerError> {
-        let (sender, receiver) = mpsc::sync_channel(ACTIVITY_LEASE_QUEUE_CAPACITY);
-        let accepting = Arc::new(AtomicBool::new(true));
-        let worker_accepting = Arc::clone(&accepting);
-        let join = thread::Builder::new()
-            .name(ACTIVITY_LEASE_WORKER_THREAD_NAME.to_owned())
-            .spawn(move || {
-                WorkerRuntime {
-                    control,
-                    ingress: WorkerIngress::ActivityLease(receiver),
-                    accepting: worker_accepting,
-                }
-                .run();
-            })
-            .map_err(|_| ControlWorkerError::WorkerClosed)?;
-        let control_sender = ControlSender::ActivityLease(sender.clone());
-        let client = ForgeControlClient::new(control_sender, Arc::clone(&accepting));
-        let client = ActivityLeaseClient::new(client);
-        let worker = Self {
-            queue: None,
-            shutdown_sender: sender,
-            accepting,
-            join: Some(join),
-        };
-        Ok((client, worker))
-    }
-
-    pub const fn queue_capacity() -> usize {
-        CONTROL_QUEUE_CAPACITY
-    }
-
-    /// Stop admission, drain/reject queued work, and join the owned thread.
+    /// Stop admission, reject queued work, and join the owned thread.
     pub fn shutdown(&mut self) -> Result<(), ControlWorkerError> {
-        self.shutdown_owned(Vec::new()).map(|_| ())
-    }
-
-    /// Stop admission, close each caller-owned Activity through the same
-    /// scope-validated service, drain queued requests, and join the worker.
-    pub fn shutdown_owned(
-        &mut self,
-        owned_activities: Vec<OwnedActivityLease>,
-    ) -> Result<ShutdownReport, ControlWorkerError> {
-        if owned_activities.len() > MAX_SHUTDOWN_ACTIVITIES {
-            return Err(ControlWorkerError::TooManyOwnedActivities);
-        }
         self.accepting.store(false, Ordering::Release);
         let Some(join) = self.join.take() else {
             return Err(ControlWorkerError::AlreadyShutdown);
         };
-        let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
-        if let Some(queue) = &self.queue
-            && queue.close().is_err()
-        {
-            return match join.join() {
-                Ok(()) => Err(ControlWorkerError::WorkerClosed),
-                Err(_) => Err(ControlWorkerError::JoinFailed),
-            };
+        // The worker reports a poisoned queue through its own result.
+        let _ = self.queue.close();
+        match join.join() {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(ControlWorkerError::WorkerClosed),
+            Err(_) => Err(ControlWorkerError::JoinFailed),
         }
-        if self
-            .shutdown_sender
-            .send(ForgeControlRequest::Shutdown {
-                owned_activities,
-                response: Some(ack_sender),
-            })
-            .is_err()
-        {
-            return match join.join() {
-                Ok(()) => Err(ControlWorkerError::WorkerClosed),
-                Err(_) => Err(ControlWorkerError::JoinFailed),
-            };
-        }
-        let Ok(report) = ack_receiver.recv() else {
-            return match join.join() {
-                Ok(()) => Err(ControlWorkerError::WorkerClosed),
-                Err(_) => Err(ControlWorkerError::JoinFailed),
-            };
-        };
-        join.join().map_err(|_| ControlWorkerError::JoinFailed)?;
-        Ok(report)
     }
 }
 
 impl Drop for ForgeControlWorker {
     fn drop(&mut self) {
-        self.accepting.store(false, Ordering::Release);
-        let Some(join) = self.join.take() else {
-            return;
-        };
-        // Drop cannot report a lifecycle error, but it must not detach a
-        // meaningful worker.  The bounded send and join provide best-effort
-        // structured shutdown while preserving ordinary Drop semantics.
-        if let Some(queue) = &self.queue {
-            let _ = queue.close();
-        }
-        let _ = self.shutdown_sender.send(ForgeControlRequest::Shutdown {
-            owned_activities: Vec::new(),
-            response: None,
-        });
-        let _ = join.join();
+        // Drop cannot report a lifecycle error, but it must not detach the thread.
+        let _ = self.shutdown();
     }
 }
 
-enum WorkerIngress {
-    General {
-        queue: QueueMailbox<ForgeControlRequest>,
-        shutdown_receiver: Receiver<ForgeControlRequest>,
-    },
-    ActivityLease(Receiver<ForgeControlRequest>),
-}
-
-struct WorkerRuntime {
-    control: ForgeControl,
-    ingress: WorkerIngress,
-    accepting: Arc<AtomicBool>,
-}
-
-impl WorkerRuntime {
-    fn run(self) {
-        let Self {
-            mut control,
-            ingress,
-            accepting,
-        } = self;
-        match ingress {
-            WorkerIngress::General {
-                queue,
-                shutdown_receiver,
-            } => {
-                run_general_worker(&mut control, &queue, &shutdown_receiver, &accepting);
-            }
-            WorkerIngress::ActivityLease(receiver) => {
-                run_activity_lease_worker(&control, &receiver, &accepting);
-            }
-        }
-        accepting.store(false, Ordering::Release);
-    }
-}
-
-/// Rejects admitted requests however the general worker thread ends. Clients
-/// share the mailbox, so a worker that stops on an error or a panic would
-/// otherwise leave them waiting for replies that never arrive.
-struct GeneralWorkerExit<'a> {
+/// Rejects admitted requests however the worker thread ends. Clients share
+/// the mailbox, so a worker that stops on an error or a panic would otherwise
+/// leave them waiting for replies that never arrive.
+struct WorkerExit<'a> {
     queue: &'a QueueMailbox<ForgeControlRequest>,
     accepting: &'a AtomicBool,
 }
 
-impl Drop for GeneralWorkerExit<'_> {
+impl Drop for WorkerExit<'_> {
     fn drop(&mut self) {
         self.accepting.store(false, Ordering::Release);
-        drain_queued_queue(self.queue);
+        for request in self.queue.close_and_take() {
+            request.reject();
+        }
     }
 }
 
-fn run_general_worker(
+fn run_worker(
     control: &mut ForgeControl,
     queue: &QueueMailbox<ForgeControlRequest>,
-    shutdown_receiver: &Receiver<ForgeControlRequest>,
     accepting: &AtomicBool,
-) {
-    let _exit = GeneralWorkerExit { queue, accepting };
-    loop {
-        if let Ok(request) = shutdown_receiver.try_recv() {
-            handle_shutdown_request(control, queue, request, accepting);
-            break;
-        }
-        match queue.wait_dequeue(queue_timestamp_micros()) {
-            Ok(QueueDequeue::Item { item, .. }) => {
-                dispatch_general_request(control, queue, item);
-                let _ = queue.finish_dispatch();
+) -> Result<(), QueueRuntimeError> {
+    let _exit = WorkerExit { queue, accepting };
+    while accepting.load(Ordering::Acquire) {
+        match queue.wait_dequeue(queue_timestamp_micros())? {
+            QueueDequeue::Item { item } => {
+                dispatch(control, item);
+                queue.finish_dispatch()?;
             }
-            Ok(QueueDequeue::Empty) => {}
-            Ok(QueueDequeue::Closed) => {
-                if let Ok(request) = shutdown_receiver.recv() {
-                    handle_shutdown_request(control, queue, request, accepting);
-                }
-                break;
-            }
-            Err(_) => break,
+            QueueDequeue::Empty => {}
+            QueueDequeue::Closed => break,
         }
     }
+    Ok(())
+}
+
+fn dispatch(control: &mut ForgeControl, request: ForgeControlRequest) {
+    // A failed send means the caller stopped waiting; its effect stays durable.
+    match request {
+        ForgeControlRequest::LocationList { response } => {
+            let _ = response.send(control.location_list());
+        }
+        ForgeControlRequest::LocationRemove {
+            id,
+            expected_revision,
+            response,
+        } => {
+            let result = runtime_timestamp_millis().and_then(|observed_at| {
+                control.location_remove(id, expected_revision, observed_at)
+            });
+            let _ = response.send(result);
+        }
+        ForgeControlRequest::RegisterLocation { request, response } => {
+            let _ = response.send(control.register_location(request));
+        }
+        ForgeControlRequest::RegisterWorkspace { request, response } => {
+            let _ = response.send(control.register_workspace(&request));
+        }
+        ForgeControlRequest::ProbeWorkspaceRegistration { locator, response } => {
+            let _ = response.send(control.probe_workspace_registration(&locator));
+        }
+        ForgeControlRequest::WorkspaceInventory {
+            location_id,
+            expected_revision,
+            response,
+        } => {
+            let _ = response
+                .send(control.registered_workspace_inventory(location_id, expected_revision));
+        }
+        ForgeControlRequest::ResolveWorkspace {
+            location_id,
+            expected_revision,
+            locator,
+            response,
+        } => {
+            let _ =
+                response.send(control.resolve_workspace(location_id, expected_revision, &locator));
+        }
+    }
+}
+
+fn runtime_timestamp_millis() -> Result<TimestampMillis, ControlError> {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| ControlError::with_source(ControlErrorCode::Internal, error))?;
+    let millis = i64::try_from(duration.as_millis())
+        .map_err(|error| ControlError::with_source(ControlErrorCode::Internal, error))?;
+    TimestampMillis::new(millis)
+        .map_err(|error| ControlError::with_source(ControlErrorCode::Internal, error))
+}
+
+fn queue_timestamp_micros() -> TimestampMicros {
+    let micros = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_micros());
+    TimestampMicros(u64::try_from(micros).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

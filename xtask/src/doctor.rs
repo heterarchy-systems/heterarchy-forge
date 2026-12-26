@@ -48,7 +48,6 @@ pub(super) fn doctor(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-const BACKEND_DOCTOR_SESSION_AUTHORITY: &str = "127.0.0.1:9101";
 const BACKEND_DOCTOR_BACKEND_ID: &str = "7b6c9d3e-1111-4222-8333-444455556666";
 const BACKEND_DOCTOR_ISSUER_ID: &str = "2c4f6a8b-1111-4222-8333-444455556667";
 const BACKEND_DOCTOR_DESTINATION_ID: &str = "5d7e9f0a-1111-4222-8333-444455556668";
@@ -57,7 +56,7 @@ const BACKEND_DOCTOR_POLL_BUDGET: Duration = Duration::from_secs(15);
 const BACKEND_DOCTOR_SHUTDOWN_BUDGET: Duration = Duration::from_secs(15);
 
 /// Doctor the headless backend product path exactly as operations run it:
-/// init-registry, serve on loopback with file-backed bearer secrets, prove
+/// init-registry, serve on loopback with a file-backed bearer secret, prove
 /// /healthz and /readyz over a real TCP connection, then prove bounded
 /// graceful SIGTERM shutdown. Every path stays inside the throwaway doctor
 /// sandbox; nothing here initializes or touches an operational registry.
@@ -170,28 +169,13 @@ fn supervise_doctor_serve(
     })
 }
 
-/// Compose the throwaway doctor secrets and strict backend config, and prove
-/// the two file secrets differ before anything is served.
+/// Write the throwaway doctor secret and the strict backend config.
 fn write_doctor_config(sandbox: &DoctorSandbox, port: u16) -> Result<PathBuf, String> {
     let api_secret = sandbox.root.join("secrets").join("api.secret");
-    let session_secret = sandbox.root.join("secrets").join("session.secret");
     fs::create_dir_all(sandbox.root.join("secrets"))
         .map_err(|error| format!("cannot create the backend doctor secrets directory: {error}"))?;
-    fs::write(
-        &api_secret,
-        format!("{}\n", doctor_secret(b"forge-doctor-api")),
-    )
-    .map_err(|error| format!("cannot write the backend doctor api secret: {error}"))?;
-    fs::write(
-        &session_secret,
-        format!("{}\n", doctor_secret(b"forge-doctor-session")),
-    )
-    .map_err(|error| format!("cannot write the backend doctor session secret: {error}"))?;
-    if fs::read(&api_secret)
-        .is_ok_and(|api| fs::read(&session_secret).is_ok_and(|session| api == session))
-    {
-        return Err("backend doctor api and session secrets must differ".to_owned());
-    }
+    fs::write(&api_secret, format!("{}\n", doctor_secret()))
+        .map_err(|error| format!("cannot write the backend doctor api secret: {error}"))?;
     let config_path = sandbox.root.join("forge-backend.json");
     let config = serde_json::json!({
         "listen": format!("127.0.0.1:{port}"),
@@ -200,8 +184,6 @@ fn write_doctor_config(sandbox: &DoctorSandbox, port: u16) -> Result<PathBuf, St
         "issuer_id": BACKEND_DOCTOR_ISSUER_ID,
         "destination_id": BACKEND_DOCTOR_DESTINATION_ID,
         "api_bearer_file": api_secret.display().to_string(),
-        "session_authority": BACKEND_DOCTOR_SESSION_AUTHORITY,
-        "session_bearer_file": session_secret.display().to_string(),
     });
     fs::write(
         &config_path,
@@ -450,9 +432,8 @@ fn http_body_matches(response: &str, expected: &str) -> bool {
         .is_some_and(|(head, body)| head.starts_with("HTTP/1.1 200") && body.trim() == expected)
 }
 
-fn doctor_secret(label: &[u8]) -> String {
+fn doctor_secret() -> String {
     let mut hasher = Sha256::new();
-    hasher.update(label);
     hasher.update(unique_suffix().to_le_bytes());
     hasher.update(std::process::id().to_le_bytes());
     hasher

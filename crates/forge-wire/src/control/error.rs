@@ -1,10 +1,6 @@
 use std::error::Error;
 use std::fmt;
 
-use forge_domain::{ActivityId, FileEntryKind, WriterLeaseId};
-
-const PROJECTION_RESYNC_REQUIRED_SUMMARY: &str = "the operational projection cannot continue from its durable source cursor and requires resynchronization";
-
 /// Stable machine-readable application-control error category.
 ///
 /// Detailed codes and their derived guidance are remote-safe. Underlying
@@ -15,62 +11,20 @@ const PROJECTION_RESYNC_REQUIRED_SUMMARY: &str = "the operational projection can
 #[repr(u16)]
 pub enum ControlErrorCode {
     InvalidInput = 1000,
-    AuthorizationRequired = 1004,
-    ToolUnavailable = 1006,
     LocationNotFound = 1001,
     LocationRevisionConflict = 1002,
     LocationUnavailable = 1003,
-    WorkspaceNotFound = 1100,
     WorkspaceNotInitialized = 1101,
     WorkspaceStateUnavailable = 1102,
     WorkspaceIdentityConflict = 1103,
     WorkspaceRevisionConflict = 1104,
     WorkspaceRootConflict = 1105,
     WorkspaceSchemaOutdated = 1106,
-    WorkspaceRemovalBlocked = 1108,
-    ActivityNotFound = 1200,
-    ActivityConflict = 1201,
-    ActivityLeaseConflict = 1202,
     PersistenceFailure = 1300,
     CommittedButUnconfirmed = 1301,
-    ProjectionResyncRequired = 1302,
     CapacityExceeded = 1400,
     WorkerClosed = 1401,
     WorkerShuttingDown = 1402,
-    FilePathDenied = 1501,
-    FileNotFound = 1502,
-    FileConflict = 1503,
-    FileCapacityExceeded = 1504,
-    /// A source operation expected a different filesystem object kind.
-    InvalidPathKind = 1509,
-    DiffNotFound = 1600,
-    DiffUnavailable = 1601,
-    GoalNotFound = 1850,
-    GoalConflict = 1851,
-    GoalCompletionBlocked = 1852,
-    GoalEvidenceConflict = 1853,
-    DagNotFound = 1860,
-    DagConflict = 1861,
-    RecoveryLeaseConflict = 1870,
-    WriterLeaseNotFound = 1880,
-    WriterLeaseConflict = 1881,
-    WriterLeaseRecoveryRequired = 1882,
-    AgentNotFound = 1890,
-    AgentConflict = 1891,
-    AgentFocusConflict = 1892,
-    AgentEvidenceConflict = 1893,
-    AgentDagPlanConflict = 1894,
-    AgentDagReplayConflict = 1895,
-    CoordinatorNotFound = 1896,
-    CoordinatorConflict = 1897,
-    AgentSessionNotFound = 1910,
-    AgentSessionClosed = 1911,
-    AgentSessionConflict = 1912,
-    AgentSessionUnresolved = 1913,
-    /// The configured external session authority did not answer. The affected
-    /// operation was not admitted and no durable effect exists; unrelated
-    /// reads stay available.
-    AgentSessionAuthorityUnavailable = 1914,
     Internal = 1900,
 }
 
@@ -79,58 +33,20 @@ impl ControlErrorCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidInput => "CONTROL_INVALID_INPUT",
-            Self::AuthorizationRequired => "CONTROL_AUTHORIZATION_REQUIRED",
-            Self::ToolUnavailable => "CONTROL_TOOL_UNAVAILABLE",
             Self::LocationNotFound => "CONTROL_LOCATION_NOT_FOUND",
             Self::LocationRevisionConflict => "CONTROL_LOCATION_REVISION_CONFLICT",
             Self::LocationUnavailable => "CONTROL_LOCATION_UNAVAILABLE",
-            Self::WorkspaceNotFound => "CONTROL_WORKSPACE_NOT_FOUND",
             Self::WorkspaceNotInitialized => "CONTROL_WORKSPACE_NOT_INITIALIZED",
             Self::WorkspaceStateUnavailable => "CONTROL_WORKSPACE_STATE_UNAVAILABLE",
             Self::WorkspaceIdentityConflict => "CONTROL_WORKSPACE_IDENTITY_CONFLICT",
             Self::WorkspaceRevisionConflict => "CONTROL_WORKSPACE_REVISION_CONFLICT",
             Self::WorkspaceRootConflict => "CONTROL_WORKSPACE_ROOT_CONFLICT",
             Self::WorkspaceSchemaOutdated => "CONTROL_WORKSPACE_SCHEMA_OUTDATED",
-            Self::WorkspaceRemovalBlocked => "CONTROL_WORKSPACE_REMOVAL_BLOCKED",
-            Self::ActivityNotFound => "CONTROL_ACTIVITY_NOT_FOUND",
-            Self::ActivityConflict => "CONTROL_ACTIVITY_CONFLICT",
-            Self::ActivityLeaseConflict => "CONTROL_ACTIVITY_LEASE_CONFLICT",
             Self::PersistenceFailure => "CONTROL_PERSISTENCE_FAILURE",
             Self::CommittedButUnconfirmed => "CONTROL_COMMITTED_BUT_UNCONFIRMED",
-            Self::ProjectionResyncRequired => "CONTROL_PROJECTION_RESYNC_REQUIRED",
             Self::CapacityExceeded => "CONTROL_CAPACITY_EXCEEDED",
             Self::WorkerClosed => "CONTROL_WORKER_CLOSED",
             Self::WorkerShuttingDown => "CONTROL_WORKER_SHUTTING_DOWN",
-            Self::FilePathDenied => "CONTROL_FILE_PATH_DENIED",
-            Self::FileNotFound => "CONTROL_FILE_NOT_FOUND",
-            Self::FileConflict => "CONTROL_FILE_CONFLICT",
-            Self::FileCapacityExceeded => "CONTROL_FILE_CAPACITY_EXCEEDED",
-            Self::InvalidPathKind => "CONTROL_INVALID_PATH_KIND",
-            Self::DiffNotFound => "CONTROL_DIFF_NOT_FOUND",
-            Self::DiffUnavailable => "CONTROL_DIFF_UNAVAILABLE",
-            Self::GoalNotFound => "CONTROL_GOAL_NOT_FOUND",
-            Self::GoalConflict => "CONTROL_GOAL_CONFLICT",
-            Self::GoalCompletionBlocked => "CONTROL_GOAL_COMPLETION_BLOCKED",
-            Self::GoalEvidenceConflict => "CONTROL_GOAL_EVIDENCE_CONFLICT",
-            Self::DagNotFound => "CONTROL_DAG_NOT_FOUND",
-            Self::DagConflict => "CONTROL_DAG_CONFLICT",
-            Self::RecoveryLeaseConflict => "CONTROL_RECOVERY_LEASE_CONFLICT",
-            Self::WriterLeaseNotFound => "CONTROL_WRITER_LEASE_NOT_FOUND",
-            Self::WriterLeaseConflict => "CONTROL_WRITER_LEASE_CONFLICT",
-            Self::WriterLeaseRecoveryRequired => "CONTROL_WRITER_LEASE_RECOVERY_REQUIRED",
-            Self::AgentNotFound => "CONTROL_AGENT_NOT_FOUND",
-            Self::AgentConflict => "CONTROL_AGENT_CONFLICT",
-            Self::AgentFocusConflict => "CONTROL_AGENT_FOCUS_CONFLICT",
-            Self::AgentEvidenceConflict => "CONTROL_AGENT_EVIDENCE_CONFLICT",
-            Self::AgentDagPlanConflict => "CONTROL_AGENT_DAG_PLAN_CONFLICT",
-            Self::AgentDagReplayConflict => "CONTROL_AGENT_DAG_REPLAY_CONFLICT",
-            Self::CoordinatorNotFound => "CONTROL_COORDINATOR_NOT_FOUND",
-            Self::CoordinatorConflict => "CONTROL_COORDINATOR_CONFLICT",
-            Self::AgentSessionNotFound => "CONTROL_AGENT_SESSION_NOT_FOUND",
-            Self::AgentSessionClosed => "CONTROL_AGENT_SESSION_CLOSED",
-            Self::AgentSessionConflict => "CONTROL_AGENT_SESSION_CONFLICT",
-            Self::AgentSessionUnresolved => "CONTROL_AGENT_SESSION_UNRESOLVED",
-            Self::AgentSessionAuthorityUnavailable => "CONTROL_AGENT_SESSION_AUTHORITY_UNAVAILABLE",
             Self::Internal => "CONTROL_INTERNAL",
         }
     }
@@ -140,75 +56,23 @@ impl ControlErrorCode {
     pub const fn summary(self) -> &'static str {
         match self {
             Self::InvalidInput => "control input was invalid",
-            Self::AuthorizationRequired => "authentication is required for this request",
-            Self::ToolUnavailable => "the requested tool is unavailable",
             Self::LocationNotFound => "the requested Location was not found",
             Self::LocationRevisionConflict => "the Location revision is stale",
             Self::LocationUnavailable => "the Location is unavailable",
-            Self::WorkspaceNotFound => "the requested Workspace was not found",
             Self::WorkspaceNotInitialized => "the Workspace state is not initialized",
             Self::WorkspaceStateUnavailable => "the Workspace state is unavailable",
             Self::WorkspaceIdentityConflict => "the durable Workspace identity conflicts",
             Self::WorkspaceRevisionConflict => "the Workspace revision is stale",
             Self::WorkspaceRootConflict => "the Workspace root no longer matches",
             Self::WorkspaceSchemaOutdated => "the Workspace schema is outdated and unsupported",
-            Self::WorkspaceRemovalBlocked => {
-                "durable work or a maintenance fence blocks state removal"
-            }
-            Self::ActivityNotFound => "the requested Activity was not found",
-            Self::ActivityConflict => "the Activity conflicts with durable state",
-            Self::ActivityLeaseConflict => "the Activity lease is unavailable",
             Self::PersistenceFailure => "durable persistence failed",
             Self::CommittedButUnconfirmed => {
                 "durable commit completed but could not be revalidated"
             }
-            Self::ProjectionResyncRequired => PROJECTION_RESYNC_REQUIRED_SUMMARY,
             Self::CapacityExceeded => "the control queue is at capacity",
             Self::WorkerClosed => "the control worker is closed",
             Self::WorkerShuttingDown => "the control worker is shutting down",
-            Self::FilePathDenied => "the requested file path is denied",
-            Self::FileNotFound => "the requested file was not found",
-            Self::FileConflict => "the requested file effect conflicts with current state",
-            Self::FileCapacityExceeded => "the requested file effect exceeds bounded capacity",
-            Self::InvalidPathKind => "the requested source path has an unexpected object kind",
-            Self::DiffNotFound => "the requested Diff Evidence was not found",
-            Self::DiffUnavailable => "the requested Diff Evidence is unavailable",
-            Self::GoalNotFound => "the requested Goal was not found",
-            Self::GoalConflict => "the Goal conflicts with durable state",
-            Self::GoalCompletionBlocked => "the Goal is blocked by required verification",
-            Self::GoalEvidenceConflict => "the Goal evidence association conflicts",
-            Self::DagNotFound => "the requested DAG revision or node was not found",
-            Self::DagConflict => "the DAG revision, head, node, or lineage conflicts",
-            Self::RecoveryLeaseConflict => {
-                "the recovery-maintenance lease conflicts with durable state"
-            }
-            Self::WriterLeaseNotFound => "the requested Writer Lease was not found",
-            Self::WriterLeaseConflict => "the Writer Lease conflicts with durable source authority",
-            Self::WriterLeaseRecoveryRequired => {
-                "the Writer Lease is expired or orphaned and requires explicit recovery"
-            }
-            Self::AgentNotFound => "the requested Agent instance was not found",
-            Self::AgentConflict => "the Agent instance conflicts with durable state",
-            Self::AgentFocusConflict => "the Agent focus conflicts with the current Goal or DAG",
-            Self::AgentEvidenceConflict => {
-                "the Agent public evidence reference conflicts with Workspace evidence"
-            }
-            Self::AgentDagPlanConflict => {
-                "the Agent DAG plan conflicts with the current Goal or DAG head"
-            }
-            Self::AgentDagReplayConflict => {
-                "the Agent DAG plan request conflicts with its replay ledger"
-            }
-            Self::CoordinatorNotFound => "the Activity planning Coordinator was not found",
-            Self::CoordinatorConflict => "the Activity planning Coordinator fence conflicts",
             Self::Internal => "the control service encountered an internal failure",
-            Self::AgentSessionNotFound => "the issued Agent session was not found",
-            Self::AgentSessionClosed => "the Agent session is closed",
-            Self::AgentSessionConflict => "the Agent session identity or principal conflicts",
-            Self::AgentSessionUnresolved => "the historical Agent needs explicit session adoption",
-            Self::AgentSessionAuthorityUnavailable => {
-                "the external Agent session authority is unavailable"
-            }
         }
     }
 }
@@ -217,19 +81,11 @@ impl ControlErrorCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlErrorCategory {
     InputValidation,
-    Authentication,
     WorkspaceState,
     RevisionConflict,
-    Lease,
     Capacity,
     RuntimeAvailability,
-    CapabilitySurface,
-    PathConfinement,
-    SourcePrecondition,
-    Evidence,
-    WorkState,
     RecoveryRequired,
-    Authority,
     Internal,
 }
 
@@ -237,19 +93,11 @@ impl ControlErrorCategory {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InputValidation => "input_validation",
-            Self::Authentication => "authentication",
             Self::WorkspaceState => "workspace_state",
             Self::RevisionConflict => "revision_conflict",
-            Self::Lease => "lease",
             Self::Capacity => "capacity",
             Self::RuntimeAvailability => "runtime_availability",
-            Self::CapabilitySurface => "capability_surface",
-            Self::PathConfinement => "path_confinement",
-            Self::SourcePrecondition => "source_precondition",
-            Self::Evidence => "evidence",
-            Self::WorkState => "work_state",
             Self::RecoveryRequired => "recovery_required",
-            Self::Authority => "authority",
             Self::Internal => "internal",
         }
     }
@@ -259,20 +107,10 @@ impl ControlErrorCategory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlRecoveryAction {
     CorrectInput,
-    Authenticate,
     WaitForCapacity,
-    ReduceRequest,
     Reconnect,
     RefreshWorkspace,
     InspectWorkspace,
-    RefreshWork,
-    ReadSource,
-    InspectActivity,
-    InspectLease,
-    InspectEvidence,
-    InspectSession,
-    InspectReplay,
-    RefreshCapabilities,
     ReadBack,
 }
 
@@ -280,20 +118,10 @@ impl ControlRecoveryAction {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::CorrectInput => "correct_input",
-            Self::Authenticate => "authenticate",
             Self::WaitForCapacity => "wait_for_capacity",
-            Self::ReduceRequest => "reduce_request",
             Self::Reconnect => "reconnect",
             Self::RefreshWorkspace => "refresh_workspace",
             Self::InspectWorkspace => "inspect_workspace",
-            Self::RefreshWork => "refresh_work",
-            Self::ReadSource => "read_source",
-            Self::InspectActivity => "inspect_activity",
-            Self::InspectLease => "inspect_lease",
-            Self::InspectEvidence => "inspect_evidence",
-            Self::InspectSession => "inspect_session",
-            Self::InspectReplay => "inspect_replay",
-            Self::RefreshCapabilities => "refresh_capabilities",
             Self::ReadBack => "read_back",
         }
     }
@@ -306,14 +134,8 @@ impl ControlRecoveryAction {
             Self::CorrectInput => {
                 "Correct the input within the current authorized scope; do not bypass validation."
             }
-            Self::Authenticate => {
-                "Authenticate the current connection through its normal supported login flow."
-            }
             Self::WaitForCapacity => {
                 "Wait for admission capacity and inspect current state before deciding on a new request."
-            }
-            Self::ReduceRequest => {
-                "Read current state and reduce the requested size or range; do not repeat the oversized request."
             }
             Self::Reconnect => {
                 "Reconnect to the control service and refresh the exact workspace and work state."
@@ -323,30 +145,6 @@ impl ControlRecoveryAction {
             }
             Self::InspectWorkspace => {
                 "Inspect the registered Workspace and supported migration or recovery path; do not delete or reinitialize state."
-            }
-            Self::RefreshWork => {
-                "Read the current Activity, Agent, Coordinator, Goal and DAG fences before issuing a newly validated request."
-            }
-            Self::ReadSource => {
-                "Read current source hashes and the durable mutation result before preparing a genuinely new edit."
-            }
-            Self::InspectActivity => {
-                "Read the predecessor Activity and its successor relation with the exact Activity IDs before retrying."
-            }
-            Self::InspectLease => {
-                "Inspect current lease ownership. Renew or recover only through the authorized lifecycle; do not take over live ownership."
-            }
-            Self::InspectEvidence => {
-                "Read the referenced evidence and its current work attribution before changing associations."
-            }
-            Self::InspectSession => {
-                "Resolve the issued session and binding. Adopt a legacy record only through an explicit authorized operation."
-            }
-            Self::InspectReplay => {
-                "Read the existing replay record; do not change request identity to disguise a conflicting retry."
-            }
-            Self::RefreshCapabilities => {
-                "Refresh the connector tool catalog and compare the server build and tool-set revision before choosing a supported operation."
             }
             Self::ReadBack => {
                 "Read back durable state and inspect recovery status before any further write; the previous outcome is not confirmed."
@@ -362,25 +160,12 @@ pub enum ControlOperationOutcome {
     CommittedButUnconfirmed,
 }
 
-/// Small, redacted, machine-readable context for an error. Paths and adapter
-/// text remain private; only bounded source counts and durable identities cross
-/// the control projection.
+/// Redacted, machine-readable context for an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlErrorDetails {
     None,
     /// Registration/upgrade may have changed state before its failing reply.
     WorkspaceRegistrationUnknown,
-    PathKind {
-        expected: FileEntryKind,
-        actual: FileEntryKind,
-    },
-    WriterLeaseConflict {
-        lease_id: WriterLeaseId,
-    },
-    ActivitySuccessorTarget {
-        predecessor_activity_id: ActivityId,
-        successor_activity_id: ActivityId,
-    },
 }
 
 impl ControlOperationOutcome {
@@ -396,113 +181,41 @@ impl ControlErrorCode {
     pub const fn category(self) -> ControlErrorCategory {
         match self {
             Self::InvalidInput => ControlErrorCategory::InputValidation,
-            Self::AuthorizationRequired => ControlErrorCategory::Authentication,
-            Self::ToolUnavailable => ControlErrorCategory::CapabilitySurface,
             Self::LocationNotFound
             | Self::LocationUnavailable
-            | Self::WorkspaceNotFound
             | Self::WorkspaceNotInitialized
             | Self::WorkspaceStateUnavailable
             | Self::WorkspaceIdentityConflict
             | Self::WorkspaceRootConflict
-            | Self::WorkspaceRemovalBlocked
             | Self::WorkspaceSchemaOutdated => ControlErrorCategory::WorkspaceState,
-            Self::LocationRevisionConflict
-            | Self::WorkspaceRevisionConflict
-            | Self::ActivityConflict
-            | Self::GoalConflict
-            | Self::DagConflict
-            | Self::AgentConflict
-            | Self::AgentFocusConflict
-            | Self::AgentDagPlanConflict
-            | Self::AgentDagReplayConflict
-            | Self::CoordinatorConflict => ControlErrorCategory::RevisionConflict,
-            Self::ActivityLeaseConflict
-            | Self::RecoveryLeaseConflict
-            | Self::WriterLeaseNotFound
-            | Self::WriterLeaseConflict => ControlErrorCategory::Lease,
-            Self::CapacityExceeded | Self::FileCapacityExceeded => ControlErrorCategory::Capacity,
+            Self::LocationRevisionConflict | Self::WorkspaceRevisionConflict => {
+                ControlErrorCategory::RevisionConflict
+            }
+            Self::CapacityExceeded => ControlErrorCategory::Capacity,
             Self::WorkerClosed | Self::WorkerShuttingDown => {
                 ControlErrorCategory::RuntimeAvailability
             }
-            Self::AgentSessionAuthorityUnavailable => ControlErrorCategory::RuntimeAvailability,
-            Self::FilePathDenied | Self::InvalidPathKind => ControlErrorCategory::PathConfinement,
-            Self::FileNotFound | Self::FileConflict => ControlErrorCategory::SourcePrecondition,
-            Self::DiffNotFound
-            | Self::DiffUnavailable
-            | Self::GoalEvidenceConflict
-            | Self::AgentEvidenceConflict => ControlErrorCategory::Evidence,
-            Self::ActivityNotFound
-            | Self::GoalNotFound
-            | Self::GoalCompletionBlocked
-            | Self::DagNotFound
-            | Self::AgentNotFound
-            | Self::CoordinatorNotFound => ControlErrorCategory::WorkState,
-            Self::PersistenceFailure
-            | Self::CommittedButUnconfirmed
-            | Self::ProjectionResyncRequired
-            | Self::WriterLeaseRecoveryRequired => ControlErrorCategory::RecoveryRequired,
-            Self::AgentSessionNotFound
-            | Self::AgentSessionClosed
-            | Self::AgentSessionConflict
-            | Self::AgentSessionUnresolved => ControlErrorCategory::Authority,
+            Self::PersistenceFailure | Self::CommittedButUnconfirmed => {
+                ControlErrorCategory::RecoveryRequired
+            }
             Self::Internal => ControlErrorCategory::Internal,
         }
     }
 
     pub const fn recovery_action(self) -> ControlRecoveryAction {
         match self {
-            Self::InvalidInput | Self::FilePathDenied | Self::InvalidPathKind => {
-                ControlRecoveryAction::CorrectInput
-            }
-            Self::AuthorizationRequired => ControlRecoveryAction::Authenticate,
-            Self::ToolUnavailable => ControlRecoveryAction::RefreshCapabilities,
+            Self::InvalidInput => ControlRecoveryAction::CorrectInput,
             Self::CapacityExceeded => ControlRecoveryAction::WaitForCapacity,
-            Self::FileCapacityExceeded => ControlRecoveryAction::ReduceRequest,
-            Self::WorkerClosed
-            | Self::WorkerShuttingDown
-            | Self::AgentSessionAuthorityUnavailable => ControlRecoveryAction::Reconnect,
+            Self::WorkerClosed | Self::WorkerShuttingDown => ControlRecoveryAction::Reconnect,
             Self::LocationNotFound
             | Self::LocationRevisionConflict
-            | Self::WorkspaceNotFound
             | Self::WorkspaceRevisionConflict => ControlRecoveryAction::RefreshWorkspace,
             Self::LocationUnavailable
             | Self::WorkspaceNotInitialized
             | Self::WorkspaceStateUnavailable
             | Self::WorkspaceIdentityConflict
             | Self::WorkspaceRootConflict
-            | Self::WorkspaceRemovalBlocked
             | Self::WorkspaceSchemaOutdated => ControlRecoveryAction::InspectWorkspace,
-            Self::ActivityNotFound
-            | Self::ActivityConflict
-            | Self::GoalNotFound
-            | Self::GoalConflict
-            | Self::GoalCompletionBlocked
-            | Self::DagNotFound
-            | Self::DagConflict
-            | Self::AgentNotFound
-            | Self::AgentConflict
-            | Self::AgentFocusConflict
-            | Self::AgentDagPlanConflict
-            | Self::CoordinatorNotFound
-            | Self::CoordinatorConflict => ControlRecoveryAction::RefreshWork,
-            Self::FileNotFound | Self::FileConflict => ControlRecoveryAction::ReadSource,
-            Self::ActivityLeaseConflict
-            | Self::RecoveryLeaseConflict
-            | Self::WriterLeaseNotFound
-            | Self::WriterLeaseConflict
-            | Self::WriterLeaseRecoveryRequired => ControlRecoveryAction::InspectLease,
-            Self::DiffNotFound
-            | Self::DiffUnavailable
-            | Self::GoalEvidenceConflict
-            | Self::AgentEvidenceConflict => ControlRecoveryAction::InspectEvidence,
-            Self::AgentSessionNotFound
-            | Self::AgentSessionClosed
-            | Self::AgentSessionConflict
-            | Self::AgentSessionUnresolved => ControlRecoveryAction::InspectSession,
-            Self::AgentDagReplayConflict | Self::ProjectionResyncRequired => {
-                ControlRecoveryAction::InspectReplay
-            }
             Self::PersistenceFailure | Self::CommittedButUnconfirmed | Self::Internal => {
                 ControlRecoveryAction::ReadBack
             }
@@ -582,12 +295,7 @@ impl ControlErrorView {
                 ControlErrorDetails::WorkspaceRegistrationUnknown => {
                     ControlRecoveryAction::ReadBack
                 }
-                ControlErrorDetails::ActivitySuccessorTarget { .. } => {
-                    ControlRecoveryAction::InspectActivity
-                }
-                ControlErrorDetails::None
-                | ControlErrorDetails::PathKind { .. }
-                | ControlErrorDetails::WriterLeaseConflict { .. } => self.code.recovery_action(),
+                ControlErrorDetails::None => self.code.recovery_action(),
             }
         }
     }

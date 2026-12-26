@@ -22,7 +22,7 @@ impl LiveTestHandles {
             std::env::temp_dir().join(format!("forge-live-handles-{label}-{}", Uuid::now_v7()));
         std::fs::create_dir_all(&root)?;
         let registry = GlobalRegistry::open(root.join("registry.sqlite3"))?;
-        let (client, worker) = ForgeControlWorker::start(ForgeControl::for_test(registry))?;
+        let (client, worker) = ForgeControlWorker::start(ForgeControl::new(registry))?;
         let handles = LiveRuntimeHandles {
             probe: Arc::new(client),
             runtime_instance: Uuid::now_v7(),

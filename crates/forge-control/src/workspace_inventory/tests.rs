@@ -8,7 +8,6 @@ use forge_domain::{
 };
 use forge_persistence::{GlobalRegistry, WorkspaceStore};
 use forge_workspace::{LocationService, WorkspaceStateLayout};
-use rusqlite::Connection;
 use uuid::Uuid;
 
 use super::*;
@@ -53,7 +52,7 @@ fn fixture(label: &str) -> Result<Fixture, Box<dyn std::error::Error>> {
         root,
         location_root,
         location_id,
-        control: ForgeControl::for_test(GlobalRegistry::open(&registry_path)?),
+        control: ForgeControl::new(GlobalRegistry::open(&registry_path)?),
     })
 }
 
@@ -110,96 +109,6 @@ fn inventory_returns_registered_child_and_skips_uninitialized_sibling()
     assert_eq!(workspace.id(), workspace_id);
     assert_eq!(display_name, "a-registered");
     assert!(!sibling.join(".heterarchy-forge").exists());
-    fixture.cleanup()
-}
-
-#[test]
-fn inventory_resolves_v68_workspace_read_only_before_normal_open_migrates_to_current()
--> Result<(), Box<dyn std::error::Error>> {
-    let fixture = fixture("v68-before-supervised-host-open")?;
-    let workspace_id = WorkspaceId::from_uuid(Uuid::from_u128(0x10_6801));
-    let workspace_root = fixture.location_root.join("legacy-v68");
-    establish_workspace(&fixture, "legacy-v68", workspace_id, fixture.location_id)?;
-    let layout = WorkspaceStateLayout::inspect_existing(&workspace_root)?
-        .ok_or("initialized Workspace layout missing")?;
-    let database_path = layout.database_path();
-    let legacy_fingerprint = layout.root_binding()?.legacy_fingerprint().into_bytes();
-    let old = Connection::open(&database_path)?;
-    old.pragma_update(None, "journal_mode", "DELETE")?;
-    crate::legacy_agent_fixture::remove_empty_evaluation_schema(&old)?;
-    old.execute_batch("DROP TABLE IF EXISTS workspace_root_binding;")?;
-    let updated = old.execute(
-        "UPDATE workspace SET root_fingerprint = ?1 WHERE singleton = 1",
-        rusqlite::params![legacy_fingerprint.as_slice()],
-    )?;
-    assert_eq!(updated, 1);
-    old.pragma_update(None, "user_version", 68_i64)?;
-    drop(old);
-
-    let inventory = fixture
-        .control
-        .registered_workspace_inventory(fixture.location_id, LocationRevision::INITIAL)?;
-    let scope = inventory
-        .entries()
-        .iter()
-        .find_map(|entry| match entry {
-            WorkspaceInventoryEntry::Registered {
-                scope, workspace, ..
-            } if workspace.id() == workspace_id => Some(scope.clone()),
-            _ => None,
-        })
-        .ok_or("schema v68 Workspace was not listed as registered")?;
-    let resolved = fixture.control.resolve_workspace(
-        fixture.location_id,
-        LocationRevision::INITIAL,
-        scope.locator(),
-    )?;
-    assert_eq!(resolved, scope);
-
-    let read_only = Connection::open(&database_path)?;
-    let version_before_open: i64 =
-        read_only.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let eval_table_before_open: bool = read_only.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_evaluation_source_state')",
-        [],
-        |row| row.get(0),
-    )?;
-    assert_eq!(version_before_open, 68);
-    assert!(
-        !eval_table_before_open,
-        "inventory and resolve must remain read-only"
-    );
-    drop(read_only);
-
-    let (opened_scope, migrated) = fixture.control.open_resolved_workspace(
-        resolved.locator().location_id(),
-        resolved.locator().expected_revision(),
-        resolved.locator(),
-    )?;
-    assert_eq!(opened_scope, resolved);
-    assert_eq!(
-        migrated.health()?.schema_version(),
-        forge_persistence::CURRENT_WORKSPACE_SCHEMA_VERSION
-    );
-    drop(migrated);
-
-    let current = Connection::open(&database_path)?;
-    let version_after_open: i64 =
-        current.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let eval_table_after_open: bool = current.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_evaluation_source_state')",
-        [],
-        |row| row.get(0),
-    )?;
-    assert_eq!(
-        version_after_open,
-        forge_persistence::CURRENT_WORKSPACE_SCHEMA_VERSION
-    );
-    assert!(
-        eval_table_after_open,
-        "normal open owns the v68 to current schema migration"
-    );
-    drop(current);
     fixture.cleanup()
 }
 

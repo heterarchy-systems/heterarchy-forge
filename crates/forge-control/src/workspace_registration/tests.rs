@@ -158,7 +158,7 @@ fn registration_store_failure_requires_readback_while_probe_failure_remains_read
     fs::write(layout.database_path(), b"invalid sqlite fixture")?;
     let before = fs::read(layout.database_path())?;
     let mut control =
-        ForgeControl::for_test(GlobalRegistry::open(fixture.root.join("registry.sqlite3"))?);
+        ForgeControl::new(GlobalRegistry::open(fixture.root.join("registry.sqlite3"))?);
     let probe_error = control
         .probe_workspace_registration(&fixture.request.locator)
         .err()

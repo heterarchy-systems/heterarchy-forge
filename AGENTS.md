@@ -2,16 +2,14 @@
 
 ## Current backend loading entrypoint
 
-Read `.agents/rust_dev_harness/BACKEND_PROFILE.md` before the framework-specific work below. The active target is the Rust backend; SSE uses Axum native Sse/Event/KeepAlive, while native Axum WebSocket is conditional on a real duplex requirement. The library profiles and procedures are materialized locally, with provenance in `.agents/rust_dev_harness/LIBRARY_SYNC.json`. Preserve existing runtime/identity/recovery contracts during migration.
+Read `.agents/rust_dev_harness/BACKEND_PROFILE.md` before the framework-specific work below. The library profiles and procedures are materialized locally, with provenance in `.agents/rust_dev_harness/LIBRARY_SYNC.json`.
 
 For the current user-authorized harness/docs task, ChatGPTtoCodex may perform exact project-scoped edits while the Heterarchy bridge is unavailable. This is not a Forge grant, does not authorize bypassing runtime effect checks, and must not be reported as a Forge ChangeSet or runtime verification.
 
 
-Heterarchy Forge is a **Rust-only** repository-work runtime. The product is a
-GUI-less pure backend: the Slint/`forge-ui`/`forge-desktop` surface is retired
-and the default build/run/package path is the headless HTTP backend host. The
-user-approved full Linux execution-backend migration remains in progress.
-Compilation alone does not establish Linux execution or deployment readiness.
+Heterarchy Forge is a **Rust-only** Workspace registry: a headless HTTP backend
+that lists, registers, removes and resolves Locations and Workspaces. It runs no
+commands and owns no Goal/DAG, lease, session or evidence state.
 
 ## Authority
 
@@ -39,11 +37,11 @@ Repository-local source and tests are the final implementation authority. The ha
 
 ## FORGE-local backend / realtime policy
 
-- Any work on the planned HTTP JSON backend, SSE/WebSocket, live event projection, reconnect/replay, connection admission, or backend transport cutover must additionally read `.agents/rust_dev_harness/harness/forge-backend/README.md`.
-- The accepted Forge target is **typed HTTP JSON application/control commands + resumable/coalesced SSE server→UI projection**. WebSocket is inactive unless a separately reviewed true-duplex session requires it.
-- Current durable Workspace/Activity/Goal/DAG/Agent/Verification and related persistence authority remains the replay/state source. A socket, SSE connection, WebSocket session, `broadcast` retention, or connection-local sequence must not become durable semantic authority.
+- Any work on the HTTP JSON backend, connection admission, or a new transport must additionally read `.agents/rust_dev_harness/harness/forge-backend/README.md`.
+- The transport is typed HTTP JSON commands. No SSE or WebSocket surface exists; adding one needs a separately reviewed requirement.
+- The Location registry and each Workspace's SQLite file are the durable authority. Connection-local state must not become durable semantic authority.
 - Forge continues to use `rusqlite`/SQLite. The reusable Axum SQLx material is reference-only and inactive for Forge unless an explicit architecture decision changes persistence authority.
-- A Harness/profile update does not authorize adding production network dependencies or claiming the planned backend is implemented. Product transport changes require normal source, security, lifecycle, migration-parity, and verification evidence.
+- A Harness/profile update does not authorize adding production network dependencies.
 - `harness/forge-backend/README.md` is repository-local Forge authority and must not be promoted into the reusable Alexandria manifest.
 
 ## Rust-only invariant
@@ -89,10 +87,10 @@ Routing rules:
 - Prefer `context_steward` for canonical/current context, `exploration_steward` for read-heavy mapping, `implementation_steward` for frozen-contract implementation, `integration_steward` only for stable cross-boundary wiring, and `verification_steward` for independent evidence.
 - `context_steward` and `exploration_steward` are read-only. `verification_steward` may create normal ephemeral build/test output but must not modify tracked production source, tests, fixtures, golden files, configuration, expected outputs, or acceptance criteria.
 - Parallelize only independent workstreams with explicit ownership and merge boundaries; overlapping writers on the same files or authority boundary are forbidden.
-- Forge remains the Goal/DAG, Writer Lease, source/worktree mutation, Approval/Execution, Diff/ChangeSet, Verification/Integration, and Evidence provenance authority. Never duplicate Activity/Goal/DAG merely to bypass a blocker.
+- Forge is the authority for Location and Workspace registration only.
 - Unknown mutation or execution outcome requires durable read-back before retry.
 - Treat Luna self-reports and verifier PASS as evidence claims; Astra Main performs final semantic acceptance.
-- Escalate architecture ambiguity, authority ambiguity, concurrency/race, recovery, persistence, security, unsafe/FFI, protocol semantics, cross-boundary lifecycle, tracker ownership, CAS/revision, Approval, Writer Lease, execution provenance, sandbox, or persistent-state ambiguity directly to Astra Main.
+- Escalate architecture ambiguity, authority ambiguity, concurrency/race, recovery, persistence, security, unsafe/FFI, protocol semantics, cross-boundary lifecycle, CAS/revision, or persistent-state ambiguity directly to Astra Main.
 
 @RTK.md
 

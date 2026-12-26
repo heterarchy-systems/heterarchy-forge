@@ -1,5 +1,4 @@
 //! Explicit Workspace establishment and read-only registration observation.
-//! The application owner is shared by native/Desktop and HTTP adapters.
 
 use forge_domain::{
     EstablishWorkspace, RegisteredWorkspace, TimestampMillis, WorkspaceId, WorkspaceRoot,
@@ -113,7 +112,7 @@ pub enum WorkspaceRegistrationError {
 
 /// Observe the current candidate and durable identity without creating state,
 /// changing Git excludes, upgrading a schema or migrating a database.
-pub fn probe_workspace_registration<R: LocationRepository>(
+pub(crate) fn probe_workspace_registration<R: LocationRepository>(
     service: &LocationService<R>,
     locator: &WorkspaceLocator,
 ) -> Result<WorkspaceRegistrationProbe, WorkspaceRegistrationError> {
@@ -154,7 +153,7 @@ pub fn probe_workspace_registration<R: LocationRepository>(
 
 /// Explicitly establish/open the selected physical root. A proposed identity
 /// applies only to a fresh database; an existing durable identity is retained.
-pub fn register_workspace<R: LocationRepository>(
+pub(crate) fn register_workspace<R: LocationRepository>(
     service: &mut LocationService<R>,
     request: &WorkspaceRegistrationRequest,
 ) -> Result<WorkspaceRegistrationOutcome, WorkspaceRegistrationError> {

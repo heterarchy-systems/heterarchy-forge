@@ -1,11 +1,7 @@
 # Forge standalone backend composition (development smoke environment).
 #
 # Scope: verify standalone startup, HTTP/JSON wiring, and dependency
-# isolation with the existing strict JSON config contract only — no mock
-# Orchestration is included. The session authority address below is
-# deliberately unreachable inside the container; readiness and every
-# issuer-only read stay healthy while session-bound ops would fail with the
-# typed DEPENDENCY_UNAVAILABLE code (fault-domain isolation proof).
+# isolation with the existing strict JSON config contract only.
 #
 # Loopback bind contract: BackendConfig rejects non-loopback binds (TLS/proxy
 # termination is a later lane decision), so the smoke driver talks to the

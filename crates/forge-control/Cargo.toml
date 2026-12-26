@@ -5,25 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
-[features]
-default = []
-test-support = ["forge-persistence/test-support"]
-
 [dependencies]
-blake3.workspace = true
 forge-domain = { path = "../forge-domain" }
 forge-persistence = { path = "../forge-persistence" }
 forge-wire = { path = "../forge-wire" }
 forge-workspace = { path = "../forge-workspace" }
 heterarchy-orchestration-policy.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-forge-control = { path = ".", features = ["test-support"] }
-forge-persistence = { path = "../forge-persistence", features = ["test-support"] }
 rusqlite.workspace = true
 
 [lints]

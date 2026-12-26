@@ -13,20 +13,12 @@ use uuid::Uuid;
 pub enum ErrorCode {
     ForgeUnavailable,
     AuthFailed,
-    WorkspaceConfinementDenied,
     WorkspaceRootConflict,
     WorkspaceIdentityConflict,
-    WorkspaceRemovalBlocked,
-    InvalidPathKind,
     StaleRevision,
-    LeaseConflict,
-    SourceConflict,
-    PlanningConflict,
-    ResyncRequired,
     UnknownOutcome,
     InvalidInput,
     CapacityExceeded,
-    DependencyUnavailable,
 }
 
 impl ErrorCode {
@@ -34,20 +26,12 @@ impl ErrorCode {
         match self {
             Self::ForgeUnavailable => "FORGE_UNAVAILABLE",
             Self::AuthFailed => "AUTH_FAILED",
-            Self::WorkspaceConfinementDenied => "WORKSPACE_CONFINEMENT_DENIED",
             Self::WorkspaceRootConflict => "WORKSPACE_ROOT_CONFLICT",
             Self::WorkspaceIdentityConflict => "WORKSPACE_IDENTITY_CONFLICT",
-            Self::WorkspaceRemovalBlocked => "WORKSPACE_REMOVAL_BLOCKED",
-            Self::InvalidPathKind => "INVALID_PATH_KIND",
             Self::StaleRevision => "STALE_REVISION",
-            Self::LeaseConflict => "LEASE_CONFLICT",
-            Self::SourceConflict => "SOURCE_CONFLICT",
-            Self::PlanningConflict => "PLANNING_CONFLICT",
-            Self::ResyncRequired => "RESYNC_REQUIRED",
             Self::UnknownOutcome => "UNKNOWN_OUTCOME",
             Self::InvalidInput => "INVALID_INPUT",
             Self::CapacityExceeded => "CAPACITY_EXCEEDED",
-            Self::DependencyUnavailable => "DEPENDENCY_UNAVAILABLE",
         }
     }
 }
@@ -77,158 +61,26 @@ pub struct ForgeError {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReadbackHint {
-    AgentOperationsFreeze {
-        workspace_id: Uuid,
-        migration_id: Uuid,
-        destination_id: Uuid,
-        operation: AgentOperationsFreezeReadbackOperation,
-        expected_revision: Option<u64>,
-        observed_at_ms: i64,
-    },
-    LocationState {
-        location_id: Uuid,
-        expected_revision: i64,
-        desired_state: String,
-    },
     LocationRemoval {
         location_id: Uuid,
         expected_revision: i64,
         mode: LocationRemovalReadbackMode,
+        /// Always null: kept so the published hint shape does not change.
         expected_root_fingerprint: Option<String>,
-        expected_state: Option<LocationRemovalReadbackState>,
-    },
-    ActivityBootstrap {
-        workspace_id: Uuid,
-        activity_id: Uuid,
-        runtime_instance_id: Uuid,
-    },
-    ActivityLeaseBatch {
-        workspace_id: Uuid,
-        operation: ActivityLeaseReadbackOperation,
-        leases: Vec<ActivityLeaseReadbackKey>,
-    },
-    AgentDelegation {
-        workspace_id: Uuid,
-        migration_id: Uuid,
-        destination_id: Uuid,
-        expected_freeze_revision: u64,
-        manifest_digest: String,
-    },
-    AgentBindingReservation {
-        workspace_id: Uuid,
-        destination_id: Uuid,
-        request_id: Uuid,
-        session_id: Uuid,
-    },
-    AgentBindingActivation {
-        workspace_id: Uuid,
-        destination_id: Uuid,
-        request_id: Uuid,
-        session_id: Uuid,
-    },
-    AgentBindingRejection {
-        workspace_id: Uuid,
-        destination_id: Uuid,
-        request_id: Uuid,
-        request_digest: String,
-        session_id: Uuid,
-    },
-    AgentDepartureReconciliation {
-        workspace_id: Uuid,
-        destination_id: Uuid,
-        request_id: Uuid,
-        session_id: Uuid,
-    },
-    ActivityLifecycle {
-        workspace_id: Uuid,
-        activity_id: Uuid,
-        runtime_instance_id: Uuid,
-        expected_lease_revision: i64,
+        /// Always null: kept so the published hint shape does not change.
+        expected_state: Option<String>,
     },
     WorkspaceRegistration {
         locator: String,
         proposed_workspace_id: Uuid,
         expected_root_fingerprint: String,
     },
-    GoalMutation {
-        workspace_id: Uuid,
-        activity_id: Uuid,
-        goal_id: Uuid,
-        mutation_request_id: Uuid,
-        request_digest: String,
-    },
-    DagPlan {
-        workspace_id: Uuid,
-        activity_id: Uuid,
-        goal_id: Uuid,
-        plan_request_id: Uuid,
-        draft_digest: String,
-    },
-    WriterLease {
-        writer_lease_id: Uuid,
-    },
-    DagRunWorkspace {
-        workspace_id: Uuid,
-        dag_run_id: Uuid,
-        member_id: Uuid,
-    },
-    DagRunCandidateAdmission {
-        workspace_id: Uuid,
-        dag_run_id: Uuid,
-        member_id: Uuid,
-        admission_id: Uuid,
-    },
-    DagRunCandidateSettlement {
-        workspace_id: Uuid,
-        dag_run_id: Uuid,
-        member_id: Uuid,
-        settlement_id: Uuid,
-    },
-    DagRunSettlement {
-        workspace_id: Uuid,
-        dag_run_id: Uuid,
-        settlement_id: Uuid,
-    },
-}
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentOperationsFreezeReadbackOperation {
-    Freeze,
-    Release,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum LocationRemovalReadbackMode {
     ListOnly,
-    DeleteState,
-    PurgeMissing,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum LocationRemovalReadbackState {
-    Absent,
-    Uninitialized,
-    Workspace {
-        workspace_id: Uuid,
-        workspace_revision: i64,
-    },
-}
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ActivityLeaseReadbackOperation {
-    Renew,
-    Release,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-pub struct ActivityLeaseReadbackKey {
-    pub activity_id: Uuid,
-    pub runtime_instance_id: Uuid,
-    pub expected_lease_revision: i64,
 }
 
 impl ForgeError {
@@ -261,7 +113,7 @@ impl ForgeError {
         )
     }
 
-    /// Typed authentication failure (bearer or session proof). Fail-closed.
+    /// Typed bearer authentication failure. Fail-closed.
     pub fn auth_failed() -> Self {
         Self::new(
             ErrorCode::AuthFailed,
@@ -302,19 +154,6 @@ impl ForgeError {
         error
     }
 
-    /// Typed resync rejection for event cursors behind the retention floor.
-    pub fn resync_required(message: impl Into<String>) -> Self {
-        let mut error = Self::new(
-            ErrorCode::ResyncRequired,
-            message,
-            "resync_required",
-            false,
-            "resync",
-        );
-        "apply a fresh snapshot and replay from its watermark".clone_into(&mut error.recovery_hint);
-        error
-    }
-
     /// Unknown or unmapped internal failure; never a panic, never details.
     pub fn internal() -> Self {
         Self::new(
@@ -326,23 +165,6 @@ impl ForgeError {
         )
     }
 
-    /// Typed external-dependency unavailability: the affected operation was
-    /// not admitted, no durable effect exists, and the same request may be
-    /// retried once the dependency recovers. Unrelated reads stay available.
-    pub fn dependency_unavailable() -> Self {
-        let mut error = Self::new(
-            ErrorCode::DependencyUnavailable,
-            "the required external session authority is unavailable",
-            "dependency_unavailable",
-            true,
-            "retry_when_available",
-        );
-        error.recovery_hint = "the configured session authority did not respond; \
-                               retry after it recovers; no durable effect was committed"
-            .into();
-        error
-    }
-
     /// Map one live control error view into the typed envelope table.
     pub fn from_control_view(view: &ControlErrorView) -> Self {
         if matches!(
@@ -351,40 +173,13 @@ impl ForgeError {
         ) {
             return Self::unknown_outcome(None);
         }
-        // The remote session authority being unreachable is a distinct fault
-        // domain: retryable, no-effect, and never collapsed into generic
-        // FORGE_UNAVAILABLE.
-        if view.code() == forge_control::ControlErrorCode::AgentSessionAuthorityUnavailable {
-            return Self::dependency_unavailable();
-        }
         let code = match view.code() {
-            ControlErrorCode::WorkspaceRemovalBlocked => ErrorCode::WorkspaceRemovalBlocked,
             ControlErrorCode::InvalidInput => ErrorCode::InvalidInput,
-            ControlErrorCode::FilePathDenied => ErrorCode::WorkspaceConfinementDenied,
             ControlErrorCode::WorkspaceRootConflict => ErrorCode::WorkspaceRootConflict,
             ControlErrorCode::WorkspaceIdentityConflict => ErrorCode::WorkspaceIdentityConflict,
-            ControlErrorCode::InvalidPathKind => ErrorCode::InvalidPathKind,
             ControlErrorCode::LocationRevisionConflict
             | ControlErrorCode::WorkspaceRevisionConflict => ErrorCode::StaleRevision,
-            ControlErrorCode::AuthorizationRequired => ErrorCode::AuthFailed,
-            ControlErrorCode::ActivityLeaseConflict
-            | ControlErrorCode::WriterLeaseNotFound
-            | ControlErrorCode::WriterLeaseConflict
-            | ControlErrorCode::WriterLeaseRecoveryRequired
-            | ControlErrorCode::RecoveryLeaseConflict => ErrorCode::LeaseConflict,
-            ControlErrorCode::FileConflict => ErrorCode::SourceConflict,
-            ControlErrorCode::GoalConflict
-            | ControlErrorCode::GoalNotFound
-            | ControlErrorCode::GoalCompletionBlocked
-            | ControlErrorCode::GoalEvidenceConflict
-            | ControlErrorCode::AgentDagPlanConflict
-            | ControlErrorCode::AgentDagReplayConflict
-            | ControlErrorCode::CoordinatorNotFound
-            | ControlErrorCode::CoordinatorConflict => ErrorCode::PlanningConflict,
-            ControlErrorCode::ProjectionResyncRequired => ErrorCode::ResyncRequired,
-            ControlErrorCode::CapacityExceeded | ControlErrorCode::FileCapacityExceeded => {
-                ErrorCode::CapacityExceeded
-            }
+            ControlErrorCode::CapacityExceeded => ErrorCode::CapacityExceeded,
             ControlErrorCode::CommittedButUnconfirmed => ErrorCode::UnknownOutcome,
             // Every remaining control family lands on the unavailable bucket
             // with the control category preserved as the coarse reason.
@@ -438,14 +233,6 @@ impl ForgeError {
         &self.message
     }
 
-    pub fn category(&self) -> &str {
-        &self.category
-    }
-
-    pub fn recovery_action(&self) -> &str {
-        &self.recovery_action
-    }
-
     pub fn readback(&self) -> Option<&ReadbackHint> {
         self.readback.as_deref()
     }
@@ -464,54 +251,3 @@ impl std::fmt::Display for ForgeError {
 }
 
 impl std::error::Error for ForgeError {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn source_rejections_preserve_identity_through_the_http_code_contract() {
-        for (source, expected) in [
-            (
-                ControlErrorCode::FilePathDenied,
-                ErrorCode::WorkspaceConfinementDenied,
-            ),
-            (
-                ControlErrorCode::InvalidPathKind,
-                ErrorCode::InvalidPathKind,
-            ),
-        ] {
-            let view = ControlErrorView::from_service(source, false);
-            let mapped = ForgeError::from_control_view(&view);
-            assert_eq!(mapped.code(), expected);
-            assert_eq!(mapped.message(), view.summary());
-            assert_eq!(mapped.category(), "path_confinement");
-            assert!(!mapped.retryable());
-            assert_eq!(
-                crate::client::ForgeHttpServiceCode::from_wire_code(mapped.code().as_str())
-                    .as_str(),
-                expected.as_str()
-            );
-        }
-    }
-
-    #[test]
-    fn session_authority_unavailability_is_a_distinct_retryable_no_effect_code() {
-        let view = ControlErrorView::from_service(
-            ControlErrorCode::AgentSessionAuthorityUnavailable,
-            false,
-        );
-        let mapped = ForgeError::from_control_view(&view);
-        assert_eq!(mapped.code(), ErrorCode::DependencyUnavailable);
-        assert_eq!(mapped.category(), "dependency_unavailable");
-        assert!(mapped.retryable(), "the operation never started");
-        assert_eq!(mapped.recovery_action(), "retry_when_available");
-        assert!(mapped.readback().is_none());
-        // Session-identity failures keep their distinct non-retryable codes.
-        let conflict = ForgeError::from_control_view(&ControlErrorView::from_service(
-            ControlErrorCode::AgentSessionConflict,
-            false,
-        ));
-        assert_eq!(conflict.code(), ErrorCode::ForgeUnavailable);
-    }
-}

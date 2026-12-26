@@ -28,20 +28,13 @@ log() { printf '[forge-smoke] %s\n' "$*"; }
 
 generate_secrets() {
     mkdir -p "$SECRETS_DIR"
-    if [ ! -s "$SECRETS_DIR/api.secret" ] || [ ! -s "$SECRETS_DIR/session.secret" ]; then
-        log "generating throwaway smoke bearer secrets"
+    if [ ! -s "$SECRETS_DIR/api.secret" ]; then
+        log "generating a throwaway smoke bearer secret"
         # Bounded head feed: an unbounded /dev/urandom pipe would SIGPIPE the
         # producer and, under pipefail, abort the script.
         LC_ALL=C head -c 256 /dev/urandom | LC_ALL=C tr -cd 'a-f0-9' | head -c 48 \
             > "$SECRETS_DIR/api.secret"
         printf '\n' >> "$SECRETS_DIR/api.secret"
-        LC_ALL=C head -c 256 /dev/urandom | LC_ALL=C tr -cd 'a-f0-9' | head -c 48 \
-            > "$SECRETS_DIR/session.secret"
-        printf '\n' >> "$SECRETS_DIR/session.secret"
-    fi
-    if cmp -s "$SECRETS_DIR/api.secret" "$SECRETS_DIR/session.secret"; then
-        log "api and session secrets must differ"
-        exit 1
     fi
 }
 

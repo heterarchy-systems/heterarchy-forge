@@ -1,9 +1,8 @@
-//! Lightweight pure DTO, wire protocol, and bounded HTTP client crate for Heterarchy Forge.
+//! Request, error and configuration types shared between Forge and
+//! Orchestration.
 //!
-//! This crate intentionally excludes `rusqlite`, `axum`, `rustix`, and all
-//! local filesystem/process/control-worker crates so external services such as
-//! `heterarchy-orchestration` can share exact Forge contracts and call Forge
-//! over HTTP without pulling in Forge's local execution or persistence stack.
+//! This crate must stay free of `rusqlite`, `axum` and the local filesystem
+//! crates: Orchestration builds against it by path.
 
 #![forbid(unsafe_code)]
 
@@ -14,36 +13,17 @@ pub mod control;
 pub mod locator;
 pub mod ops;
 pub mod persistence;
-pub mod session_protocol;
 
-// Core transport auth & bounds
 pub use auth::IssuerAuth;
+pub use client::{ForgeHttpClientConfigError, ForgeHttpClientError, ForgeHttpServiceCode};
 pub use config::{FORGE_API_VERSION, MAX_BODY_BYTES};
-
-// Bounded HTTP client
-pub use client::{
-    ForgeHttpClient, ForgeHttpClientConfigError, ForgeHttpClientError, ForgeHttpMutationError,
-    ForgeHttpMutationRequest, ForgeHttpServiceCode, MAX_CLIENT_RESPONSE_BYTES,
-};
-
-// Workspace locator DTOs
-pub use locator::{WorkspaceCandidateKey, WorkspaceLocator, WorkspaceLocatorError};
-
-// Pure control DTOs & ports
 pub use control::{
-    AgentAssignmentMutation, AgentOperationsFreezeReadRequest, AgentOperationsFreezeReleaseRequest,
-    AgentSessionAuthority, AgentSessionAuthorityFailure, AgentSessionResolveRequest, ControlError,
-    ControlErrorCategory, ControlErrorCode, ControlErrorDetails, ControlErrorView,
-    ControlOperationOutcome, ControlRecoveryAction, DagRunCandidateAdmissionGetRequest,
-    DagRunCandidateAdmissionRequest, DagRunCandidateSettleRequest,
-    DagRunCandidateSettlementGetRequest, DagRunConvergeRequest, DagRunConvergenceCandidate,
-    DagRunMemberCaptureRequest, DagRunPurgeRequest, DagRunSettleRequest,
-    DagRunSettlementGetRequest, DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
-    EffectFactOutboxReadRequest, MAX_DAG_RUN_CONVERGENCE_CANDIDATES, MAX_WORKSPACE_CATALOG_ENTRIES,
+    ControlError, ControlErrorCategory, ControlErrorCode, ControlErrorDetails, ControlErrorView,
+    ControlOperationOutcome, ControlRecoveryAction, MAX_WORKSPACE_CATALOG_ENTRIES,
     ResolvedWorkspaceScope,
 };
-
-// Pure persistence witness/receipt/effect-fact/export DTOs & codecs
+pub use locator::{WorkspaceCandidateKey, WorkspaceLocator, WorkspaceLocatorError};
+pub use ops::{CommandOp, LocatorDto, ScopeDto, WireDecodeError};
 pub use persistence::{
     AgentAssignmentOfferSealAuthority, AgentAssignmentOfferSealSnapshot, AgentBindingActivation,
     AgentBindingActivationRequest, AgentBindingActivationValidationError,
@@ -61,22 +41,4 @@ pub use persistence::{
     DagRunSettledOutboxEntry, DagSettledEffectFact, DagSettledEffectFactParts, EffectFact,
     EffectFactOutboxEntry, EffectFactValidationError, EffectFactVerificationEvidence,
     ExecutionTerminalEffectFact, MAX_DAG_RUN_SETTLED_QUERY_LIMIT,
-};
-
-// Pure ops DTOs & assignment mutate parser
-
-pub use ops::dag_run::{
-    DagRunCandidateAdmissionGetWire, DagRunCandidateAdmissionReceiptWire,
-    DagRunCandidateSettlementGetWire, DagRunCandidateSettlementPathReceiptWire,
-    DagRunCandidateSettlementPathStateWire, DagRunCandidateSettlementReceiptWire,
-    DagRunConvergenceCandidateDto, DagRunConvergenceOutcomeWire, DagRunMemberOutputWire,
-    DagRunPurgeWire, DagRunScopedRepositoryWire, DagRunScopedSourceWire, DagRunSettleWire,
-    DagRunSettledOutboxEntryWire, DagRunSettlementGetWire, DagRunSettlementReceiptWire,
-    DagRunWorkspaceGetWire, DagRunWorkspaceModeWire, DagRunWorkspaceReceiptWire,
-    SettlementJournalStateWire,
-};
-pub use ops::{
-    CommandOp, LocatorDto, PrincipalDto, ScopeDto, SessionActorDto, WireDecodeError,
-    decode_principal, decode_scope, encode_principal, encode_principal_json,
-    parse_agent_assignment_mutate_payload,
 };

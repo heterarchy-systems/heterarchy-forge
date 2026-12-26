@@ -1,48 +1,25 @@
-//! Location topology and Workspace observability ops.
-//!
-//! All of them are issuer-only: the remote session authority is never consulted
-//! and no Orchestration policy is interpreted here.
+//! Location registration and Workspace probe, registration and inventory.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use forge_control::WorkspaceDoctorRequest;
-use forge_control::{
-    ForgeControlClient, RegisterLocationRequest, ResolvedWorkspaceScope,
-    WorkspaceDoctorAggregateOutcome as Outcome,
-    WorkspaceDoctorObservationConsistency as Consistency,
-};
-use forge_domain::{LocationId, LocationState, SetLocationState};
-use forge_workspace::GitLocalStateDoctor as GitState;
+use forge_control::{ForgeControlClient, RegisterLocationRequest};
+use forge_domain::LocationId;
 
-use crate::error::ForgeError;
+use crate::error::{ForgeError, ReadbackHint};
 
-use super::{Command, ParseResult, ScopeDto, decode_scope, decode_timestamp};
+use super::{Command, ParseResult, decode_location_revision, decode_timestamp};
 
 pub(super) fn workspace_registration_readback_hint(
     request: &forge_control::WorkspaceRegistrationRequest,
-) -> crate::error::ReadbackHint {
-    crate::error::ReadbackHint::WorkspaceRegistration {
+) -> ReadbackHint {
+    ReadbackHint::WorkspaceRegistration {
         locator: request.locator().encode(),
         proposed_workspace_id: request.proposed_workspace_id().into_uuid(),
         expected_root_fingerprint: super::encode_hex(
             request.expected_root_fingerprint().as_bytes(),
         ),
-    }
-}
-
-pub(super) fn location_state_readback_hint(
-    request: &SetLocationState,
-) -> crate::error::ReadbackHint {
-    crate::error::ReadbackHint::LocationState {
-        location_id: request.id().into_uuid(),
-        expected_revision: request.expected_revision().get(),
-        desired_state: match request.state() {
-            LocationState::Enabled => "enabled",
-            LocationState::Disabled => "disabled",
-        }
-        .to_owned(),
     }
 }
 
@@ -57,8 +34,7 @@ pub(super) fn parse_workspace_inventory(request_id: Uuid, payload: &Value) -> Pa
     Ok(Command::WorkspaceInventory {
         request_id,
         location_id: LocationId::from_uuid(body.location_id),
-        expected_revision: forge_domain::LocationRevision::new(body.expected_revision)
-            .map_err(|_| ForgeError::invalid_input("Location revision is invalid"))?,
+        expected_revision: decode_location_revision(body.expected_revision)?,
     })
 }
 
@@ -68,7 +44,7 @@ pub(super) fn execute_workspace_inventory(
     expected_revision: forge_domain::LocationRevision,
 ) -> Result<Value, ForgeError> {
     let inventory = client
-        .registered_workspace_inventory(location_id, expected_revision)
+        .workspace_inventory(location_id, expected_revision)
         .map_err(|error| ForgeError::from_control_client_error(&error))?;
     let entries = inventory.entries().iter().map(|entry| match entry {
         forge_control::WorkspaceInventoryEntry::Registered { scope, workspace, display_name } => json!({
@@ -112,7 +88,7 @@ pub(super) fn parse_workspace_register(request_id: Uuid, payload: &Value) -> Par
     .map_err(|_| ForgeError::invalid_input("proposed Workspace identity is invalid"))?;
     Ok(Command::WorkspaceRegister {
         request_id,
-        request: Box::new(request),
+        request,
     })
 }
 
@@ -204,9 +180,7 @@ const fn registration_reason(reason: forge_control::WorkspaceRevalidationReason)
     }
 }
 
-pub(super) fn parse_location_register_payload(
-    payload: &Value,
-) -> Result<RegisterLocationRequest, ForgeError> {
+pub(super) fn parse_location_register(request_id: Uuid, payload: &Value) -> ParseResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Body {
@@ -222,56 +196,14 @@ pub(super) fn parse_location_register_payload(
     if !std::path::Path::new(body.path.as_str()).is_absolute() {
         return Err(ForgeError::invalid_input("location path must be absolute"));
     }
-    Ok(RegisterLocationRequest {
-        id: LocationId::from_uuid(body.location_id),
-        name: body.name,
-        selected_path: std::path::PathBuf::from(body.path),
-        observed_at: decode_timestamp(body.observed_at_ms)?,
-    })
-}
-
-pub(super) fn parse_location_state_payload(
-    payload: &Value,
-) -> Result<SetLocationState, ForgeError> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        location_id: Uuid,
-        expected_revision: i64,
-        state: LocationStateDto,
-        observed_at_ms: i64,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    enum LocationStateDto {
-        Enabled,
-        Disabled,
-    }
-    let body: Body = super::parse_body(payload, "location.state payload is invalid")?;
-    let expected_revision = forge_domain::LocationRevision::new(body.expected_revision)
-        .map_err(|_| ForgeError::invalid_input("location revision is invalid"))?;
-    let state = match body.state {
-        LocationStateDto::Enabled => LocationState::Enabled,
-        LocationStateDto::Disabled => LocationState::Disabled,
-    };
-    Ok(SetLocationState::new(
-        LocationId::from_uuid(body.location_id),
-        expected_revision,
-        state,
-        decode_timestamp(body.observed_at_ms)?,
-    ))
-}
-
-pub(super) fn parse_workspace_doctor(request_id: Uuid, payload: &Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-    }
-    let body: Body = super::parse_body(payload, "workspace.doctor payload is invalid")?;
-    Ok(Command::WorkspaceDoctor {
+    Ok(Command::LocationRegister {
         request_id,
-        scope: decode_scope(&body.scope)?,
+        request: RegisterLocationRequest {
+            id: LocationId::from_uuid(body.location_id),
+            name: body.name,
+            selected_path: std::path::PathBuf::from(body.path),
+            observed_at: decode_timestamp(body.observed_at_ms)?,
+        },
     })
 }
 
@@ -281,67 +213,6 @@ pub(super) fn execute_location_register(
 ) -> Result<Value, ForgeError> {
     let location = client
         .register_location(request)
-        .map_err(|error| super::forge_error_of_client(&error))?;
-    Ok(location_json(&location))
-}
-
-pub(super) fn execute_location_state(
-    client: &ForgeControlClient,
-    command: SetLocationState,
-) -> Result<Value, ForgeError> {
-    let location = client
-        .set_location_state(command)
-        .map_err(|error| super::forge_error_of_client(&error))?;
-    Ok(location_json(&location))
-}
-
-fn location_json(location: &forge_domain::RegisteredLocation) -> Value {
-    json!({
-        "location_id": location.id().into_uuid(),
-        "display_name": location.name().as_str(),
-        "revision": location.revision().get(),
-        "state": match location.state() {
-            LocationState::Enabled => "enabled",
-            LocationState::Disabled => "disabled",
-        },
-    })
-}
-
-pub(super) fn execute_workspace_doctor(
-    client: &ForgeControlClient,
-    scope: ResolvedWorkspaceScope,
-) -> Result<Value, ForgeError> {
-    let result = client
-        .workspace_doctor(WorkspaceDoctorRequest { scope })
-        .map_err(|error| super::forge_error_of_client(&error))?;
-    let report = result.report();
-    let diffs = result.diff_artifacts();
-    Ok(json!({
-        "outcome": match result.outcome() {
-            Outcome::Healthy => "healthy",
-            Outcome::RecoveryRequired => "recovery_required",
-            Outcome::Damaged => "damaged",
-            Outcome::Incomplete => "incomplete",
-        },
-        "observation_consistency": match result.observation_consistency() {
-            Consistency::Stable => "stable",
-            Consistency::Changed => "changed",
-        },
-        "git_local_state": match result.git_local_state() {
-            GitState::NotGitRepository => "not_git_repository",
-            GitState::Verified => "verified",
-            GitState::MissingLocalExclude => "missing_local_exclude",
-            GitState::TrackedStateConflict => "tracked_state_conflict",
-            GitState::StateVisibleToGit => "state_visible_to_git",
-            GitState::Unavailable => "unavailable",
-        },
-        "report": {
-            "damaged": report.is_damaged(),
-            "requires_recovery": report.requires_recovery(),
-        },
-        "diff_artifacts": {
-            "finding_count": diffs.findings().len(),
-            "complete": diffs.is_complete(),
-        },
-    }))
+        .map_err(|error| ForgeError::from_control_client_error(&error))?;
+    Ok(super::location_json(&location))
 }

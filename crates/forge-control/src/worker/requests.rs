@@ -1,216 +1,46 @@
-use super::{
-    ActivityBootstrap, ActivityCoordinatorActor, ActivityId, ActivityLeaseOperation,
-    ActivityLeaseRevision, ActivityListLimit, ActivityProjection, ActivityReadRequest,
-    ActivityReadSnapshot, ActivitySuccessorCreateRequest, AgentBindingActivateReferenceRequest,
-    AgentBindingActivateRequest, AgentBindingActivationReadRequest, AgentBindingRejectRequest,
-    AgentBindingRejectionReadRequest, AgentBindingReservationReadRequest,
-    AgentBindingReserveReferenceRequest, AgentBindingReserveRequest, AgentContextRequest,
-    AgentCoordinationQuery, AgentCoordinationView, AgentDagPlanCommitRequest,
-    AgentDepartureReconcileDestinationRequest, AgentDepartureReconcileReadRequest,
-    AgentDepartureReconcileRequest, AgentFocusRequest, AgentInboxListRequest, AgentListRequest,
-    AgentOperationsDelegateReferenceRequest, AgentOperationsDelegationReadRequest,
-    AgentOperationsDelegationRequest, AgentOperationsFreezeReadRequest,
-    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest, AgentSessionResolveRequest,
-    AgentWorkUpdateRequest, CloseActivity, ControlError, ControlErrorCode, CoordinatorClaimRequest,
-    CoordinatorGetRequest, CoordinatorTransferRequest, DagNodeAssignmentSnapshot,
-    DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
-    DagNodeCompletionReceiptRefsListCurrentRequest,
-    DagNodeCompletionReceiptRefsListCurrentSnapshot, DagNodeCompletionReceiptSnapshot,
-    DagNodeEvidenceScope, DagNodeId, DagNodeStartRequest, DagNodeUpdateRequest, DagRevisionNumber,
-    DagRunCandidateAdmissionGetRequest, DagRunCandidateAdmissionRequest,
-    DagRunCandidateSettleRequest, DagRunCandidateSettlementGetRequest,
-    DagRunCandidateSettlementView, DagRunConvergeRequest, DagRunMemberCaptureRequest,
-    DagRunPurgeRequest, DagRunSettleOutcome, DagRunSettleRequest, DagRunSettlementGetRequest,
-    DagRunSettlementView, DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
-    DagSettleRequest, DiffDoctorRequest, DiffDoctorResult, DiffListRequest, DiffListResult,
-    DiffReadRequest, DiffReadResult, EffectFactOutboxReadRequest, GoalCompletionRequest,
-    GoalContractRevisionRequest, GoalId, GoalListLimit, GoalReview, LocationId, LocationRevision,
-    OwnedActivityLease, Receiver, RecoveryMaintenanceReport, RecoveryMaintenanceRequest,
-    RegisterLocationRequest, RegisteredActivity, RegisteredDagNode, RegisteredGoal,
-    RegisteredLocation, ReleaseActivityLease, RenewActivityLease, ResolvedWorkspaceScope,
-    RuntimeInstanceId, SetLocationState, StoredDagRevision, SyncSender, TimestampMillis,
-    WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
-    WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceLocator,
-    WriterLeaseAcquireRequest, WriterLeaseGetRequest, WriterLeaseListPage, WriterLeaseListRequest,
-    WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
+use std::sync::mpsc::SyncSender;
+
+use forge_domain::{LocationId, LocationRevision, RegisteredLocation};
+use forge_wire::ResolvedWorkspaceScope;
+use forge_workspace::WorkspaceLocator;
+use heterarchy_orchestration_policy::ServiceClass;
+
+use crate::error::{ControlError, ControlErrorCode};
+use crate::queue::QueueAttribution;
+use crate::service::RegisterLocationRequest;
+use crate::{
+    WorkspaceInventory, WorkspaceRegistrationOutcome, WorkspaceRegistrationProbe,
+    WorkspaceRegistrationRequest,
 };
 
 pub(super) type Response<T> = SyncSender<Result<T, ControlError>>;
 
-pub(super) fn send_response<T>(response: &Response<T>, result: Result<T, ControlError>) {
-    let _ignored = response.send(result);
-}
-
-/// Internal requests accepted by [`ForgeControlWorker`].
-///
-/// Adapters use the typed [`ForgeControlClient`] methods; the raw worker
-/// channel is crate-private so internal response types never become API.
 #[derive(Debug)]
-pub(crate) enum ForgeControlRequest {
-    AgentAssignmentMutate {
-        request: crate::AgentAssignmentMutationRequest,
-        destination_id: uuid::Uuid,
-        response: Response<forge_domain::RegisteredAgentAssignment>,
-    },
-    AgentAssignmentOfferSeal {
-        request: crate::AgentAssignmentOfferSealRequest,
-        response: Response<forge_persistence::AgentAssignmentOfferSealSnapshot>,
-    },
-    AgentAssignmentOfferSealGet {
-        request: crate::AgentAssignmentOfferSealRequest,
-        response: Response<Option<forge_persistence::AgentAssignmentOfferSealSnapshot>>,
-    },
-    AgentAssignmentGet {
-        request: crate::AgentAssignmentGetRequest,
-        response: Response<Option<forge_domain::RegisteredAgentAssignment>>,
-    },
-    AgentAssignmentList {
-        request: crate::AgentAssignmentListRequest,
-        response: Response<Vec<forge_domain::AgentAssignmentSummary>>,
-    },
-    ActivitySuccessorCreate {
-        request: ActivitySuccessorCreateRequest,
-        response: Response<forge_domain::ActivitySuccessorResult>,
-    },
-    ActivitySuccessorGet {
-        scope: ResolvedWorkspaceScope,
-        predecessor_activity_id: ActivityId,
-        response: Response<
-            Option<(
-                forge_domain::ActivitySuccessor,
-                forge_domain::RegisteredActivity,
-            )>,
-        >,
-    },
-    AgentCoordinationView {
-        request: AgentCoordinationQuery,
-        response: Response<AgentCoordinationView>,
-    },
-    AgentInboxList {
-        request: AgentInboxListRequest,
-        response: Response<Vec<forge_domain::InboxEntry>>,
-    },
-    AgentSessionOpen {
-        request: forge_domain::OpenAgentSession,
-        response: Response<forge_domain::AgentSessionOpenOutcome>,
-    },
-    AgentBindingReserve {
-        request: AgentBindingReserveRequest,
-        response: Response<forge_persistence::AgentBindingReservation>,
-    },
-    AgentBindingReserveReference {
-        request: AgentBindingReserveReferenceRequest,
-        response: Response<forge_persistence::AgentBindingReservation>,
-    },
-    AgentBindingReservationRead {
-        request: AgentBindingReservationReadRequest,
-        response: Response<Option<forge_persistence::AgentBindingReservation>>,
-    },
-    AgentOperationsDelegation {
-        request: AgentOperationsDelegationRequest,
-        response: Response<forge_persistence::AgentOperationsDelegation>,
-    },
-    AgentOperationsDelegationReference {
-        request: AgentOperationsDelegateReferenceRequest,
-        response: Response<forge_persistence::AgentOperationsDelegation>,
-    },
-    AgentOperationsDelegationRead {
-        request: AgentOperationsDelegationReadRequest,
-        response: Response<Option<forge_persistence::AgentOperationsDelegation>>,
-    },
-    AgentOperationsFreeze {
-        request: AgentOperationsFreezeRequest,
-        response: Response<forge_persistence::AgentOperationsFreeze>,
-    },
-    AgentOperationsFreezeRead {
-        request: AgentOperationsFreezeReadRequest,
-        response: Response<Option<forge_persistence::AgentOperationsFreeze>>,
-    },
-    AgentOperationsFreezeRelease {
-        request: AgentOperationsFreezeReleaseRequest,
-        response: Response<forge_persistence::AgentOperationsFreeze>,
-    },
-    AgentBindingActivate {
-        request: AgentBindingActivateRequest,
-        response: Response<forge_persistence::AgentBindingActivation>,
-    },
-    AgentBindingActivateReference {
-        request: AgentBindingActivateReferenceRequest,
-        response: Response<forge_persistence::AgentBindingActivation>,
-    },
-    AgentBindingActivationRead {
-        request: AgentBindingActivationReadRequest,
-        response: Response<Option<forge_persistence::AgentBindingActivation>>,
-    },
-    AgentBindingReject {
-        request: AgentBindingRejectRequest,
-        response: Response<forge_persistence::AgentBindingRejectionOperation>,
-    },
-    AgentBindingRejectionRead {
-        request: AgentBindingRejectionReadRequest,
-        response: Response<Option<forge_persistence::AgentBindingRejectionReceipt>>,
-    },
-    AgentDepartureReconcile {
-        request: AgentDepartureReconcileRequest,
-        response: Response<forge_persistence::AgentDepartureReconciliation>,
-    },
-    AgentDepartureReconcileDestination {
-        request: AgentDepartureReconcileDestinationRequest,
-        response: Response<forge_persistence::AgentDepartureReconciliation>,
-    },
-    AgentDepartureReconciliationRead {
-        request: AgentDepartureReconcileReadRequest,
-        response: Response<Option<forge_persistence::AgentDepartureReconciliation>>,
-    },
-    EffectFactOutboxRead {
-        request: EffectFactOutboxReadRequest,
-        response: Response<Vec<forge_persistence::EffectFactOutboxEntry>>,
-    },
-    AgentSessionResolve {
-        request: AgentSessionResolveRequest,
-        response: Response<forge_domain::RegisteredAgentSession>,
-    },
+pub(super) enum ForgeControlRequest {
     LocationList {
         response: Response<Vec<RegisteredLocation>>,
     },
-    LocationRemovalProbe {
-        id: LocationId,
-        response: Response<crate::LocationRemovalProbe>,
-    },
     LocationRemove {
-        request: crate::LocationRemovalRequest,
-        response: Response<crate::WorkspaceRemovalOutcome>,
+        id: LocationId,
+        expected_revision: LocationRevision,
+        response: Response<RegisteredLocation>,
     },
     RegisterLocation {
         request: RegisterLocationRequest,
         response: Response<RegisteredLocation>,
     },
     RegisterWorkspace {
-        request: crate::WorkspaceRegistrationRequest,
-        response: Response<crate::WorkspaceRegistrationOutcome>,
+        request: WorkspaceRegistrationRequest,
+        response: Response<WorkspaceRegistrationOutcome>,
     },
     ProbeWorkspaceRegistration {
         locator: WorkspaceLocator,
-        response: Response<crate::WorkspaceRegistrationProbe>,
+        response: Response<WorkspaceRegistrationProbe>,
     },
     WorkspaceInventory {
         location_id: LocationId,
         expected_revision: LocationRevision,
-        response: Response<crate::WorkspaceInventory>,
-    },
-    SetLocationState {
-        command: SetLocationState,
-        response: Response<RegisteredLocation>,
-    },
-    WorkspaceList {
-        location_id: LocationId,
-        expected_revision: LocationRevision,
-        response: Response<Vec<WorkspaceCatalogEntry>>,
-    },
-    WorkspaceDiscover {
-        location_id: LocationId,
-        expected_revision: LocationRevision,
-        response: Response<Vec<WorkspaceDiscoveryEntry>>,
+        response: Response<WorkspaceInventory>,
     },
     ResolveWorkspace {
         location_id: LocationId,
@@ -218,328 +48,57 @@ pub(crate) enum ForgeControlRequest {
         locator: WorkspaceLocator,
         response: Response<ResolvedWorkspaceScope>,
     },
-    WorkspaceDoctor {
-        request: WorkspaceDoctorRequest,
-        response: Response<WorkspaceDoctorResult>,
-    },
-    BootstrapActivity {
-        scope: ResolvedWorkspaceScope,
-        caller_activity_id: ActivityId,
-        runtime_instance_id: RuntimeInstanceId,
-        observed_at: TimestampMillis,
-        lease_until: TimestampMillis,
-        response: Response<ActivityBootstrap>,
-    },
-    RenewActivityLease {
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        runtime_instance_id: RuntimeInstanceId,
-        expected_lease_revision: ActivityLeaseRevision,
-        observed_at: TimestampMillis,
-        lease_until: TimestampMillis,
-        response: Response<ActivityLeaseOperation>,
-    },
-    RenewActivityLeaseBatch {
-        scope: ResolvedWorkspaceScope,
-        commands: Vec<RenewActivityLease>,
-        response: Response<ActivityLeaseOperation>,
-    },
-    CloseActivity {
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        runtime_instance_id: RuntimeInstanceId,
-        expected_lease_revision: ActivityLeaseRevision,
-        response: Response<ActivityLeaseOperation>,
-    },
-    CloseOwnedActivityBatch {
-        scope: ResolvedWorkspaceScope,
-        commands: Vec<CloseActivity>,
-        response: Response<ActivityLeaseOperation>,
-    },
-    ReleaseActivityLeaseBatch {
-        scope: ResolvedWorkspaceScope,
-        commands: Vec<ReleaseActivityLease>,
-        response: Response<ActivityLeaseOperation>,
-    },
-    ObserveActivityLeases {
-        scope: ResolvedWorkspaceScope,
-        activity_ids: Vec<ActivityId>,
-        response: Response<Vec<RegisteredActivity>>,
-    },
-    ListActivityProjections {
-        scope: ResolvedWorkspaceScope,
-        now: TimestampMillis,
-        limit: ActivityListLimit,
-        response: Response<Vec<ActivityProjection>>,
-    },
-    ListWorkspaceActivityProjections {
-        request: WorkspaceActivityProjectionRequest,
-        response: Response<WorkspaceActivityProjection>,
-    },
-    ActivityRead {
-        request: ActivityReadRequest,
-        response: Response<ActivityReadSnapshot>,
-    },
-    AgentSetFocus {
-        request: AgentFocusRequest,
-        response: Response<forge_domain::RegisteredAgentInstance>,
-    },
-    AgentPublishWorkUpdate {
-        request: AgentWorkUpdateRequest,
-        response: Response<forge_domain::AgentWorkUpdate>,
-    },
-    AgentList {
-        request: AgentListRequest,
-        response: Response<Vec<forge_domain::AgentAttachmentProjection>>,
-    },
-    AgentGetContext {
-        request: AgentContextRequest,
-        response: Response<Option<forge_domain::AgentContextProjection>>,
-    },
-    WriterLeaseAcquire {
-        request: WriterLeaseAcquireRequest,
-        response: Response<forge_domain::WriterLease>,
-    },
-    WriterLeaseRenew {
-        request: WriterLeaseRenewRequest,
-        response: Response<forge_domain::WriterLease>,
-    },
-    WriterLeaseRelease {
-        request: WriterLeaseReleaseRequest,
-        response: Response<forge_domain::WriterLease>,
-    },
-    WriterLeaseGet {
-        request: WriterLeaseGetRequest,
-        response: Response<
-            Option<(
-                forge_domain::WriterLease,
-                Option<forge_domain::AgentSessionId>,
-            )>,
-        >,
-    },
-    WriterLeaseList {
-        request: WriterLeaseListRequest,
-        response: Response<WriterLeaseListPage>,
-    },
-    WriterLeaseRecoveryRelease {
-        request: WriterLeaseRecoveryReleaseRequest,
-        response: Response<forge_domain::WriterLease>,
-    },
-    CoordinatorActor {
-        request: crate::CoordinatorActorRequest,
-        response: Response<Option<forge_domain::ActivityCoordinatorActor>>,
-    },
-    CoordinatorGet {
-        request: CoordinatorGetRequest,
-        response: Response<Option<forge_domain::ActivityCoordinatorBinding>>,
-    },
-    CoordinatorClaim {
-        request: CoordinatorClaimRequest,
-        response: Response<forge_domain::ActivityCoordinatorBinding>,
-    },
-    CoordinatorTransfer {
-        request: CoordinatorTransferRequest,
-        response: Response<forge_domain::ActivityCoordinatorBinding>,
-    },
-    AgentDagPlanCommit {
-        request: AgentDagPlanCommitRequest,
-        response: Response<forge_persistence::AgentDagPlanCommitResult>,
-    },
-    GoalMutation {
-        request: Box<crate::GoalMutationRequest>,
-        response: Response<forge_persistence::GoalMutationResult>,
-    },
-    GoalMutationReadback {
-        request: crate::GoalMutationReadbackRequest,
-        response: Response<Option<forge_domain::GoalMutationReceipt>>,
-    },
-    DagPlanReadback {
-        request: crate::DagPlanReadbackRequest,
-        response: Response<Option<forge_persistence::AgentDagPlanRecord>>,
-    },
-    GoalCreate {
-        scope: ResolvedWorkspaceScope,
-        actor: ActivityCoordinatorActor,
-        goal: RegisteredGoal,
-        response: Response<RegisteredGoal>,
-    },
-    GoalGet {
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        goal_id: GoalId,
-        response: Response<Option<RegisteredGoal>>,
-    },
-    GoalList {
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        limit: GoalListLimit,
-        response: Response<Vec<RegisteredGoal>>,
-    },
-    GoalReviseContract {
-        request: GoalContractRevisionRequest,
-        response: Response<RegisteredGoal>,
-    },
-    GoalReview {
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        goal_id: GoalId,
-        response: Response<GoalReview>,
-    },
-    GoalComplete {
-        request: GoalCompletionRequest,
-        response: Response<RegisteredGoal>,
-    },
-    DagGetCurrent {
-        scope: ResolvedWorkspaceScope,
-        goal_id: GoalId,
-        response: Response<Option<StoredDagRevision>>,
-    },
-    DagNodeAssignmentSnapshot {
-        scope: ResolvedWorkspaceScope,
-        node_scope: DagNodeEvidenceScope,
-        response: Response<Option<DagNodeAssignmentSnapshot>>,
-    },
-    DagGetRevision {
-        scope: ResolvedWorkspaceScope,
-        goal_id: GoalId,
-        number: DagRevisionNumber,
-        response: Response<Option<StoredDagRevision>>,
-    },
-    DagNodeWorkspace {
-        scope: ResolvedWorkspaceScope,
-        goal_id: GoalId,
-        dag_revision: DagRevisionNumber,
-        node_id: DagNodeId,
-        response: Response<Option<forge_workspace::NodeWorkspaceReceipt>>,
-    },
-    DagNodeStart {
-        request: DagNodeStartRequest,
-        response: Response<RegisteredDagNode>,
-    },
-    DagNodeSealCandidate {
-        request: crate::DagNodeSealCandidateRequest,
-        response: Response<forge_persistence::DagNodeCandidateRecord>,
-    },
-    DagNodeComplete {
-        request: DagNodeCompleteRequest,
-        response: Response<RegisteredDagNode>,
-    },
-    DagNodeCompletionReceiptGet {
-        request: DagNodeCompletionReceiptGetRequest,
-        response: Response<DagNodeCompletionReceiptSnapshot>,
-    },
-    DagNodeCompletionReceiptRefsListCurrent {
-        request: DagNodeCompletionReceiptRefsListCurrentRequest,
-        response: Response<DagNodeCompletionReceiptRefsListCurrentSnapshot>,
-    },
-    DagNodeUpdate {
-        request: DagNodeUpdateRequest,
-        response: Response<RegisteredDagNode>,
-    },
-    DagSettle {
-        request: DagSettleRequest,
-        response: Response<forge_workspace::DagSettlementReceipt>,
-    },
-    DagRunWorkspaceProvision {
-        request: DagRunWorkspaceProvisionRequest,
-        response: Response<forge_workspace::DagRunWorkspaceReceipt>,
-    },
-    DagRunCandidateAdmit {
-        request: DagRunCandidateAdmissionRequest,
-        response: Response<forge_workspace::DagRunCandidateAdmissionReceipt>,
-    },
-    DagRunCandidateAdmissionGet {
-        request: DagRunCandidateAdmissionGetRequest,
-        response: Response<Option<forge_workspace::DagRunCandidateAdmissionReceipt>>,
-    },
-    DagRunCandidateSettle {
-        request: DagRunCandidateSettleRequest,
-        response: Response<forge_workspace::DagRunCandidateSettlementReceipt>,
-    },
-    DagRunCandidateSettlementGet {
-        request: DagRunCandidateSettlementGetRequest,
-        response: Response<DagRunCandidateSettlementView>,
-    },
-    DagRunWorkspaceGet {
-        request: DagRunWorkspaceGetRequest,
-        response: Response<Option<forge_workspace::DagRunWorkspaceReceipt>>,
-    },
-    DagRunMemberCapture {
-        request: DagRunMemberCaptureRequest,
-        response: Response<forge_workspace::DagRunMemberOutputReceipt>,
-    },
-    DagRunConverge {
-        request: DagRunConvergeRequest,
-        response: Response<forge_workspace::DagRunConvergenceOutcome>,
-    },
-    DagRunSettle {
-        request: DagRunSettleRequest,
-        response: Response<DagRunSettleOutcome>,
-    },
-    DagRunSettlementGet {
-        request: DagRunSettlementGetRequest,
-        response: Response<DagRunSettlementView>,
-    },
-    DagRunPurge {
-        request: DagRunPurgeRequest,
-        response: Response<()>,
-    },
-    RecoveryMaintenanceRun {
-        request: RecoveryMaintenanceRequest,
-        response: Response<RecoveryMaintenanceReport>,
-    },
-    DiffList {
-        request: DiffListRequest,
-        response: Response<DiffListResult>,
-    },
-    DiffRead {
-        request: DiffReadRequest,
-        response: Response<DiffReadResult>,
-    },
-    DiffDoctor {
-        request: DiffDoctorRequest,
-        response: Response<DiffDoctorResult>,
-    },
-    Shutdown {
-        owned_activities: Vec<OwnedActivityLease>,
-        response: Option<SyncSender<ShutdownReport>>,
-    },
 }
 
-/// Redacted, bounded outcome of graceful owned-Activity shutdown.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShutdownReport {
-    pub(super) attempted: usize,
-    pub(super) closed: usize,
-    pub(super) committed_but_unconfirmed: usize,
-    pub(super) failures: Vec<crate::ControlErrorView>,
-}
-
-impl ShutdownReport {
-    pub(super) fn empty() -> Self {
-        Self {
-            attempted: 0,
-            closed: 0,
-            committed_but_unconfirmed: 0,
-            failures: Vec::new(),
+impl ForgeControlRequest {
+    /// Queue partition of the request, derived only from its own identity.
+    pub(super) const fn attribution(&self) -> QueueAttribution {
+        match self {
+            Self::LocationList { .. } | Self::RegisterLocation { .. } => QueueAttribution::Global,
+            Self::LocationRemove { id, .. } => QueueAttribution::Location(*id),
+            Self::RegisterWorkspace { request, .. } => {
+                QueueAttribution::Location(request.locator().location_id())
+            }
+            Self::ProbeWorkspaceRegistration { locator, .. } => {
+                QueueAttribution::Location(locator.location_id())
+            }
+            Self::WorkspaceInventory { location_id, .. }
+            | Self::ResolveWorkspace { location_id, .. } => {
+                QueueAttribution::Location(*location_id)
+            }
         }
     }
 
-    pub const fn attempted(&self) -> usize {
-        self.attempted
+    /// Exhaustive, so a new request forces a queue-policy decision.
+    pub(super) const fn service_class(&self) -> ServiceClass {
+        match self {
+            Self::LocationRemove { .. } => ServiceClass::Work,
+            Self::LocationList { .. }
+            | Self::RegisterLocation { .. }
+            | Self::RegisterWorkspace { .. }
+            | Self::ProbeWorkspaceRegistration { .. }
+            | Self::WorkspaceInventory { .. }
+            | Self::ResolveWorkspace { .. } => ServiceClass::Interactive,
+        }
     }
 
-    pub const fn closed(&self) -> usize {
-        self.closed
+    /// Answer a request that was admitted but will not run.
+    pub(super) fn reject(self) {
+        match self {
+            Self::LocationList { response } => send_shutting_down(&response),
+            Self::LocationRemove { response, .. } | Self::RegisterLocation { response, .. } => {
+                send_shutting_down(&response);
+            }
+            Self::RegisterWorkspace { response, .. } => send_shutting_down(&response),
+            Self::ProbeWorkspaceRegistration { response, .. } => send_shutting_down(&response),
+            Self::WorkspaceInventory { response, .. } => send_shutting_down(&response),
+            Self::ResolveWorkspace { response, .. } => send_shutting_down(&response),
+        }
     }
+}
 
-    pub const fn committed_but_unconfirmed(&self) -> usize {
-        self.committed_but_unconfirmed
-    }
-
-    pub fn failures(&self) -> &[crate::ControlErrorView] {
-        &self.failures
-    }
+fn send_shutting_down<T>(response: &Response<T>) {
+    let _ = response.send(Err(ControlError::new(ControlErrorCode::WorkerShuttingDown)));
 }
 
 /// Client-side admission/response error for the bounded worker.
@@ -581,52 +140,12 @@ impl std::error::Error for ControlClientError {
     }
 }
 
-/// One admitted response that can be polled without blocking the caller.
-#[derive(Debug)]
-pub struct PendingControl<T> {
-    pub(super) receiver: Receiver<Result<T, ControlError>>,
-}
-
-impl<T> PendingControl<T> {
-    pub(super) fn new(receiver: Receiver<Result<T, ControlError>>) -> Self {
-        Self { receiver }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_receiver(receiver: Receiver<Result<T, ControlError>>) -> Self {
-        Self::new(receiver)
-    }
-
-    /// Blocking completion path for non-UI callers such as HTTP adapters.
-    pub fn recv(self) -> Result<T, ControlClientError> {
-        self.receiver
-            .recv()
-            .map_err(|_| ControlClientError::ResponseDropped)?
-            .map_err(ControlClientError::Service)
-    }
-
-    /// Nonblocking completion poll.  `Ok(None)` means the worker is still
-    /// processing; a disconnected response channel means the request was
-    /// already admitted but its response was lost, so its durable outcome is
-    /// unknown.
-    pub fn try_recv(&self) -> Result<Option<Result<T, ControlError>>, ControlClientError> {
-        match self.receiver.try_recv() {
-            Ok(result) => Ok(Some(result)),
-            Err(std::sync::mpsc::TryRecvError::Empty) => Ok(None),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Err(ControlClientError::ResponseDropped)
-            }
-        }
-    }
-}
-
 /// Worker lifecycle/join errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlWorkerError {
     AlreadyShutdown,
     WorkerClosed,
     JoinFailed,
-    TooManyOwnedActivities,
 }
 
 impl std::fmt::Display for ControlWorkerError {
@@ -635,7 +154,6 @@ impl std::fmt::Display for ControlWorkerError {
             Self::AlreadyShutdown => "control worker is already shut down",
             Self::WorkerClosed => "control worker is closed",
             Self::JoinFailed => "control worker failed to join",
-            Self::TooManyOwnedActivities => "too many owned Activities for graceful shutdown",
         };
         formatter.write_str(message)
     }

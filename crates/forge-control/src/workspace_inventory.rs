@@ -1,18 +1,16 @@
 //! Bounded read-only inventory of registered Workspaces at one Location.
 //!
-//! Unlike the root-only [`ForgeControl::workspace_list`], this walks the bounded
-//! root/direct-child candidates. No candidate is initialized, migrated, or opened
-//! through a write-capable connection.
+//! Walks the Location root and its direct children. No candidate is
+//! initialized or opened through a write-capable connection.
 
 use std::collections::HashMap;
 
 use forge_domain::{LocationId, LocationRevision, RegisteredWorkspace, WorkspaceId};
 use forge_persistence::WorkspaceStore;
+use forge_wire::{MAX_WORKSPACE_CATALOG_ENTRIES, ResolvedWorkspaceScope};
 use forge_workspace::{WorkspaceCandidate, WorkspaceLocator, WorkspaceStateLayout};
 
-use crate::service::{
-    ForgeControl, MAX_WORKSPACE_CATALOG_ENTRIES, ResolvedWorkspaceScope, map_location_error,
-};
+use crate::service::{ForgeControl, map_location_error};
 use crate::{ControlError, ControlErrorCode};
 
 /// Read-only inventory of registered Workspaces at one observed Location
@@ -124,7 +122,7 @@ impl ForgeControl {
                     ControlError::with_source(ControlErrorCode::InvalidInput, source)
                 })?;
             match self.inspect_resolved_workspace(location_id, expected_revision, &locator) {
-                Ok((scope, _layout, workspace)) => {
+                Ok((scope, workspace)) => {
                     let entry_index = entries.len();
                     known_ids
                         .entry(workspace.id())

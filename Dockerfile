@@ -16,7 +16,7 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY vendor ./vendor
 COPY xtask ./xtask
 COPY crates ./crates
-# The Workspace suite drives real git worktrees.
+# Workspace registration writes and checks real Git excludes.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git procps \
     && rm -rf /var/lib/apt/lists/*

@@ -98,14 +98,6 @@ impl BackendConfig {
         self.port
     }
 
-    pub const fn backend_id(&self) -> forge_domain::ForgeBackendId {
-        self.backend_id
-    }
-
-    pub const fn issuer(&self) -> forge_domain::OrchestrationIssuerId {
-        self.issuer
-    }
-
     pub(crate) const fn issuer_auth(&self) -> &crate::auth::IssuerAuth {
         &self.issuer_auth
     }

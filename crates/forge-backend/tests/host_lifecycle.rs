@@ -84,31 +84,22 @@ async fn standalone_sigterm_drains_all_owners_and_releases_the_restart_fence()
     fs::create_dir_all(&fixture.0)?;
     let registry_path = fixture.0.join("registry.sqlite3");
     drop(GlobalRegistry::open(&registry_path)?);
-    for (name, secret) in [
-        ("api.secret", "host-api-credential"),
-        ("session.secret", "session-credential"),
-    ] {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(fixture.0.join(name))?
-            .write_all(secret.as_bytes())?;
-    }
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(fixture.0.join("api.secret"))?
+        .write_all(b"host-api-credential")?;
     let config = fixture.0.join("backend.json");
     fs::write(
         &config,
         serde_json::to_vec(&json!({
             "listen": "127.0.0.1:0",
             "registry_path": registry_path,
-            "node_worktrees_root": fixture.0.join("node-worktrees"),
-            "dag_run_worktrees_root": fixture.0.join("dag-run-worktrees"),
             "backend_id": Uuid::now_v7(),
             "issuer_id": Uuid::now_v7(),
             "destination_id": Uuid::now_v7(),
             "api_bearer_file": fixture.0.join("api.secret"),
-            "session_authority": "127.0.0.1:1",
-            "session_bearer_file": fixture.0.join("session.secret"),
         }))?,
     )?;
 

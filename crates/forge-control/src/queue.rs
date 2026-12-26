@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
-use forge_domain::{LocationId, WorkspaceId};
+use forge_domain::LocationId;
 use heterarchy_orchestration_policy::{
     QueueAdmissionInput, QueueCapacity, QueueDepths, QueueDispatchInput, QueueDispatchOutcome,
     QueueHeads, ServiceClass, TimestampMicros, evaluate_queue_admission, evaluate_queue_dispatch,
@@ -18,12 +18,11 @@ const QUEUE_OPERATION: &str = "forge_control.queue";
 const MAX_QUEUE_PARTITIONS: usize = 64;
 const GLOBAL_QUEUE_CAPACITY: QueueCapacity = QueueCapacity::C256;
 
-/// Server-owned queue attribution. UI selection is never consulted here.
+/// Server-owned queue attribution.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum QueueAttribution {
     Global,
     Location(LocationId),
-    Workspace(WorkspaceId),
 }
 
 /// Typed admission failures from the bounded mailbox.
@@ -178,7 +177,7 @@ impl<T> QueueManagerState<T> {
         }
         let capacity = match attribution {
             QueueAttribution::Global => GLOBAL_QUEUE_CAPACITY,
-            QueueAttribution::Location(_) | QueueAttribution::Workspace(_) => QueueCapacity::C32,
+            QueueAttribution::Location(_) => QueueCapacity::C32,
         };
         self.partitions.push(QueuePartition {
             attribution,
@@ -387,23 +386,6 @@ impl<T> QueueMailbox<T> {
         state.inflight_partition = None;
         Ok(())
     }
-
-    /// Raise a resolved Workspace from the conservative first-contact capacity
-    /// to the default capacity.
-    pub(crate) fn admit_workspace(
-        &self,
-        workspace_id: WorkspaceId,
-    ) -> Result<(), QueueEnqueueError> {
-        let Ok(mut state) = self.inner.state.lock() else {
-            return Err(QueueEnqueueError::Poisoned);
-        };
-        if state.closed {
-            return Err(QueueEnqueueError::Closed);
-        }
-        let index = state.ensure_partition(QueueAttribution::Workspace(workspace_id))?;
-        state.partitions[index].state.capacity = QueueCapacity::default();
-        Ok(())
-    }
 }
 
 fn admit(class: ServiceClass, input: QueueAdmissionInput) -> Result<(), QueueEnqueueError> {
@@ -540,8 +522,8 @@ mod tests {
         result.map_err(|_| operation.to_owned())
     }
 
-    fn workspace(value: u128) -> WorkspaceId {
-        WorkspaceId::from_uuid(Uuid::from_u128(value))
+    fn location(value: u128) -> LocationId {
+        LocationId::from_uuid(Uuid::from_u128(value))
     }
 
     #[test]
@@ -731,18 +713,6 @@ mod tests {
     }
 
     #[test]
-    fn workspace_is_conservatively_bounded_until_it_is_resolved() -> Result<(), String> {
-        let queue = QueueMailbox::new();
-        let id = workspace(1);
-        fill_work(&queue, QueueAttribution::Workspace(id), 24)?;
-        assert!(work_is_rejected(&queue, QueueAttribution::Workspace(id)));
-        queue_result(queue.admit_workspace(id), "admit workspace")?;
-        fill_work(&queue, QueueAttribution::Workspace(id), 96)?;
-        assert!(work_is_rejected(&queue, QueueAttribution::Workspace(id)));
-        Ok(())
-    }
-
-    #[test]
     fn global_c256_preserves_four_plus_four_critical_reservations() -> Result<(), String> {
         let queue = QueueMailbox::<u16>::new();
         for index in 0..240_u16 {
@@ -787,38 +757,29 @@ mod tests {
     }
 
     #[test]
-    fn location_bucket_is_fixed_c32() -> Result<(), String> {
+    fn locations_have_independent_caps_but_share_the_global_hard_bound() -> Result<(), String> {
         let queue = QueueMailbox::new();
-        let location = QueueAttribution::Location(LocationId::from_uuid(Uuid::from_u128(88)));
-        fill_work(&queue, location, 24)?;
-        assert!(work_is_rejected(&queue, location));
-        Ok(())
-    }
-
-    #[test]
-    fn workspaces_have_independent_caps_but_share_the_global_hard_bound() -> Result<(), String> {
-        let queue = QueueMailbox::new();
-        let [first, second, third] = [workspace(2), workspace(3), workspace(4)];
-        for id in [first, second, third] {
-            queue_result(queue.admit_workspace(id), "admit workspace")?;
+        for value in 0..10 {
+            let attribution = QueueAttribution::Location(location(value));
+            fill_work(&queue, attribution, 24)?;
+            assert!(work_is_rejected(&queue, attribution));
         }
-        fill_work(&queue, QueueAttribution::Workspace(first), 120)?;
-        assert!(work_is_rejected(&queue, QueueAttribution::Workspace(first)));
-        fill_work(&queue, QueueAttribution::Workspace(second), 120)?;
-        fill_work(&queue, QueueAttribution::Workspace(third), 8)?;
-        assert!(work_is_rejected(&queue, QueueAttribution::Workspace(third)));
+        // 256 slots minus the 8 critical reservations leave 248 for work.
+        let last = QueueAttribution::Location(location(10));
+        fill_work(&queue, last, 8)?;
+        assert!(work_is_rejected(&queue, last));
         Ok(())
     }
 
     #[test]
-    fn same_class_workspace_buckets_round_robin_and_preserve_fifo() -> Result<(), String> {
+    fn same_class_location_buckets_round_robin_and_preserve_fifo() -> Result<(), String> {
         let queue = QueueMailbox::new();
-        let first = workspace(4);
-        let second = workspace(5);
+        let first = location(4);
+        let second = location(5);
         for index in 0..3 {
             queue_result(
                 queue.try_enqueue_attribution(
-                    QueueAttribution::Workspace(first),
+                    QueueAttribution::Location(first),
                     ServiceClass::Liveness,
                     (first, index),
                     at(index),
@@ -827,7 +788,7 @@ mod tests {
             )?;
             queue_result(
                 queue.try_enqueue_attribution(
-                    QueueAttribution::Workspace(second),
+                    QueueAttribution::Location(second),
                     ServiceClass::Liveness,
                     (second, index),
                     at(index),
@@ -851,7 +812,6 @@ mod tests {
     #[test]
     fn global_and_location_buckets_are_explicitly_separate() -> Result<(), String> {
         let queue = QueueMailbox::new();
-        let location = LocationId::from_uuid(Uuid::from_u128(77));
         queue_result(
             queue.try_enqueue_attribution(
                 QueueAttribution::Global,
@@ -863,7 +823,7 @@ mod tests {
         )?;
         queue_result(
             queue.try_enqueue_attribution(
-                QueueAttribution::Location(location),
+                QueueAttribution::Location(location(77)),
                 ServiceClass::Interactive,
                 2_u8,
                 at(2),
@@ -883,13 +843,13 @@ mod tests {
 
     #[test]
     fn sixty_four_partition_interleaving_and_swap_remove_remap_are_bounded() -> Result<(), String> {
-        let queue = QueueMailbox::<(WorkspaceId, u8)>::new();
+        let queue = QueueMailbox::<(LocationId, u8)>::new();
         for value in 0..60_u128 {
-            let id = workspace(10_000 + value);
+            let id = location(10_000 + value);
             let timestamp = u64::try_from(value).map_err(|_| "timestamp overflow".to_owned())?;
             queue_result(
                 queue.try_enqueue_attribution(
-                    QueueAttribution::Workspace(id),
+                    QueueAttribution::Location(id),
                     ServiceClass::Interactive,
                     (
                         id,
@@ -900,23 +860,24 @@ mod tests {
                 "partition enqueue",
             )?;
         }
-        let empty_a = workspace(20_000);
-        let empty_b = workspace(20_001);
-        let empty_c = workspace(20_002);
-        queue_result(queue.admit_workspace(empty_a), "empty partition A")?;
-        queue_result(queue.admit_workspace(empty_b), "empty partition B")?;
-        queue_result(queue.admit_workspace(empty_c), "empty partition C")?;
-
         {
             let mut state = queue_result(queue.inner.state.lock(), "queue manager state")?;
+            for value in 20_000..20_003 {
+                queue_result(
+                    state.ensure_partition(QueueAttribution::Location(location(value))),
+                    "empty partition",
+                )?;
+            }
             assert_eq!(state.partitions.len(), MAX_QUEUE_PARTITIONS);
             state.inflight_partition = Some(MAX_QUEUE_PARTITIONS - 1);
             state.bucket_cursors[class_index(ServiceClass::Interactive)] = MAX_QUEUE_PARTITIONS - 1;
         }
-        let replacement = workspace(20_003);
-        queue_result(queue.admit_workspace(replacement), "replacement partition")?;
         {
-            let state = queue_result(queue.inner.state.lock(), "queue manager state")?;
+            let mut state = queue_result(queue.inner.state.lock(), "queue manager state")?;
+            queue_result(
+                state.ensure_partition(QueueAttribution::Location(location(20_003))),
+                "replacement partition",
+            )?;
             assert!(
                 state
                     .inflight_partition
@@ -946,14 +907,15 @@ mod tests {
     fn partition_limit_rejects_without_unbounded_scope_allocation() -> Result<(), String> {
         let queue = QueueMailbox::new();
         for value in 0..63_u128 {
-            fill_work(
-                &queue,
-                QueueAttribution::Workspace(workspace(100 + value)),
-                1,
-            )?;
+            fill_work(&queue, QueueAttribution::Location(location(100 + value)), 1)?;
         }
         assert!(matches!(
-            queue.admit_workspace(workspace(999)),
+            queue.try_enqueue_attribution(
+                QueueAttribution::Location(location(999)),
+                ServiceClass::Work,
+                1,
+                at(1),
+            ),
             Err(QueueEnqueueError::PartitionLimit)
         ));
         Ok(())

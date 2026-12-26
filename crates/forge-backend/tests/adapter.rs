@@ -1,5 +1,5 @@
-//! Adapter integration tests over a real loopback listener with a real
-//! event-stream client. The control seam is a bounded transport fake.
+//! Adapter integration tests over a real loopback listener. The control seam
+//! is a bounded transport fake.
 
 mod common;
 
@@ -11,7 +11,6 @@ use forge_backend::config::BackendConfig;
 use forge_backend::error::ErrorCode;
 use forge_backend::http::{AppState, ServerJoinState, ShutdownPhase, serve};
 use forge_backend::ops::Command;
-use forge_control::{ControlErrorCode, ControlErrorView};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -278,8 +277,6 @@ enum QueueBehavior {
     Stall,
     /// Durable command committed, but its post-commit observation failed.
     CommittedUnconfirmed,
-    /// Deterministic Goal/Activity planning identity conflict.
-    GoalConflict,
 }
 
 struct Job {
@@ -329,12 +326,6 @@ impl CommandExecutor for FakeExecutor {
                         forge_control::ControlErrorCode::CommittedButUnconfirmed,
                         true,
                     ),
-                );
-                let _ = reply.send(BridgeOutcome::Completed(Err(error)));
-            }
-            QueueBehavior::GoalConflict => {
-                let error = forge_backend::ForgeError::from_control_view(
-                    &ControlErrorView::from_service(ControlErrorCode::GoalConflict, false),
                 );
                 let _ = reply.send(BridgeOutcome::Completed(Err(error)));
             }
@@ -440,72 +431,13 @@ fn envelope_body(op: &str, payload: &str) -> String {
     format!(r#"{{"forge_api":1,"request_id":"{request_id}","op":"{op}","payload":{payload}}}"#)
 }
 
-fn binding_rejection_envelope(payload: &serde_json::Value) -> String {
+fn resolve_payload() -> serde_json::Value {
     serde_json::json!({
-        "forge_api": 1,
-        "request_id": Uuid::from_u128(1),
-        "op": "agent.binding.reject",
-        "payload": payload,
-    })
-    .to_string()
-}
-
-fn binding_rejection_payload() -> serde_json::Value {
-    serde_json::json!({
-        "scope": {
-            "workspace_id": Uuid::from_u128(2),
-            "workspace_revision": 1,
-            "locator": {
-                "location_id": Uuid::from_u128(10),
-                "expected_revision": 1,
-                "relative_root": "."
-            }
-        },
-        "issuer_id": Uuid::from_u128(9),
-        "destination_id": Uuid::from_u128(7),
-        "reference": {
-            "migration_id": Uuid::from_u128(6),
-            "expected_freeze_revision": 8,
-            "manifest_digest": "11".repeat(32)
-        },
-        "reservation": {
-            "request_id": Uuid::from_u128(1),
-            "activity_id": Uuid::from_u128(3),
-            "agent_id": Uuid::from_u128(4),
-            "session_id": Uuid::from_u128(5),
-            "principal": {"kind": "trusted_stdio"},
-            "requested_at_ms": 20
-        },
-        "activation": {
-            "request_id": Uuid::from_u128(1),
-            "membership_digest": "55".repeat(32),
-            "display_name": "worker",
-            "declared_role": "operator",
-            "transport": "other"
-        },
-        "reason": "principal_transport_mismatch",
-        "observed_at_ms": 40
+        "location_id": Uuid::from_u128(1),
+        "expected_revision": 1,
+        "relative_root": ".",
     })
 }
-
-fn goal_read_payload(activity_id: Uuid, goal_id: Uuid) -> String {
-    serde_json::json!({
-        "scope": {
-            "workspace_id": WORKSPACE,
-            "workspace_revision": 1,
-            "locator": {
-                "location_id": Uuid::from_u128(1),
-                "expected_revision": 1,
-                "relative_root": "."
-            }
-        },
-        "activity_id": activity_id,
-        "goal_id": goal_id
-    })
-    .to_string()
-}
-
-const WORKSPACE: Uuid = Uuid::from_u128(0x50);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn envelope_and_op_contract_rejects_mismatches_and_unknown_ops()
@@ -517,9 +449,9 @@ async fn envelope_and_op_contract_rejects_mismatches_and_unknown_ops()
     let (status, response) = http_request(
         address,
         "POST",
-        "/api/v1/commands/goal.read",
+        "/api/v1/commands/workspace.resolve",
         Some(SECRET),
-        Some(&envelope_body("node.start", "{}")),
+        Some(&envelope_body("location.list", "{}")),
     )
     .await?;
     assert_eq!(status, 400);
@@ -533,49 +465,28 @@ async fn envelope_and_op_contract_rejects_mismatches_and_unknown_ops()
         "failure envelopes keep version and request identity"
     );
 
-    // Unknown op is a typed rejection.
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/does.not_exist",
-        Some(SECRET),
-        Some(&envelope_body("does.not_exist", "{}")),
-    )
-    .await?;
-    assert_eq!(status, 400);
-    let reply: serde_json::Value = serde_json::from_str(body_of(&response).as_str())?;
-    assert_eq!(reply["forge_api"], 1);
+    // Unknown and removed ops are typed rejections before admission.
+    for op in ["does.not_exist", "goal.read", "location.state"] {
+        let (status, response) = http_request(
+            address,
+            "POST",
+            &format!("/api/v1/commands/{op}"),
+            Some(SECRET),
+            Some(&envelope_body(op, "{}")),
+        )
+        .await?;
+        assert_eq!(status, 400);
+        let reply: serde_json::Value = serde_json::from_str(body_of(&response).as_str())?;
+        assert_eq!(reply["error"]["message"], format!("unsupported op {op}"));
+        assert_eq!(
+            reply["request_id"],
+            serde_json::json!(Uuid::from_u128(0x11))
+        );
+    }
     assert_eq!(
-        reply["request_id"],
-        serde_json::json!(Uuid::from_u128(0x11))
+        executor.submitted.load(std::sync::atomic::Ordering::SeqCst),
+        0
     );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn goal_read_planning_conflict_is_http_409_not_unknown_outcome()
--> Result<(), Box<dyn std::error::Error>> {
-    let (address, _state, _live) =
-        spawn_server(fake_executor(8, QueueBehavior::GoalConflict)).await?;
-
-    let body = envelope_body(
-        "goal.read",
-        &goal_read_payload(Uuid::from_u128(0x103), Uuid::from_u128(0x107)),
-    );
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/goal.read",
-        Some(SECRET),
-        Some(&body),
-    )
-    .await?;
-    assert_eq!(status, 409);
-    assert_error_code(&response, ErrorCode::PlanningConflict)?;
-    let reply: serde_json::Value = serde_json::from_str(body_of(&response).as_str())?;
-    assert_eq!(reply["error"]["retryable"], false);
-    assert_eq!(reply["error"]["category"], "revision_conflict");
-    assert_eq!(reply["error"]["recovery_action"], "refresh_work");
     Ok(())
 }
 
@@ -588,12 +499,12 @@ async fn bearer_gate_all_non_health_endpoints() -> Result<(), Box<dyn std::error
     assert_eq!(status, 200);
 
     // Commands require the issuer bearer: a missing or wrong one is refused.
-    let body = envelope_body("goal.read", "{}");
+    let body = envelope_body("workspace.resolve", "{}");
     for bearer in [None, Some("wrong")] {
         let (status, response) = http_request(
             address,
             "POST",
-            "/api/v1/commands/goal.read",
+            "/api/v1/commands/workspace.resolve",
             bearer,
             Some(&body),
         )
@@ -622,9 +533,9 @@ async fn inflight_saturation_and_shutdown_phase_order() -> Result<(), Box<dyn st
     let (status, response) = http_request(
         address,
         "POST",
-        "/api/v1/commands/goal.read",
+        "/api/v1/commands/workspace.resolve",
         Some(SECRET),
-        Some(&envelope_body("goal.read", "{}")),
+        Some(&envelope_body("workspace.resolve", "{}")),
     )
     .await?;
     assert_eq!(status, 503);
@@ -633,14 +544,9 @@ async fn inflight_saturation_and_shutdown_phase_order() -> Result<(), Box<dyn st
     // Saturate the single queue slot, then observe the immediate typed
     // CapacityExceeded (no waiting).
     let stalled = forge_backend::parse_command(
-        forge_backend::CommandOp::GoalRead,
+        forge_backend::CommandOp::WorkspaceResolve,
         Uuid::from_u128(0x21),
-        &serde_json::json!({
-            "scope": {"workspace_id": WORKSPACE, "workspace_revision": 1,
-                "locator": {"location_id": Uuid::from_u128(1), "expected_revision": 1, "relative_root": "."}},
-            "activity_id": Uuid::from_u128(2),
-            "goal_id": Uuid::from_u128(3),
-        }),
+        &resolve_payload(),
     )?;
     {
         let executor_ref: &dyn CommandExecutor = executor.as_ref();
@@ -691,99 +597,17 @@ async fn capability_and_health_shape() -> Result<(), Box<dyn std::error::Error>>
     assert_eq!(status, 200);
     let capability: serde_json::Value = serde_json::from_str(body_of(&response).as_str())?;
     assert_eq!(capability["forge_api"], 1);
-    let Some(ops) = capability["supported_ops"].as_array() else {
-        return Err("capability must list supported ops".into());
-    };
-    assert!(ops.len() >= 10);
-    for operation in ["agent.binding.reject", "agent.binding.rejection_get"] {
-        assert_eq!(
-            ops.iter()
-                .filter(|value| value["op"].as_str() == Some(operation))
-                .count(),
-            1,
-            "capability must advertise {operation} exactly once"
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn binding_rejection_http_rejects_source_owned_or_unknown_input()
--> Result<(), Box<dyn std::error::Error>> {
-    let executor = fake_executor(8, QueueBehavior::Complete);
-    let (address, state, _live) = spawn_server(Arc::clone(&executor)).await?;
-    let mut payload = binding_rejection_payload();
-    payload["reserved_at_ms"] = serde_json::json!(30);
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/agent.binding.reject",
-        Some(SECRET),
-        Some(&binding_rejection_envelope(&payload)),
-    )
-    .await?;
-    assert_eq!(status, 400);
-    let reply: serde_json::Value = serde_json::from_str(body_of(&response).as_str())?;
-    assert_eq!(reply["error"]["code"], "INVALID_INPUT");
-    assert_eq!(
-        executor.submitted.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "malformed authority input must fail before bridge admission"
-    );
-    assert!(state.shutdown(Duration::from_secs(2)).await.is_successful());
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn binding_rejection_lost_reply_preserves_exact_get_selector()
--> Result<(), Box<dyn std::error::Error>> {
-    let live = common::LiveTestHandles::start("adapter")?;
-    let state = AppState::new(
-        config(0)?.with_command_deadline(Duration::from_millis(20)),
-        fake_executor(8, QueueBehavior::Stall),
-        live.handles(),
-    );
-    let address = serve(state.clone()).await?;
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/agent.binding.reject",
-        Some(SECRET),
-        Some(&binding_rejection_envelope(&binding_rejection_payload())),
-    )
-    .await?;
-    assert_eq!(status, 202);
-    let reply: serde_json::Value = serde_json::from_str(body_of(&response).as_str())?;
-    assert_eq!(reply["error"]["code"], "UNKNOWN_OUTCOME");
-    assert_eq!(reply["error"]["retryable"], false);
-    assert_eq!(
-        reply["error"]["readback"]["kind"],
-        "agent_binding_rejection"
-    );
-    assert_eq!(
-        reply["error"]["readback"]["workspace_id"],
-        Uuid::from_u128(2).to_string()
-    );
-    assert_eq!(
-        reply["error"]["readback"]["destination_id"],
-        Uuid::from_u128(7).to_string()
-    );
-    assert_eq!(
-        reply["error"]["readback"]["request_id"],
-        Uuid::from_u128(1).to_string()
-    );
-    assert_eq!(
-        reply["error"]["readback"]["session_id"],
-        Uuid::from_u128(5).to_string()
-    );
-    let digest = reply["error"]["readback"]["request_digest"]
-        .as_str()
-        .ok_or("request digest missing")?;
-    assert_eq!(
-        digest,
-        "1832e23b3d2acab13bda3fc25cfce47e3799fb99704626cc355560523e90e788"
-    );
-    assert!(state.shutdown(Duration::from_secs(2)).await.is_successful());
+    let expected = [
+        "location.remove",
+        "location.list",
+        "workspace.resolve",
+        "workspace.register",
+        "workspace.registration_probe",
+        "workspace.inventory",
+        "location.register",
+    ]
+    .map(|op| serde_json::json!({"op": op, "session_bound": false}));
+    assert_eq!(capability["supported_ops"], serde_json::json!(expected));
     Ok(())
 }
 
@@ -792,14 +616,11 @@ async fn admitted_command_missing_deadline_result_maps_to_unknown_outcome()
 -> Result<(), Box<dyn std::error::Error>> {
     let executor = fake_executor(8, QueueBehavior::Stall);
     let (address, _state, _live) = spawn_server(executor).await?;
-    let body = envelope_body(
-        "goal.read",
-        r#"{"scope":{"workspace_id":"00000000-0000-0000-0000-000000000050","workspace_revision":1,"locator":{"location_id":"00000000-0000-0000-0000-000000000001","expected_revision":1,"relative_root":"."}},"activity_id":"00000000-0000-0000-0000-000000000002","goal_id":"00000000-0000-0000-0000-000000000004"}"#,
-    );
+    let body = envelope_body("workspace.resolve", &resolve_payload().to_string());
     let (status, response) = http_request(
         address,
         "POST",
-        "/api/v1/commands/goal.read",
+        "/api/v1/commands/workspace.resolve",
         Some(SECRET),
         Some(&body),
     )
@@ -869,177 +690,5 @@ async fn admitted_workspace_registration_unknown_outcome_carries_request_readbac
         assert!(reply["error"]["readback"].get("workspace").is_none());
         assert!(state.shutdown(Duration::from_secs(2)).await.is_successful());
     }
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn admitted_mutation_failures_carry_typed_request_readback()
--> Result<(), Box<dyn std::error::Error>> {
-    for behavior in [QueueBehavior::Stall, QueueBehavior::CommittedUnconfirmed] {
-        assert_mutation_readback(behavior).await?;
-    }
-    Ok(())
-}
-
-async fn assert_mutation_readback(
-    behavior: QueueBehavior,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let executor = fake_executor(8, behavior);
-    let live = common::LiveTestHandles::start("adapter")?;
-    let state = AppState::new(
-        config(0)?.with_command_deadline(Duration::from_millis(20)),
-        executor,
-        live.handles(),
-    );
-    let address = serve(state.clone()).await?;
-    let authority = &serde_json::json!({
-        "scope": {
-            "workspace_id": Uuid::from_u128(0x101),
-            "workspace_revision": 7,
-            "locator": {
-                "location_id": Uuid::from_u128(0x102),
-                "expected_revision": 3,
-                "relative_root": "."
-            }
-        },
-        "activity": {
-            "activity_id": Uuid::from_u128(0x103),
-            "runtime_instance_id": Uuid::from_u128(0x104),
-        },
-        "actor": {
-            "session_id": Uuid::from_u128(0x105),
-            "principal": { "kind": "trusted_stdio" },
-            "agent_id": Uuid::from_u128(0x106),
-        },
-    });
-    assert_activity_close_readback(address, authority).await?;
-    let lease_id = Uuid::from_u128(0x201);
-    let payload = serde_json::json!({
-        "scope": authority["scope"],
-        "activity_id": authority["activity"]["activity_id"],
-        "actor": {
-            "session_id": authority["actor"]["session_id"],
-            "principal": authority["actor"]["principal"],
-            "agent_id": authority["actor"]["agent_id"],
-        },
-        "writer_lease_id": lease_id,
-        "duration_ms": 1000,
-        "scopes": [{"kind":"exact_path", "path_base64":"dGVzdC50eHQ"}],
-    });
-    let body = envelope_body("writer_lease.acquire", &payload.to_string());
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/writer_lease.acquire",
-        Some(SECRET),
-        Some(&body),
-    )
-    .await?;
-    assert_eq!(status, 202, "lease deadline response: {response}");
-    let reply: serde_json::Value = serde_json::from_str(body_of(&response).as_str())?;
-    assert_eq!(reply["error"]["readback"]["kind"], "writer_lease");
-    assert_eq!(
-        reply["error"]["readback"]["writer_lease_id"],
-        serde_json::json!(lease_id)
-    );
-    assert_planning_readback(address, authority).await?;
-    let shutdown = state.shutdown(Duration::from_millis(100)).await;
-    assert!(shutdown.is_successful());
-    Ok(())
-}
-
-async fn assert_activity_close_readback(
-    address: std::net::SocketAddr,
-    authority: &serde_json::Value,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let payload = serde_json::json!({"scope":authority["scope"],
-        "activity_id":authority["activity"]["activity_id"],
-        "runtime_instance_id":authority["activity"]["runtime_instance_id"],"expected_lease_revision":1});
-    let body = envelope_body("activity.close", &payload.to_string());
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/activity.close",
-        Some(SECRET),
-        Some(&body),
-    )
-    .await?;
-    let reply: serde_json::Value = serde_json::from_str(body_of(&response).as_str())?;
-    assert_eq!(status, 202, "close outcome: {reply}");
-    assert_eq!(reply["error"]["code"], "UNKNOWN_OUTCOME");
-    assert_eq!(
-        reply["error"]["readback"],
-        serde_json::json!({"kind":"activity_lifecycle",
-        "workspace_id":authority["scope"]["workspace_id"],"activity_id":payload["activity_id"],
-        "runtime_instance_id":payload["runtime_instance_id"],"expected_lease_revision":1})
-    );
-    Ok(())
-}
-
-async fn assert_planning_readback(
-    address: std::net::SocketAddr,
-    authority: &serde_json::Value,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let planning = serde_json::json!({
-        "scope":authority["scope"], "activity_id":authority["activity"]["activity_id"],
-        "actor":{"session_id":authority["actor"]["session_id"],"principal":authority["actor"]["principal"],
-            "agent_id":authority["actor"]["agent_id"],"expected_coordinator_revision":1},
-    });
-    let goal_id = Uuid::from_u128(0x501);
-    let mutation_request_id = Uuid::from_u128(0x502);
-    let create = serde_json::json!({
-        "authority":planning,"goal_id":goal_id,"mutation_request_id":mutation_request_id,"observed_at_ms":1,
-        "contract":{"objective":"Goal unknown outcome","success_criteria":["Keep receipt identity"],
-            "constraints":[],"out_of_scope":[],"stop_conditions":[],"verification_requirements":[]},
-    });
-    let body = envelope_body("goal.create", &create.to_string());
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/goal.create",
-        Some(SECRET),
-        Some(&body),
-    )
-    .await?;
-    assert_eq!(status, 202, "Goal outcome: {response}");
-    let reply: serde_json::Value = serde_json::from_str(&body_of(&response))?;
-    let hint = &reply["error"]["readback"];
-    assert_eq!(hint["kind"], "goal_mutation");
-    assert_eq!(hint["goal_id"], serde_json::json!(goal_id));
-    assert_eq!(
-        hint["mutation_request_id"],
-        serde_json::json!(mutation_request_id)
-    );
-    assert_eq!(hint["workspace_id"], authority["scope"]["workspace_id"]);
-    assert_eq!(hint["activity_id"], authority["activity"]["activity_id"]);
-    assert_eq!(hint["request_digest"].as_str().map(str::len), Some(64));
-    assert_eq!(reply["error"]["retryable"], false);
-    let plan_id = Uuid::from_u128(0x503);
-    let plan = serde_json::json!({
-        "authority":planning,"goal_id":goal_id,"plan_request_id":plan_id,"expected_goal_revision":1,
-        "observed_at_ms":1,"history_update_id":Uuid::from_u128(0x504),"history_update_sequence":1,
-        "draft":{"revision_id":Uuid::from_u128(0x505),"dag_revision":1,"edges":[],"lineage":[],
-            "nodes":[{"node_id":Uuid::from_u128(0x506),"ordinal":0,"title":"Plan","objective":"Keep identity",
-                "acceptance":["Observe receipt"],"lifecycle":{"state":"pending"}}]},
-    });
-    let body = envelope_body("dag.plan_commit", &plan.to_string());
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/dag.plan_commit",
-        Some(SECRET),
-        Some(&body),
-    )
-    .await?;
-    assert_eq!(status, 202, "DAG outcome: {response}");
-    let reply: serde_json::Value = serde_json::from_str(&body_of(&response))?;
-    let hint = &reply["error"]["readback"];
-    assert_eq!(hint["kind"], "dag_plan");
-    assert_eq!(hint["goal_id"], serde_json::json!(goal_id));
-    assert_eq!(hint["plan_request_id"], serde_json::json!(plan_id));
-    assert_eq!(hint["workspace_id"], authority["scope"]["workspace_id"]);
-    assert_eq!(hint["activity_id"], authority["activity"]["activity_id"]);
-    assert_eq!(hint["draft_digest"].as_str().map(str::len), Some(64));
-    assert_eq!(reply["error"]["retryable"], false);
     Ok(())
 }

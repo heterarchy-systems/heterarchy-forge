@@ -1,75 +1,31 @@
-//! Focused backend-boundary proof for the Location topology ops over a real
-//! control worker: `location.register`, `location.state`, `location.list`,
-//! the unauthenticated `/readyz` control probe, and the capability document.
-//! No session authority participates: these ops are
-//! issuer-only by contract.
-//!
-//! Workspace registration/inventory and native-byte identity consumption have
-//! separate real SQLite/control/HTTP coverage in `workspace_registration.rs`.
+//! `location.register`, `location.list` and `/readyz` over a real control worker.
 
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[allow(
-    clippy::too_many_lines,
-    reason = "One linear proof per boundary op keeps the assertion order reviewable."
-)]
-async fn location_topology_ops_serve_over_real_control() -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!(
-        "heterarchy-forge-backend-registry-{}-{}",
-        std::process::id(),
-        Uuid::now_v7()
-    ));
-    let extra_root = root.join("extra-location");
+async fn location_topology_ops_serve_over_real_control() -> Result<(), Box<dyn Error>> {
+    let root = TestRoot::new("registry")?;
+    let extra_root = root.0.join("extra-location");
     fs::create_dir_all(&extra_root)?;
-    let registry_path = root.join("registry.sqlite3");
-    let now = timestamp_now()?;
-    drop(GlobalRegistry::open(&registry_path)?);
-    let (client, mut worker) = ForgeControlWorker::start(ForgeControl::for_test(
-        GlobalRegistry::open_existing(&registry_path)?,
-    ))?;
-    let (activity_leases, mut lease_worker) = ForgeControlWorker::start_activity_lease(
-        ForgeControl::for_test(GlobalRegistry::open_existing(&registry_path)?),
-    )?;
-    let boot_instance = Uuid::now_v7();
-    let state = assemble(
-        backend_config()?,
-        forge_backend::http::BackendClients {
-            control: &client,
-            activity_leases: &activity_leases,
-            runtime_instance_id: boot_instance,
-            destination_id: Uuid::now_v7(),
-        },
-    )?;
-    let address = serve(state.clone()).await?;
+    let host = root.serve().await?;
+    let address = host.address;
 
     let extra_id = Uuid::now_v7();
-    let (status, response) = register_location(address, extra_id, &extra_root, now.get()).await?;
+    let (status, response) = register_location(address, extra_id, &extra_root).await?;
     assert_eq!(status, 200, "location.register response: {response}");
     assert_eq!(response["ok"], true);
     assert_eq!(response["result"]["state"], "enabled");
     assert_eq!(response["result"]["revision"], 1);
 
     // Duplicate root: typed durable conflict, not generic unavailability.
-    let (status, response) =
-        register_location(address, Uuid::now_v7(), &extra_root, now.get()).await?;
+    let (status, response) = register_location(address, Uuid::now_v7(), &extra_root).await?;
     assert_eq!(status, 409, "duplicate root response: {response}");
     assert_eq!(response["error"]["code"], "WORKSPACE_ROOT_CONFLICT");
 
     // Duplicate identity with a fresh existing path: the other typed conflict.
-    let other_path = root.join("other-path");
+    let other_path = root.0.join("other-path");
     fs::create_dir_all(&other_path)?;
-    let (status, response) = post_command(
-        address,
-        "location.register",
-        json!({
-            "location_id": extra_id,
-            "name": "extra",
-            "path": other_path.to_string_lossy(),
-            "observed_at_ms": now.get(),
-        }),
-    )
-    .await?;
+    let (status, response) = register_location(address, extra_id, &other_path).await?;
     assert_eq!(status, 409, "duplicate identity response: {response}");
     assert_eq!(response["error"]["code"], "WORKSPACE_IDENTITY_CONFLICT");
 
@@ -86,60 +42,21 @@ async fn location_topology_ops_serve_over_real_control() -> Result<(), Box<dyn s
         "registered Location missing from location.list: {listed:?}"
     );
 
-    // Disable through the optimistic-concurrency state op.
-    let (status, response) = post_command(
-        address,
-        "location.state",
-        json!({
-            "location_id": extra_id,
-            "expected_revision": 1,
-            "state": "disabled",
-            "observed_at_ms": now.get(),
-        }),
-    )
-    .await?;
-    assert_eq!(status, 200, "location.state response: {response}");
-    assert_eq!(response["result"]["state"], "disabled");
-    assert_eq!(response["result"]["revision"], 2);
-
-    // Stale revision is a typed stale-revision rejection.
-    let (status, response) = post_command(
-        address,
-        "location.state",
-        json!({
-            "location_id": extra_id,
-            "expected_revision": 1,
-            "state": "enabled",
-            "observed_at_ms": now.get(),
-        }),
-    )
-    .await?;
-    assert_eq!(status, 409, "stale location.state response: {response}");
-    assert_eq!(response["error"]["code"], "STALE_REVISION");
-
     // Readiness proves the control dependency answers; liveness stays plain.
-    let (status, ready) = get_unauthenticated(address, "/readyz").await?;
+    let (status, ready) = get(address, "/readyz").await?;
     assert_eq!(status, 200, "readyz response: {ready}");
+    let ready: Value = serde_json::from_str(&ready)?;
     assert_eq!(ready["ready"], true);
     assert_eq!(ready["checks"]["control_worker"]["ready"], true);
-    let (status, health) = get_unauthenticated(address, "/healthz").await?;
-    assert_eq!(status, 200);
-    assert_eq!(health, "ok");
-
-    let shutdown = state.shutdown(Duration::from_secs(5)).await;
-    assert!(shutdown.is_successful(), "backend shutdown incomplete");
-    worker.shutdown()?;
-    lease_worker.shutdown()?;
-    fs::remove_dir_all(root)?;
-    Ok(())
+    assert_eq!(get(address, "/healthz").await?, (200, "ok".to_owned()));
+    host.stop().await
 }
 
 async fn register_location(
     address: SocketAddr,
     location_id: Uuid,
     path: &Path,
-    observed_at_ms: i64,
-) -> Result<(u16, Value), Box<dyn std::error::Error>> {
+) -> Result<(u16, Value), Box<dyn Error>> {
     post_command(
         address,
         "location.register",
@@ -147,29 +64,8 @@ async fn register_location(
             "location_id": location_id,
             "name": "extra",
             "path": path.to_string_lossy(),
-            "observed_at_ms": observed_at_ms,
+            "observed_at_ms": 1,
         }),
     )
     .await
-}
-
-pub(super) async fn get_unauthenticated(
-    address: SocketAddr,
-    path: &str,
-) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
-    let mut stream = tokio::net::TcpStream::connect(address).await?;
-    stream.write_all(request.as_bytes()).await?;
-    let response = read_response_bounded(&mut stream).await?;
-    let text = String::from_utf8(response)?;
-    let status = text
-        .split_whitespace()
-        .nth(1)
-        .ok_or("HTTP status missing")?
-        .parse::<u16>()?;
-    let body = text.split_once("\r\n\r\n").ok_or("HTTP body missing")?.1;
-    if path == "/healthz" {
-        return Ok((status, Value::String(body.to_owned())));
-    }
-    Ok((status, serde_json::from_str(body)?))
 }

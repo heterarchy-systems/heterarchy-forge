@@ -26,29 +26,14 @@ fn registration_relative_root() -> PathBuf {
     reason = "One linear real-listener proof preserves registration, replay, physical/revision fences and read-only assertion ordering."
 )]
 async fn registration_probe_register_replay_and_fences_use_the_application_owner()
--> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!("forge-http-registration-{}", Uuid::now_v7()));
-    let location_root = root.join("location");
+-> Result<(), Box<dyn Error>> {
+    let root = TestRoot::new("registration")?;
+    let location_root = root.0.join("location");
     let relative = registration_relative_root();
     let workspace_root = location_root.join(&relative);
     fs::create_dir_all(&workspace_root)?;
-    let (client, mut worker) = ForgeControlWorker::start(ForgeControl::for_test(
-        GlobalRegistry::open(root.join("registry.sqlite3"))?,
-    ))?;
-    let (activity_leases, mut lease_worker) =
-        ForgeControlWorker::start_activity_lease(ForgeControl::for_test(
-            GlobalRegistry::open_existing(root.join("registry.sqlite3"))?,
-        ))?;
-    let state = assemble(
-        backend_config()?,
-        forge_backend::http::BackendClients {
-            control: &client,
-            activity_leases: &activity_leases,
-            runtime_instance_id: Uuid::now_v7(),
-            destination_id: Uuid::now_v7(),
-        },
-    )?;
-    let address = serve(state.clone()).await?;
+    let host = root.serve().await?;
+    let address = host.address;
     let location_id = Uuid::now_v7();
     let (status, _) = post_command(
         address,
@@ -61,7 +46,7 @@ async fn registration_probe_register_replay_and_fences_use_the_application_owner
     )
     .await?;
     assert_eq!(status, 200);
-    let locator = forge_control::WorkspaceLocator::new(
+    let locator = WorkspaceLocator::new(
         LocationId::from_uuid(location_id),
         LocationRevision::INITIAL,
         &relative,
@@ -157,7 +142,7 @@ async fn registration_probe_register_replay_and_fences_use_the_application_owner
     // A symlink substitution is not a selectable Workspace, even inside the Location.
     let alias = location_root.join("alias");
     std::os::unix::fs::symlink(&workspace_root, &alias)?;
-    let alias_locator = forge_control::WorkspaceLocator::new(
+    let alias_locator = WorkspaceLocator::new(
         LocationId::from_uuid(location_id),
         LocationRevision::INITIAL,
         "alias",
@@ -172,18 +157,32 @@ async fn registration_probe_register_replay_and_fences_use_the_application_owner
         .0,
         200
     );
-    let (status, _) = post_command(address, "location.state", json!({
-        "location_id": location_id, "expected_revision": 1, "state": "disabled", "observed_at_ms": 4,
-    })).await?;
+    // A restarted host serves the same registered state.
+    host.stop().await?;
+    let host = root.serve().await?;
+    let address = host.address;
+    let (status, restarted) = post_command(
+        address,
+        "workspace.registration_probe",
+        json!({"locator": locator.encode()}),
+    )
+    .await?;
+    assert_eq!(status, 200, "{restarted}");
+    assert_eq!(restarted["result"], current["result"]);
+
+    let (status, _) = post_command(
+        address,
+        "location.remove",
+        json!({
+            "location_id": location_id, "expected_revision": 1, "mode": {"kind": "list_only"},
+        }),
+    )
+    .await?;
     assert_eq!(status, 200);
     let (status, revision_rejection) = post_command(address, "workspace.register", request).await?;
     assert_eq!(status, 409);
     assert_eq!(revision_rejection["error"]["code"], "STALE_REVISION");
     assert_eq!(fs::read(&database)?, before_probe);
 
-    assert!(state.shutdown(Duration::from_secs(5)).await.is_successful());
-    worker.shutdown()?;
-    lease_worker.shutdown()?;
-    fs::remove_dir_all(root)?;
-    Ok(())
+    host.stop().await
 }

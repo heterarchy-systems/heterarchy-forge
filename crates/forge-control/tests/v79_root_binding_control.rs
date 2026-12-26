@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use forge_control::{
-    ControlErrorCode, ForgeControl, RegisterLocationRequest, WorkspaceDoctorAggregateOutcome,
-    WorkspaceDoctorRequest, WorkspaceRegistrationOutcome, WorkspaceRegistrationRequest,
+    ControlErrorCode, ForgeControl, RegisterLocationRequest, WorkspaceRegistrationOutcome,
+    WorkspaceRegistrationRequest,
 };
 use forge_domain::{
     EstablishWorkspace, LocationId, LocationRevision, RegisteredWorkspace, TimestampMillis,
@@ -149,7 +149,7 @@ fn create_v78_fixture(
 
     let location_id = LocationId::from_uuid(Uuid::from_u128(seed));
     let workspace_id = WorkspaceId::from_uuid(Uuid::from_u128(seed + 1));
-    let mut control = ForgeControl::for_test(GlobalRegistry::open(&registry_path)?);
+    let mut control = ForgeControl::new(GlobalRegistry::open(&registry_path)?);
     let location = control.register_location(RegisterLocationRequest {
         id: location_id,
         name: "v79 control root binding fixture".to_owned(),
@@ -321,23 +321,6 @@ fn probe_then_register_workspace_upgrades_v78_to_v79_preserving_identity_and_rev
         fixture.observed.stable_fingerprint()
     );
     assert_eq!(probe_after.workspace.as_ref(), Some(&upgraded));
-
-    let scope = fixture.control.resolve_workspace(
-        fixture.location_id,
-        LocationRevision::INITIAL,
-        &fixture.locator,
-    )?;
-    let doctor = fixture
-        .control
-        .workspace_doctor(&WorkspaceDoctorRequest { scope })?;
-    assert_eq!(doctor.report().schema_version(), 79);
-    assert!(doctor.report().is_healthy());
-    assert_eq!(doctor.outcome(), WorkspaceDoctorAggregateOutcome::Healthy);
-    assert_eq!(doctor.report().workspace_id(), fixture.original_ws.id());
-    assert_eq!(
-        doctor.report().workspace_revision(),
-        fixture.original_ws.revision()
-    );
     Ok(())
 }
 
