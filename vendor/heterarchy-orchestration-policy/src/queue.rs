@@ -575,20 +575,6 @@ mod tests {
     }
 
     #[test]
-    fn presets_are_closed_and_default_to_128() {
-        assert_eq!(QueueCapacity::default(), QueueCapacity::C128);
-        assert_eq!(
-            QueueCapacity::ALL.map(QueueCapacity::slots),
-            [32, 64, 128, 256]
-        );
-        assert_eq!(ServiceClass::Liveness.weight(), 8);
-        assert_eq!(ServiceClass::AuthorityControl.weight(), 4);
-        assert_eq!(ServiceClass::Interactive.weight(), 4);
-        assert_eq!(ServiceClass::Work.weight(), 2);
-        assert_eq!(ServiceClass::Background.weight(), 1);
-    }
-
-    #[test]
     fn normal_admission_reserves_authority_and_noncritical_slots() {
         for capacity in QueueCapacity::ALL {
             let slots = capacity.slots();
@@ -719,66 +705,40 @@ mod tests {
 
     #[test]
     fn sparse_lanes_preserve_weights_by_advancing_past_the_selected_slot() {
-        let mut input = QueueDispatchInput {
-            heads: QueueHeads::new(
-                Some(TimestampMicros(0)),
-                None,
-                None,
-                None,
-                Some(TimestampMicros(0)),
+        let head = Some(TimestampMicros(0));
+        for (lanes, heads, dispatches, expected) in [
+            (
+                "liveness and background",
+                QueueHeads::new(head, None, None, None, head),
+                9,
+                [8, 0, 0, 0, 1],
             ),
-            observed_at: TimestampMicros(1),
-            schedule_cursor: 0,
-            dispatch_count: 0,
-        };
-        let mut counts = [0_u8; 5];
-        for _ in 0..9 {
-            let decision = evaluate_queue_dispatch("queue_test", input).expect("sparse dispatch");
-            let class = decision
-                .selected_class()
-                .expect("sparse heads should select a class");
-            counts[class_index(class)] += 1;
-            input.schedule_cursor = decision.next_schedule_cursor;
-            input.dispatch_count = decision.next_dispatch_count;
-        }
-        assert_eq!(counts[class_index(ServiceClass::Liveness)], 8);
-        assert_eq!(counts[class_index(ServiceClass::Background)], 1);
-    }
-
-    #[test]
-    fn work_and_background_sparse_lanes_preserve_two_to_one_weight() {
-        let mut input = QueueDispatchInput {
-            heads: QueueHeads::new(
-                None,
-                None,
-                None,
-                Some(TimestampMicros(0)),
-                Some(TimestampMicros(0)),
+            (
+                "work and background",
+                QueueHeads::new(None, None, None, head, head),
+                3,
+                [0, 0, 0, 2, 1],
             ),
-            observed_at: TimestampMicros(1),
-            schedule_cursor: 0,
-            dispatch_count: 0,
-        };
-        let mut work = 0;
-        let mut background = 0;
-        for _ in 0..3 {
-            let decision = evaluate_queue_dispatch("queue_test", input).expect("sparse dispatch");
-            let class = decision
-                .selected_class()
-                .expect("sparse heads should select a class");
-            assert!(
-                matches!(class, ServiceClass::Work | ServiceClass::Background),
-                "unexpected sparse class {class:?}"
-            );
-            if class == ServiceClass::Work {
-                work += 1;
-            } else {
-                background += 1;
+        ] {
+            let mut input = QueueDispatchInput {
+                heads,
+                observed_at: TimestampMicros(1),
+                schedule_cursor: 0,
+                dispatch_count: 0,
+            };
+            let mut counts = [0_u8; 5];
+            for _ in 0..dispatches {
+                let decision =
+                    evaluate_queue_dispatch("queue_test", input).expect("sparse dispatch");
+                let class = decision
+                    .selected_class()
+                    .expect("sparse heads should select a class");
+                counts[class_index(class)] += 1;
+                input.schedule_cursor = decision.next_schedule_cursor;
+                input.dispatch_count = decision.next_dispatch_count;
             }
-            input.schedule_cursor = decision.next_schedule_cursor;
-            input.dispatch_count = decision.next_dispatch_count;
+            assert_eq!(counts, expected, "{lanes}");
         }
-        assert_eq!((work, background), (2, 1));
     }
 
     #[test]

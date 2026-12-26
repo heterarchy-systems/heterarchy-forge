@@ -11,7 +11,7 @@
 
 [package]
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.98"
 name = "heterarchy-orchestration-policy"
 version = "0.1.0"
 build = false
@@ -30,10 +30,8 @@ path = "src/lib.rs"
 version = "1.0"
 features = ["derive"]
 
-[dev-dependencies.proptest]
-version = "1.11"
-features = ["std"]
-default-features = false
+[dependencies.serde_json]
+version = "=1.0.151"
 
 [lints.clippy]
 dbg_macro = "deny"
@@ -54,3 +52,4 @@ priority = -1
 [lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
+warnings = "deny"
