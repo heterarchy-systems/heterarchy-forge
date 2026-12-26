@@ -19,9 +19,7 @@ pub use canonical_verification::{
 };
 pub use confinement::{
     ConfinedFileRead, ConfinedFilesystemError, ConfinedWorkspace, ConfinedWorkspaceWriteGuard,
-    FilesystemOperation, MAX_FILE_PATH_COMPONENTS, MAX_FILE_READ_BYTES, MAX_HASHED_FILE_BYTES,
-    MAX_VERIFICATION_INPUT_MANIFEST_BYTES, PublishedVerificationInput, StagedVerificationInput,
-    VerificationInputError, WorkspaceStateRemoval,
+    FilesystemOperation, MAX_FILE_PATH_COMPONENTS, MAX_HASHED_FILE_BYTES, WorkspaceStateRemoval,
 };
 pub use dag_run_workspace::{
     DagRunCandidateAdmissionReceipt, DagRunCandidatePreparation,
@@ -39,9 +37,8 @@ pub use dag_run_workspace::{
     verify_dag_run_scoped_source_unchanged,
 };
 pub use diff_artifact::{
-    DiffArtifactDeleteStatus, DiffArtifactExpectation, DiffArtifactInventory,
-    DiffArtifactOperation, DiffArtifactStore, DiffArtifactStoreError, MAX_DIFF_COMPRESSED_BYTES,
-    MAX_DIFF_RENDERED_BYTES, diff_path_label,
+    DiffArtifactExpectation, DiffArtifactInventory, DiffArtifactOperation, DiffArtifactStore,
+    DiffArtifactStoreError, MAX_DIFF_COMPRESSED_BYTES, MAX_DIFF_RENDERED_BYTES,
 };
 pub use discovery::{
     WorkspaceCandidate, WorkspaceCandidateKey, WorkspaceCandidateKind, WorkspaceDiscovery,
@@ -55,11 +52,10 @@ pub use node_workspace::{
     NodeWorkspaceCandidateReceipt, NodeWorkspaceCompletedState, NodeWorkspaceCompletionReceipt,
     NodeWorkspaceError, NodeWorkspaceManifestDelta, NodeWorkspaceManifestFileChange,
     NodeWorkspaceManifestFileState, NodeWorkspaceReceipt, NodeWorkspaceWriteScopeCheck,
-    checkout_node_workspace_candidate_to_dir, complete_and_handoff_node_workspace_in,
-    handoff_verified_node_downstreams_in, inspect_dag_settlement, inspect_node_workspace,
-    inspect_node_workspace_candidate_delta, inspect_node_workspace_manifest_delta,
-    promote_verified_candidate_manifest_in, provision_node_workspace_in,
-    seal_node_workspace_candidate_in, settle_dag_revision_workspace,
+    complete_and_handoff_node_workspace_in, handoff_verified_node_downstreams_in,
+    inspect_dag_settlement, inspect_node_workspace, inspect_node_workspace_candidate_delta,
+    inspect_node_workspace_manifest_delta, promote_verified_candidate_manifest_in,
+    provision_node_workspace_in, seal_node_workspace_candidate_in, settle_dag_revision_workspace,
     validate_node_workspace_candidate_write_scope, verify_dag_revision_settled,
 };
 pub use root_fingerprint::{

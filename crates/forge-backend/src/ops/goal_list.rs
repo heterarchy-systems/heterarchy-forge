@@ -46,13 +46,14 @@ pub(super) fn parse_list(value: &Value) -> Result<GoalListCommand, ForgeError> {
 /// projection shared with `goal.read`.
 pub(super) fn execute_list(
     client: &ForgeControlClient,
-    command: &GoalListCommand,
+    command: GoalListCommand,
 ) -> Result<Value, ForgeError> {
+    let scope = super::scope_json(&command.scope)?;
     let goals = client
-        .goal_list(command.scope.clone(), command.activity_id, command.limit)
+        .goal_list(command.scope, command.activity_id, command.limit)
         .map_err(|error| super::forge_error_of_client(&error))?;
     Ok(json!({
-        "scope": super::scope_json(&command.scope)?,
+        "scope": scope,
         "activity_id": command.activity_id.into_uuid(),
         "goals": goals.iter().map(super::plan::goal_json).collect::<Vec<_>>(),
     }))

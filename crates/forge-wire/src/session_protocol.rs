@@ -259,12 +259,6 @@ impl RemoteSessionResolveReply {
     }
 }
 
-pub fn decode_request(
-    value: serde_json::Value,
-) -> Result<RemoteSessionResolveRequest, SessionProtocolError> {
-    serde_json::from_value(value).map_err(|_| SessionProtocolError::MalformedWire)
-}
-
 pub fn decode_reply(
     value: serde_json::Value,
 ) -> Result<RemoteSessionResolveReply, SessionProtocolError> {
@@ -342,16 +336,14 @@ mod tests {
     fn malformed_old_and_wrong_version_requests_are_rejected()
     -> Result<(), Box<dyn std::error::Error>> {
         let old = serde_json::json!({"valid": true});
-        assert_eq!(
-            decode_request(old),
-            Err(SessionProtocolError::MalformedWire)
-        );
+        assert!(serde_json::from_value::<RemoteSessionResolveRequest>(old).is_err());
 
-        let wrong_version = decode_request(serde_json::json!({
-            "version": 2,
-            "session_id": Uuid::from_u128(21),
-            "principal": {"kind": "trusted_stdio"}
-        }))?;
+        let wrong_version: RemoteSessionResolveRequest =
+            serde_json::from_value(serde_json::json!({
+                "version": 2,
+                "session_id": Uuid::from_u128(21),
+                "principal": {"kind": "trusted_stdio"}
+            }))?;
         assert!(matches!(
             wrong_version.into_request(),
             Err(SessionProtocolError::UnsupportedVersion {
@@ -360,11 +352,12 @@ mod tests {
             })
         ));
 
-        let bad_principal = decode_request(serde_json::json!({
-            "version": REMOTE_SESSION_PROTOCOL_VERSION,
-            "session_id": Uuid::from_u128(22),
-            "principal": {"kind": "direct_token", "token_id": Uuid::nil()}
-        }))?;
+        let bad_principal: RemoteSessionResolveRequest =
+            serde_json::from_value(serde_json::json!({
+                "version": REMOTE_SESSION_PROTOCOL_VERSION,
+                "session_id": Uuid::from_u128(22),
+                "principal": {"kind": "direct_token", "token_id": Uuid::nil()}
+            }))?;
         assert!(matches!(
             bad_principal.into_request(),
             Err(SessionProtocolError::NilIdentity(

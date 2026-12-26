@@ -281,20 +281,21 @@ const SEED_DIFF_ZST: &[u8] = &[
     48, 32, 43, 49, 32, 64, 64, 10, 43, 115, 101, 101, 100, 10, 35, 60, 242, 250,
 ];
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn seed_applied_file_diff(
     control: &ForgeControl,
     scope: &ResolvedWorkspaceScope,
-    activity: crate::FileActivityScope,
-    goal: Option<forge_domain::GoalWorkAttribution>,
+    activity_id: ActivityId,
     change_set_id: forge_domain::ChangeSetId,
     mutation_id: forge_domain::FileMutationId,
     relative_path: &WorkspaceRelativePath,
     content: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::ffi::OsStrExt;
-    let (fresh_scope, layout, store) = control.open_effect_workspace(scope)?;
-    let activity_row = crate::filesystem::authorize_activity(&store, activity)?;
+    let (fresh_scope, layout, store) = control.open_resolved_workspace_with_layout(
+        scope.locator().location_id(),
+        scope.locator().expected_revision(),
+        scope.locator(),
+    )?;
     let diff_id = forge_domain::DiffId::for_change_set(change_set_id);
     let artifact_name = format!("diff_{diff_id}.diff.zst");
     let target = layout.workspace_root().join(relative_path.as_path());
@@ -318,7 +319,7 @@ pub(crate) fn seed_applied_file_diff(
     drop(store);
     let connection = rusqlite::Connection::open(layout.database_path())?;
     connection.pragma_update(None, "foreign_keys", true)?;
-    let ts = activity.observed_at.get();
+    let ts = 20_i64;
     connection.execute(
         "INSERT INTO diff_evidence (
             diff_id, changeset_id, workspace_id, activity_id, origin_kind, mutation_id,
@@ -335,7 +336,7 @@ pub(crate) fn seed_applied_file_diff(
             diff_id.into_uuid().as_bytes().as_slice(),
             change_set_id.into_uuid().as_bytes().as_slice(),
             fresh_scope.workspace_id().into_uuid().as_bytes().as_slice(),
-            activity_row.id().into_uuid().as_bytes().as_slice(),
+            activity_id.into_uuid().as_bytes().as_slice(),
             mutation_id.into_uuid().as_bytes().as_slice(),
             artifact_path.as_path().as_os_str().as_bytes(),
             expected.compressed_hash().as_bytes().as_slice(),
@@ -358,31 +359,6 @@ pub(crate) fn seed_applied_file_diff(
             0_i64,
         ],
     )?;
-    if let Some(attribution) = goal {
-        connection.execute(
-            "INSERT OR IGNORE INTO goal_evidence_refs (goal_id, evidence_kind, evidence_id, associated_at_ms)
-             VALUES (?1, 0, ?2, ?3)",
-            rusqlite::params![
-                attribution.goal().goal_id().into_uuid().as_bytes().as_slice(),
-                change_set_id.into_uuid().as_bytes().as_slice(),
-                ts,
-            ],
-        )?;
-        if let Some(node) = attribution.node() {
-            connection.execute(
-                "INSERT OR IGNORE INTO goal_dag_node_evidence_refs (
-                    goal_id, dag_revision, node_id, evidence_kind, evidence_id, associated_at_ms
-                 ) VALUES (?1, ?2, ?3, 0, ?4, ?5)",
-                rusqlite::params![
-                    node.goal_id().into_uuid().as_bytes().as_slice(),
-                    node.dag_revision().get(),
-                    node.node_id().into_uuid().as_bytes().as_slice(),
-                    change_set_id.into_uuid().as_bytes().as_slice(),
-                    ts,
-                ],
-            )?;
-        }
-    }
     drop(connection);
     Ok(())
 }

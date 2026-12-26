@@ -1,9 +1,8 @@
 use forge_domain::{
     ActivityId, AgentDeclaredRole, AgentDisplayName, AgentInstanceId, AgentSessionId,
     AgentTransportKind, AuthenticatedPrincipal, DagAcceptanceCriterion, DagNodeObjective,
-    DagNodeOrdinal, DagNodeTitle, DirectTokenId, ExecutionId, GoalContract, GoalEvidenceRef,
-    GoalNodeAttribution, GoalObjective, GoalRevision, GoalStatement, RegisteredAgentInstance,
-    RegisteredGoal, WorkspaceId,
+    DagNodeOrdinal, DagNodeTitle, DirectTokenId, GoalContract, GoalObjective, GoalRevision,
+    GoalStatement, RegisteredAgentInstance, RegisteredGoal, WorkspaceId,
 };
 use uuid::Uuid;
 
@@ -487,85 +486,6 @@ fn completed_node_evidence_is_carried_into_the_new_revision()
 }
 
 #[test]
-fn node_evidence_association_allows_goal_bound_refs_beyond_old_node_cap_and_exact_retry()
--> Result<(), Box<dyn std::error::Error>> {
-    let (mut connection, goal) = repository()?;
-    let node_definition = definition(0x4600, 0)?;
-    let (dag, nodes) = revision(&goal, 1, vec![node_definition], Vec::new())?;
-    let _ = insert_revision(&mut connection, &dag, &nodes, &[], None)?;
-    let active = start_node(
-        &mut connection,
-        node_transition(&goal, dag.number(), &nodes[0], timestamp(20)?),
-    )?;
-    let attribution = GoalNodeAttribution::new(
-        goal.id(),
-        goal.revision(),
-        dag.number(),
-        active.id(),
-        active.revision(),
-    );
-    let evidence: Vec<_> = (0..33_u128)
-        .map(|index| {
-            GoalEvidenceRef::Execution(ExecutionId::from_uuid(Uuid::from_u128(0x4700 + index)))
-        })
-        .collect();
-    for (index, evidence) in evidence.iter().copied().enumerate() {
-        let (kind, id) = workspace_goals::encode_evidence(evidence);
-        connection.execute(
-            "INSERT INTO goal_evidence_refs (
-                    goal_id, evidence_kind, evidence_id, associated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                goal.id().into_uuid().as_bytes(),
-                kind,
-                id.as_slice(),
-                30 + i64::try_from(index)?
-            ],
-        )?;
-        let transaction = connection.transaction()?;
-        associate_node_evidence_in_transaction(
-            &transaction,
-            Some(attribution),
-            evidence,
-            timestamp(30 + i64::try_from(index)?)?,
-        )?;
-        transaction.commit()?;
-    }
-    let count: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM goal_dag_node_evidence_refs
-         WHERE goal_id = ?1 AND dag_revision = ?2 AND node_id = ?3",
-        params![
-            goal.id().into_uuid().as_bytes(),
-            dag.number().get(),
-            active.id().into_uuid().as_bytes()
-        ],
-        |row| row.get(0),
-    )?;
-    assert_eq!(count, 33);
-
-    let transaction = connection.transaction()?;
-    associate_node_evidence_in_transaction(
-        &transaction,
-        Some(attribution),
-        evidence[0],
-        timestamp(100)?,
-    )?;
-    transaction.commit()?;
-    let retry_count: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM goal_dag_node_evidence_refs
-         WHERE goal_id = ?1 AND dag_revision = ?2 AND node_id = ?3",
-        params![
-            goal.id().into_uuid().as_bytes(),
-            dag.number().get(),
-            active.id().into_uuid().as_bytes()
-        ],
-        |row| row.get(0),
-    )?;
-    assert_eq!(retry_count, 33);
-    Ok(())
-}
-
-#[test]
 fn new_or_open_nodes_cannot_be_marked_completed_during_replanning()
 -> Result<(), Box<dyn std::error::Error>> {
     let (mut connection, goal) = repository()?;
@@ -1004,7 +924,7 @@ fn batched_revision_load_preserves_mixed_node_verifications_and_fail_closed()
     let (rev, nodes) = revision(
         &goal,
         1,
-        vec![node_a.clone(), node_plain.clone(), node_b.clone()],
+        vec![node_a.clone(), node_plain, node_b],
         Vec::new(),
     )?;
     let stored = insert_revision(&mut connection, &rev, &nodes, &[], None)?;

@@ -265,7 +265,7 @@ pub(crate) fn activate(
     }
 
     if let Some(raw) = load_activation(&transaction, request.request_id())? {
-        let receipt = decode_activation(&raw, reservation.clone())?;
+        let receipt = decode_activation(&raw, reservation)?;
         if !same_request(&receipt, request) {
             return Err(AgentBindingActivationError::RequestConflict(
                 request.request_id(),

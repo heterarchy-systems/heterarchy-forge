@@ -796,7 +796,7 @@ pub(super) fn execute(
     client: &ForgeControlClient,
     trusted_issuer: OrchestrationIssuerId,
     trusted_destination: Uuid,
-    command: &BindingLifecycleCommand,
+    command: BindingLifecycleCommand,
 ) -> ValueResult {
     if trusted_issuer.into_uuid().is_nil()
         || trusted_destination.is_nil()
@@ -811,23 +811,25 @@ pub(super) fn execute(
 fn execute_request(
     client: &ForgeControlClient,
     trusted_destination: Uuid,
-    command: &BindingLifecycleCommand,
+    command: BindingLifecycleCommand,
 ) -> ValueResult {
-    match &command.request {
+    let BindingLifecycleCommand { scope, request, .. } = command;
+    let scope = &scope;
+    match request {
         BindingLifecycleRequest::AgentOperationsDelegate {
             reference,
             manifest_digest,
             observed_at,
         } => execute_delegate(
             client,
-            &command.scope,
+            scope,
             trusted_destination,
-            *reference,
-            *manifest_digest,
-            *observed_at,
+            reference,
+            manifest_digest,
+            observed_at,
         ),
         BindingLifecycleRequest::AgentOperationsDelegationGet { reference } => {
-            execute_delegation_get(client, &command.scope, trusted_destination, *reference)
+            execute_delegation_get(client, scope, trusted_destination, reference)
         }
         BindingLifecycleRequest::AgentBindingReserve {
             reference,
@@ -835,11 +837,11 @@ fn execute_request(
             observed_at,
         } => execute_reserve(
             client,
-            &command.scope,
+            scope,
             trusted_destination,
-            *reference,
+            reference,
             reservation,
-            *observed_at,
+            observed_at,
         ),
         BindingLifecycleRequest::AgentBindingReservationGet {
             request_id,
@@ -847,11 +849,11 @@ fn execute_request(
             principal,
         } => execute_reservation_get(
             client,
-            &command.scope,
+            scope,
             trusted_destination,
-            *request_id,
-            *session_id,
-            *principal,
+            request_id,
+            session_id,
+            principal,
         ),
         BindingLifecycleRequest::AgentBindingActivate {
             reference,
@@ -861,12 +863,12 @@ fn execute_request(
             observed_at,
         } => execute_activate(
             client,
-            &command.scope,
+            scope,
             trusted_destination,
-            *reference,
+            reference,
             activation,
-            (*session_id, *principal),
-            *observed_at,
+            (session_id, principal),
+            observed_at,
         ),
         BindingLifecycleRequest::AgentBindingActivationGet {
             request_id,
@@ -874,14 +876,14 @@ fn execute_request(
             principal,
         } => execute_activation_get(
             client,
-            &command.scope,
+            scope,
             trusted_destination,
-            *request_id,
-            *session_id,
-            *principal,
+            request_id,
+            session_id,
+            principal,
         ),
         BindingLifecycleRequest::AgentDepartureReconcile { reconciliation } => {
-            execute_departure_reconcile(client, &command.scope, trusted_destination, reconciliation)
+            execute_departure_reconcile(client, scope, trusted_destination, reconciliation)
         }
         BindingLifecycleRequest::AgentDepartureReconciliationGet {
             request_id,
@@ -889,11 +891,11 @@ fn execute_request(
             principal,
         } => execute_departure_reconciliation_get(
             client,
-            &command.scope,
+            scope,
             trusted_destination,
-            *request_id,
-            *session_id,
-            *principal,
+            request_id,
+            session_id,
+            principal,
         ),
     }
 }
@@ -940,14 +942,14 @@ fn execute_reserve(
     scope: &ResolvedWorkspaceScope,
     destination_id: Uuid,
     reference: AgentOperationsFreezeReference,
-    reservation: &AgentBindingReservationRequest,
+    reservation: AgentBindingReservationRequest,
     observed_at: TimestampMillis,
 ) -> ValueResult {
     let receipt = client
         .reserve_agent_binding_ref(AgentBindingReserveReferenceRequest {
             scope: scope.clone(),
             reference,
-            reservation: reservation.clone(),
+            reservation,
             observed_at,
         })
         .map_err(|error| super::forge_error_of_client(&error))?;
@@ -981,7 +983,7 @@ fn execute_activate(
     scope: &ResolvedWorkspaceScope,
     destination_id: Uuid,
     reference: AgentOperationsDelegationReference,
-    activation: &AgentBindingActivationRequest,
+    activation: AgentBindingActivationRequest,
     (session_id, principal): (AgentSessionId, AuthenticatedPrincipal),
     observed_at: TimestampMillis,
 ) -> ValueResult {
@@ -989,7 +991,7 @@ fn execute_activate(
         .activate_agent_binding_ref(AgentBindingActivateReferenceRequest {
             scope: scope.clone(),
             reference,
-            activation: activation.clone(),
+            activation,
             session_id,
             principal,
             observed_at,
@@ -1024,13 +1026,13 @@ fn execute_departure_reconcile(
     client: &ForgeControlClient,
     scope: &ResolvedWorkspaceScope,
     destination_id: Uuid,
-    reconciliation: &AgentDepartureReconciliationRequest,
+    reconciliation: AgentDepartureReconciliationRequest,
 ) -> ValueResult {
     let receipt = client
         .reconcile_agent_departure_destination(AgentDepartureReconcileDestinationRequest {
             request: AgentDepartureReconcileRequest {
                 scope: scope.clone(),
-                reconciliation: reconciliation.clone(),
+                reconciliation,
             },
             destination_id,
         })

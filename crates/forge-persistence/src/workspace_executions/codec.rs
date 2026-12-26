@@ -6,11 +6,10 @@ use super::{
     ExecutionOutputLimit, ExecutionPermissions, ExecutionRecordDefinition,
     ExecutionRecordLifecycle, ExecutionRequestDigest, ExecutionRevision, ExecutionState,
     ExecutionStoreError, ExecutionTermination, ExecutionTimeoutMillis, ExecutionTimestamps,
-    FileByteCount, FileContentHash, GeneratedArtifactKind, GeneratedPackageManifest, GoalId,
-    GoalNodeAttribution, GoalRevision, MAX_CWD_BYTES, MAX_OUTPUT_BYTES, OAuthGrantId, OsString,
-    OsStringExt, PathBuf, ProjectCommandCatalogFingerprint, ProjectCommandClass,
-    ProjectCommandEvidence, RegisteredExecution, Row, TimestampMillis, Uuid, WorkspaceId,
-    WorkspaceRelativePath,
+    FileContentHash, GoalId, GoalNodeAttribution, GoalRevision, MAX_CWD_BYTES, MAX_OUTPUT_BYTES,
+    OAuthGrantId, OsString, OsStringExt, PathBuf, ProjectCommandCatalogFingerprint,
+    ProjectCommandClass, ProjectCommandEvidence, RegisteredExecution, Row, TimestampMillis, Uuid,
+    WorkspaceId, WorkspaceRelativePath,
 };
 
 pub(super) fn decode_record(row: &Row<'_>) -> rusqlite::Result<RegisteredExecution> {
@@ -273,48 +272,6 @@ pub(super) fn decode_project_command_evidence(
     }
 }
 
-pub(super) fn decode_generated_package_manifest(
-    execution_id: ExecutionId,
-    workspace_id: &[u8],
-    kind: i64,
-    content_hash: &[u8],
-    byte_count: i64,
-) -> Result<GeneratedPackageManifest, ExecutionStoreError> {
-    let kind = decode_generated_artifact_kind(kind)?;
-    if kind != GeneratedArtifactKind::MacOsInstallerPackage {
-        return Err(ExecutionStoreError::CorruptRecord(
-            "execution_generated_artifacts.artifact_kind",
-        ));
-    }
-    validate_byte_length(
-        "execution_generated_artifacts.workspace_id",
-        workspace_id.len(),
-        16,
-    )?;
-    validate_byte_length(
-        "execution_generated_artifacts.content_hash",
-        content_hash.len(),
-        FileContentHash::BYTE_LEN,
-    )?;
-    let byte_count = u64::try_from(byte_count)
-        .ok()
-        .filter(|value| *value > 0)
-        .ok_or(ExecutionStoreError::CorruptRecord(
-            "execution_generated_artifacts.byte_count",
-        ))?;
-    Ok(GeneratedPackageManifest::new(
-        WorkspaceId::from_uuid(decode_uuid(
-            "execution_generated_artifacts.workspace_id",
-            workspace_id,
-        )?),
-        execution_id,
-        FileContentHash::from_bytes(content_hash.try_into().map_err(|_| {
-            ExecutionStoreError::CorruptRecord("execution_generated_artifacts.content_hash")
-        })?),
-        FileByteCount::new(byte_count),
-    ))
-}
-
 pub(super) fn decode_output(
     row: &Row<'_>,
     bytes_index: usize,
@@ -349,18 +306,6 @@ pub(super) fn completion_status_for_state(
     }
 }
 
-pub(super) const fn encode_state(state: ExecutionState) -> i64 {
-    match state {
-        ExecutionState::Starting => 0,
-        ExecutionState::Running => 1,
-        ExecutionState::Completed => 2,
-        ExecutionState::Failed => 3,
-        ExecutionState::TimedOut => 4,
-        ExecutionState::Cancelled => 5,
-        ExecutionState::Interrupted => 6,
-    }
-}
-
 pub(super) fn decode_state(value: i64) -> Result<ExecutionState, ExecutionStoreError> {
     match value {
         0 => Ok(ExecutionState::Starting),
@@ -371,13 +316,6 @@ pub(super) fn decode_state(value: i64) -> Result<ExecutionState, ExecutionStoreE
         5 => Ok(ExecutionState::Cancelled),
         6 => Ok(ExecutionState::Interrupted),
         _ => Err(ExecutionStoreError::CorruptRecord("execution.state")),
-    }
-}
-
-pub(super) const fn encode_project_command_class(value: ProjectCommandClass) -> i64 {
-    match value {
-        ProjectCommandClass::Verify => 0,
-        ProjectCommandClass::GeneratedPackage => 1,
     }
 }
 
@@ -393,45 +331,11 @@ pub(super) fn decode_project_command_class(
     }
 }
 
-pub(super) const fn encode_generated_artifact_kind(value: GeneratedArtifactKind) -> i64 {
-    match value {
-        GeneratedArtifactKind::MacOsInstallerPackage => 0,
-    }
-}
-
-pub(super) fn decode_generated_artifact_kind(
-    value: i64,
-) -> Result<GeneratedArtifactKind, ExecutionStoreError> {
-    match value {
-        0 => Ok(GeneratedArtifactKind::MacOsInstallerPackage),
-        _ => Err(ExecutionStoreError::CorruptRecord(
-            "execution_generated_artifacts.artifact_kind",
-        )),
-    }
-}
-
-pub(super) const fn encode_mode(mode: ExecutionMode) -> i64 {
-    match mode {
-        ExecutionMode::Structured => 0,
-        ExecutionMode::Shell => 1,
-    }
-}
-
 pub(super) fn decode_mode(value: i64) -> Result<ExecutionMode, ExecutionStoreError> {
     match value {
         0 => Ok(ExecutionMode::Structured),
         1 => Ok(ExecutionMode::Shell),
         _ => Err(ExecutionStoreError::CorruptRecord("execution.mode")),
-    }
-}
-
-pub(super) const fn encode_failure(value: ExecutionFailureCode) -> i64 {
-    match value {
-        ExecutionFailureCode::Admission => 0,
-        ExecutionFailureCode::SandboxUnavailable => 1,
-        ExecutionFailureCode::InvalidWorkingDirectory => 2,
-        ExecutionFailureCode::ProcessSpawn => 3,
-        ExecutionFailureCode::Supervision => 4,
     }
 }
 
@@ -446,20 +350,12 @@ pub(super) fn decode_failure(value: i64) -> Result<ExecutionFailureCode, Executi
     }
 }
 
-pub(super) const fn encode_bool(value: bool) -> i64 {
-    if value { 1 } else { 0 }
-}
-
 pub(super) fn decode_bool(field: &'static str, value: i64) -> Result<bool, ExecutionStoreError> {
     match value {
         0 => Ok(false),
         1 => Ok(true),
         _ => Err(ExecutionStoreError::CorruptRecord(field)),
     }
-}
-
-pub(super) const fn timestamp_i64(value: TimestampMillis) -> i64 {
-    value.get()
 }
 
 pub(super) fn decode_timestamp(
@@ -471,12 +367,6 @@ pub(super) fn decode_timestamp(
 
 pub(super) fn decode_u64(field: &'static str, value: i64) -> Result<u64, ExecutionStoreError> {
     u64::try_from(value).map_err(|_| ExecutionStoreError::CorruptRecord(field))
-}
-
-pub(super) fn output_total_i64(
-    output: &BoundedExecutionOutput,
-) -> Result<i64, ExecutionStoreError> {
-    i64::try_from(output.total_bytes()).map_err(|_| ExecutionStoreError::IntegerOverflow)
 }
 
 pub(super) fn decode_execution_id(value: &[u8]) -> Result<ExecutionId, ExecutionStoreError> {
@@ -507,14 +397,6 @@ pub(super) fn decode_request_digest(
 
 pub(super) fn decode_uuid(field: &'static str, value: &[u8]) -> Result<Uuid, ExecutionStoreError> {
     Uuid::from_slice(value).map_err(|_| ExecutionStoreError::CorruptRecord(field))
-}
-
-pub(super) fn encode_principal(value: AuthenticatedPrincipal) -> (i64, Option<Vec<u8>>) {
-    match value {
-        AuthenticatedPrincipal::TrustedStdio => (0, None),
-        AuthenticatedPrincipal::DirectToken(id) => (1, Some(id.into_uuid().into_bytes().to_vec())),
-        AuthenticatedPrincipal::OAuthGrant(id) => (2, Some(id.into_uuid().into_bytes().to_vec())),
-    }
 }
 
 pub(super) fn decode_principal(

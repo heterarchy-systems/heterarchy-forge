@@ -32,8 +32,6 @@ async fn registration_probe_register_replay_and_fences_use_the_application_owner
     let relative = registration_relative_root();
     let workspace_root = location_root.join(&relative);
     fs::create_dir_all(&workspace_root)?;
-    let cache = root.join("product-cache");
-    fs::create_dir_all(&cache)?;
     let (client, mut worker) = ForgeControlWorker::start(ForgeControl::for_test(
         GlobalRegistry::open(root.join("registry.sqlite3"))?,
     ))?;
@@ -41,17 +39,12 @@ async fn registration_probe_register_replay_and_fences_use_the_application_owner
         ForgeControlWorker::start_activity_lease(ForgeControl::for_test(
             GlobalRegistry::open_existing(root.join("registry.sqlite3"))?,
         ))?;
-    let mut execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;
-    let mut approval = ForgeApprovalCoordinator::start(client.clone(), execution.client())?;
     let state = assemble(
         backend_config()?,
         forge_backend::http::BackendClients {
             control: &client,
-            execution: &execution.client(),
-            approval: &approval.client(),
             activity_leases: &activity_leases,
             runtime_instance_id: Uuid::now_v7(),
-            product_cache_root: &cache,
             destination_id: Uuid::now_v7(),
         },
     )?;
@@ -189,8 +182,6 @@ async fn registration_probe_register_replay_and_fences_use_the_application_owner
     assert_eq!(fs::read(&database)?, before_probe);
 
     assert!(state.shutdown(Duration::from_secs(5)).await.is_successful());
-    let _approval = approval.shutdown()?;
-    let _execution = execution.shutdown()?;
     worker.shutdown()?;
     lease_worker.shutdown()?;
     fs::remove_dir_all(root)?;

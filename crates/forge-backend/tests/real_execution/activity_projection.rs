@@ -6,12 +6,9 @@ use super::*;
 async fn activity_list_projects_current_rows_and_rejects_wrong_workspace_scope()
 -> Result<(), Box<dyn std::error::Error>> {
     let fixture = prepare_fixture()?;
-    let product_cache_root = fixture.root.join("product-cache");
-    fs::create_dir_all(&product_cache_root)?;
     let state = super::assemble_fixture(
         backend_config()?,
         &fixture,
-        &product_cache_root,
         super::delegated_destination_id(&fixture)?,
     )?;
     let address = serve(state.clone()).await?;

@@ -4,18 +4,17 @@ use super::{
     ACTIVITY_BY_ID_QUERY, ACTIVITY_LIST_QUERY, ACTIVITY_SELECT_COLUMNS, ActivityCoordinatorActor,
     ActivityId, ActivityLeaseBatchLimit, ActivityLeaseProjection, ActivityLeaseRevision,
     ActivityListLimit, ActivityProjection, ActivityRevision, ActivityState, ActivitySuccessor,
-    BootstrapActivity, BootstrapActivityDecision, CloseActivity, Connection, ExecutionStoreError,
-    FINGERPRINT_BYTES, FINGERPRINT_BYTES_I64, GoalEvidenceRef, GoalStoreError, GoalWorkAttribution,
-    HashMap, HashSet, ID_BYTES, ID_BYTES_I64, LocationId, MAX_WORKSPACE_ROOT_BYTES, OsStrExt,
-    OsStringExt, Path, PathBuf, ReconcileExpiredActivities, RegisteredActivity, RegisteredGoal,
-    RegisteredWorkspace, ReleaseActivityLease, RenewActivityLease, Row, RuntimeInstanceId,
-    TimestampMillis, Transaction, TransactionBehavior, Uuid, Value, WORKSPACE_BY_SINGLETON_QUERY,
-    WorkspaceId, WorkspaceLiveBinding, WorkspaceRevision, WorkspaceRoot,
-    WorkspaceRootDecisionError, WorkspaceRootFingerprint, WorkspaceStore, WorkspaceStoreError,
-    create_activity_successor_in_transaction, decide_bootstrap_activity, ensure_live_paths,
-    insert_bootstrapped_activity, params, params_from_iter, replay_activity_successor,
-    resume_released_activity, validate_activity_successor_predecessor,
-    workspace_activity_successors, workspace_dags, workspace_goals,
+    BootstrapActivity, BootstrapActivityDecision, CloseActivity, Connection, FINGERPRINT_BYTES,
+    FINGERPRINT_BYTES_I64, GoalStoreError, HashMap, HashSet, ID_BYTES, ID_BYTES_I64, LocationId,
+    MAX_WORKSPACE_ROOT_BYTES, OsStrExt, OsStringExt, Path, PathBuf, ReconcileExpiredActivities,
+    RegisteredActivity, RegisteredGoal, RegisteredWorkspace, ReleaseActivityLease,
+    RenewActivityLease, Row, RuntimeInstanceId, TimestampMillis, Transaction, TransactionBehavior,
+    Uuid, Value, WORKSPACE_BY_SINGLETON_QUERY, WorkspaceId, WorkspaceLiveBinding,
+    WorkspaceRevision, WorkspaceRoot, WorkspaceRootDecisionError, WorkspaceRootFingerprint,
+    WorkspaceStore, WorkspaceStoreError, create_activity_successor_in_transaction,
+    decide_bootstrap_activity, ensure_live_paths, insert_bootstrapped_activity, params,
+    params_from_iter, replay_activity_successor, resume_released_activity,
+    validate_activity_successor_predecessor, workspace_activity_successors,
 };
 use super::{CreateActivity, insert_open_activity};
 
@@ -1509,38 +1508,6 @@ pub(super) fn map_root_decision_error(error: WorkspaceRootDecisionError) -> Work
             WorkspaceStoreError::WorkspaceRevisionOverflow { current }
         }
     }
-}
-
-pub(super) fn map_execution_journal_error(error: ExecutionStoreError) -> WorkspaceStoreError {
-    match error {
-        ExecutionStoreError::CommittedUnconfirmed { .. } => {
-            WorkspaceStoreError::ExecutionJournalCommittedUnconfirmed {
-                source: Box::new(WorkspaceStoreError::Execution(error)),
-            }
-        }
-        other => WorkspaceStoreError::Execution(other),
-    }
-}
-
-pub(super) fn associate_work_evidence(
-    transaction: &Transaction<'_>,
-    attribution: Option<GoalWorkAttribution>,
-    evidence: GoalEvidenceRef,
-    associated_at: TimestampMillis,
-) -> Result<(), WorkspaceStoreError> {
-    workspace_goals::associate_optional_evidence_in_transaction(
-        transaction,
-        attribution,
-        evidence,
-        associated_at,
-    )?;
-    workspace_dags::associate_node_evidence_in_transaction(
-        transaction,
-        attribution.and_then(GoalWorkAttribution::node),
-        evidence,
-        associated_at,
-    )?;
-    Ok(())
 }
 
 /// Errors raised by the Workspace-local semantic authority.

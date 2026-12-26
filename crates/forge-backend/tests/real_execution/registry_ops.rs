@@ -1,7 +1,7 @@
 //! Focused backend-boundary proof for the Location topology ops over a real
 //! control worker: `location.register`, `location.state`, `location.list`,
 //! the unauthenticated `/readyz` control probe, and the capability document.
-//! No execution, approval, or session authority participates: these ops are
+//! No session authority participates: these ops are
 //! issuer-only by contract.
 //!
 //! Workspace registration/inventory and native-byte identity consumption have
@@ -22,8 +22,6 @@ async fn location_topology_ops_serve_over_real_control() -> Result<(), Box<dyn s
     ));
     let extra_root = root.join("extra-location");
     fs::create_dir_all(&extra_root)?;
-    let product_cache_root = root.join("product-cache");
-    fs::create_dir_all(&product_cache_root)?;
     let registry_path = root.join("registry.sqlite3");
     let now = timestamp_now()?;
     drop(GlobalRegistry::open(&registry_path)?);
@@ -33,19 +31,13 @@ async fn location_topology_ops_serve_over_real_control() -> Result<(), Box<dyn s
     let (activity_leases, mut lease_worker) = ForgeControlWorker::start_activity_lease(
         ForgeControl::for_test(GlobalRegistry::open_existing(&registry_path)?),
     )?;
-    let mut execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;
-    let mut approval =
-        forge_control::ForgeApprovalCoordinator::start(client.clone(), execution.client())?;
     let boot_instance = Uuid::now_v7();
     let state = assemble(
         backend_config()?,
         forge_backend::http::BackendClients {
             control: &client,
-            execution: &execution.client(),
-            approval: &approval.client(),
             activity_leases: &activity_leases,
             runtime_instance_id: boot_instance,
-            product_cache_root: &product_cache_root,
             destination_id: Uuid::now_v7(),
         },
     )?;
@@ -136,8 +128,6 @@ async fn location_topology_ops_serve_over_real_control() -> Result<(), Box<dyn s
 
     let shutdown = state.shutdown(Duration::from_secs(5)).await;
     assert!(shutdown.is_successful(), "backend shutdown incomplete");
-    let _approval_report = approval.shutdown()?;
-    let _execution_report = execution.shutdown()?;
     worker.shutdown()?;
     lease_worker.shutdown()?;
     fs::remove_dir_all(root)?;

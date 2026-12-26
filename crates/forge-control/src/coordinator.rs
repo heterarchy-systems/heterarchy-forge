@@ -210,7 +210,6 @@ pub(crate) fn map_coordinator_store_error(error: WorkspaceStoreError) -> Control
             | CoordinatorStoreError::RevisionOverflow
             | CoordinatorStoreError::RecordMissing
             | CoordinatorStoreError::ActiveWriterLease(_)
-            | CoordinatorStoreError::ActiveExecution(_)
             | CoordinatorStoreError::CoordinationRevisionConflict
             | CoordinatorStoreError::Agent(
                 AgentStoreError::SessionBindingConflict

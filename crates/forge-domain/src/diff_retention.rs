@@ -1,8 +1,6 @@
 use thiserror::Error;
 
-use crate::{
-    DiffByteCount, DiffId, DiffPayloadHash, DiffRevision, RegisteredDiffEvidence, TimestampMillis,
-};
+use crate::{DiffByteCount, DiffId, DiffPayloadHash};
 
 const MAX_ARTIFACT_INVENTORY_RESULTS: u32 = 1_024;
 const MAX_ARTIFACT_NAME_BYTES: usize = 255;
@@ -36,107 +34,6 @@ pub enum DiffRetentionBoundError {
     InventoryLimit { actual: u32, maximum: u32 },
 }
 
-/// First durable transition for explicit payload deletion.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BeginDiffPurge {
-    id: DiffId,
-    expected_revision: DiffRevision,
-    observed_at: TimestampMillis,
-}
-
-impl BeginDiffPurge {
-    pub const fn new(
-        id: DiffId,
-        expected_revision: DiffRevision,
-        observed_at: TimestampMillis,
-    ) -> Self {
-        Self {
-            id,
-            expected_revision,
-            observed_at,
-        }
-    }
-
-    pub const fn id(self) -> DiffId {
-        self.id
-    }
-
-    pub const fn expected_revision(self) -> DiffRevision {
-        self.expected_revision
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
-    }
-}
-
-/// Final durable transition after the matching payload is confirmed absent.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CompleteDiffPurge {
-    id: DiffId,
-    expected_revision: DiffRevision,
-    observed_at: TimestampMillis,
-}
-
-impl CompleteDiffPurge {
-    pub const fn new(
-        id: DiffId,
-        expected_revision: DiffRevision,
-        observed_at: TimestampMillis,
-    ) -> Self {
-        Self {
-            id,
-            expected_revision,
-            observed_at,
-        }
-    }
-
-    pub const fn id(self) -> DiffId {
-        self.id
-    }
-
-    pub const fn expected_revision(self) -> DiffRevision {
-        self.expected_revision
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
-    }
-}
-
-/// Idempotent durable purge transition status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DiffPurgeStatus {
-    MarkedPending,
-    AlreadyPending,
-    Tombstoned,
-    AlreadyTombstoned,
-}
-
-/// Durable Diff projection paired with its purge transition status.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffPurgeRecord {
-    evidence: RegisteredDiffEvidence,
-    status: DiffPurgeStatus,
-}
-
-impl DiffPurgeRecord {
-    pub const fn new(evidence: RegisteredDiffEvidence, status: DiffPurgeStatus) -> Self {
-        Self { evidence, status }
-    }
-
-    pub const fn evidence(&self) -> &RegisteredDiffEvidence {
-        &self.evidence
-    }
-
-    pub const fn status(&self) -> DiffPurgeStatus {
-        self.status
-    }
-}
-
 /// Native single-component artifact name retained without lossy conversion.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DiffArtifactInventoryName(Vec<u8>);
@@ -166,13 +63,6 @@ pub enum DiffArtifactInventoryNameError {
     Invalid,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DiffArtifactInventoryKind {
-    Pending,
-    Final,
-    Unknown,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DiffArtifactInvalidReason {
     Symlink,
@@ -186,7 +76,6 @@ pub enum DiffArtifactInvalidReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffArtifactInvalidInventoryEntry {
     name: DiffArtifactInventoryName,
-    kind: DiffArtifactInventoryKind,
     diff_id: Option<DiffId>,
     reason: DiffArtifactInvalidReason,
 }
@@ -194,13 +83,11 @@ pub struct DiffArtifactInvalidInventoryEntry {
 impl DiffArtifactInvalidInventoryEntry {
     pub const fn new(
         name: DiffArtifactInventoryName,
-        kind: DiffArtifactInventoryKind,
         diff_id: Option<DiffId>,
         reason: DiffArtifactInvalidReason,
     ) -> Self {
         Self {
             name,
-            kind,
             diff_id,
             reason,
         }
@@ -225,7 +112,6 @@ impl DiffArtifactInvalidInventoryEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffArtifactInventoryEntry {
     name: DiffArtifactInventoryName,
-    kind: DiffArtifactInventoryKind,
     diff_id: Option<DiffId>,
     compressed_hash: DiffPayloadHash,
     compressed_size: DiffByteCount,
@@ -234,14 +120,12 @@ pub struct DiffArtifactInventoryEntry {
 impl DiffArtifactInventoryEntry {
     pub const fn new(
         name: DiffArtifactInventoryName,
-        kind: DiffArtifactInventoryKind,
         diff_id: Option<DiffId>,
         compressed_hash: DiffPayloadHash,
         compressed_size: DiffByteCount,
     ) -> Self {
         Self {
             name,
-            kind,
             diff_id,
             compressed_hash,
             compressed_size,
@@ -252,55 +136,8 @@ impl DiffArtifactInventoryEntry {
         &self.name
     }
 
-    pub const fn kind(&self) -> DiffArtifactInventoryKind {
-        self.kind
-    }
-
     pub const fn diff_id(&self) -> Option<DiffId> {
         self.diff_id
-    }
-
-    pub const fn compressed_hash(&self) -> DiffPayloadHash {
-        self.compressed_hash
-    }
-
-    pub const fn compressed_size(&self) -> DiffByteCount {
-        self.compressed_size
-    }
-}
-
-/// Explicit hash-bound orphan deletion request.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeleteOrphanDiffArtifact {
-    name: DiffArtifactInventoryName,
-    expected_hash: DiffPayloadHash,
-    expected_size: DiffByteCount,
-}
-
-impl DeleteOrphanDiffArtifact {
-    pub const fn new(
-        name: DiffArtifactInventoryName,
-        expected_hash: DiffPayloadHash,
-        expected_size: DiffByteCount,
-    ) -> Self {
-        Self {
-            name,
-            expected_hash,
-            expected_size,
-        }
-    }
-
-    pub const fn name(&self) -> &DiffArtifactInventoryName {
-        &self.name
-    }
-
-    pub const fn expected_hash(&self) -> DiffPayloadHash {
-        self.expected_hash
-    }
-
-    pub const fn expected_size(&self) -> DiffByteCount {
-        self.expected_size
     }
 }
 

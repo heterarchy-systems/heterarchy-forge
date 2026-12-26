@@ -24,19 +24,9 @@ pub(super) fn map_queue_enqueue_error(error: &QueueEnqueueError) -> ControlClien
 
 /// Exhaustive server-owned routing key. This is deliberately separate from
 /// service class so a UI selection can never choose another Workspace's queue.
-// Keep each request variant explicit: several arms carry different concrete
-// payload types, so merging same-body arms would weaken typed dispatch clarity.
-#[allow(clippy::match_same_arms, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 pub(super) fn queue_attribution_for_request(request: &ForgeControlRequest) -> QueueAttribution {
     match request {
-        ForgeControlRequest::ExecutionJournalOutput { authority, .. }
-        | ForgeControlRequest::ExecutionJournalComplete { authority, .. }
-        | ForgeControlRequest::ExecutionJournalCompleteGenerated { authority, .. }
-        | ForgeControlRequest::ExecutionJournalFail { authority, .. }
-        | ForgeControlRequest::ExecutionJournalReconcileOutput { authority, .. }
-        | ForgeControlRequest::ExecutionJournalReconcileTerminal { authority, .. } => {
-            QueueAttribution::Workspace(authority.scope().workspace_id())
-        }
         ForgeControlRequest::AgentAssignmentMutate { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
@@ -158,18 +148,6 @@ pub(super) fn queue_attribution_for_request(request: &ForgeControlRequest) -> Qu
         ForgeControlRequest::AgentDagPlanCommit { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
-        ForgeControlRequest::AgentVerifyExecutionAuthority { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::ProjectCommandResolve { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::ProjectCommandPrepareVerification { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::ProjectCommandList { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
         ForgeControlRequest::GoalMutation { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
@@ -177,11 +155,6 @@ pub(super) fn queue_attribution_for_request(request: &ForgeControlRequest) -> Qu
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
         ForgeControlRequest::DagPlanReadback { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::ExecutionGetEvidence { request, .. }
-        | ForgeControlRequest::ExecutionGetAuthorized { request, .. }
-        | ForgeControlRequest::ExecutionReadAuthorized { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
         ForgeControlRequest::GoalReviseContract { request, .. } => {
@@ -198,10 +171,6 @@ pub(super) fn queue_attribution_for_request(request: &ForgeControlRequest) -> Qu
         }
         ForgeControlRequest::DagNodeComplete { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::LookupSealedDagNodeCandidateForExecution { scope, .. }
-        | ForgeControlRequest::PrepareSealedNodeProjectCommandVerification { scope, .. } => {
-            QueueAttribution::Workspace(scope.workspace_id())
         }
         ForgeControlRequest::DagNodeUpdate { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
@@ -245,35 +214,6 @@ pub(super) fn queue_attribution_for_request(request: &ForgeControlRequest) -> Qu
         ForgeControlRequest::RecoveryMaintenanceRun { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
-        ForgeControlRequest::ApprovalCreate { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::ApprovalApproveOnce { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::ApprovalDecide { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::ApprovalGrantConsume { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::ApprovalCleanupPermitMint { scope, .. } => {
-            QueueAttribution::Workspace(scope.workspace_id())
-        }
-        ForgeControlRequest::ApprovalCleanupPrepare { permit, .. } => {
-            QueueAttribution::Workspace(permit.scope().workspace_id())
-        }
-        ForgeControlRequest::ApprovalCleanupApply { plan, .. }
-        | ForgeControlRequest::ApprovalCleanupObserve { plan, .. } => {
-            QueueAttribution::Workspace(plan.permit().scope().workspace_id())
-        }
-        ForgeControlRequest::ApprovalExpiryPrepare { scope, .. } => {
-            QueueAttribution::Workspace(scope.workspace_id())
-        }
-        ForgeControlRequest::ApprovalExpiryApply { plan, .. }
-        | ForgeControlRequest::ApprovalExpiryObserve { plan, .. } => {
-            QueueAttribution::Workspace(plan.scope().workspace_id())
-        }
         ForgeControlRequest::DiffList { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
@@ -281,15 +221,6 @@ pub(super) fn queue_attribution_for_request(request: &ForgeControlRequest) -> Qu
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
         ForgeControlRequest::DiffDoctor { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::DiffPurge { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::DiffArtifactDoctor { request, .. } => {
-            QueueAttribution::Workspace(request.scope.workspace_id())
-        }
-        ForgeControlRequest::DeleteOrphanDiffArtifact { request, .. } => {
             QueueAttribution::Workspace(request.scope.workspace_id())
         }
         ForgeControlRequest::ActivitySuccessorGet { scope, .. }
@@ -301,13 +232,6 @@ pub(super) fn queue_attribution_for_request(request: &ForgeControlRequest) -> Qu
         | ForgeControlRequest::ReleaseActivityLeaseBatch { scope, .. }
         | ForgeControlRequest::ObserveActivityLeases { scope, .. }
         | ForgeControlRequest::ListActivityProjections { scope, .. }
-        | ForgeControlRequest::WorkspaceVerificationPrepare { scope, .. }
-        | ForgeControlRequest::ExecutionMarkRunning { scope, .. }
-        | ForgeControlRequest::ExecutionGet { scope, .. }
-        | ForgeControlRequest::VerificationProjection { scope, .. }
-        | ForgeControlRequest::ExecutionEvidenceInventory { scope, .. }
-        | ForgeControlRequest::ExecutionEvidenceRead { scope, .. }
-        | ForgeControlRequest::ExecutionOutputAppendBatch { scope, .. }
         | ForgeControlRequest::GoalCreate { scope, .. }
         | ForgeControlRequest::GoalGet { scope, .. }
         | ForgeControlRequest::GoalList { scope, .. }
@@ -316,9 +240,6 @@ pub(super) fn queue_attribution_for_request(request: &ForgeControlRequest) -> Qu
         | ForgeControlRequest::DagGetRevision { scope, .. }
         | ForgeControlRequest::DagNodeWorkspace { scope, .. }
         | ForgeControlRequest::DagNodeAssignmentSnapshot { scope, .. }
-        | ForgeControlRequest::ApprovalListPending { scope, .. }
-        | ForgeControlRequest::ApprovalGet { scope, .. }
-        | ForgeControlRequest::ApprovalGetWithGrant { scope, .. }
         | ForgeControlRequest::WorkspaceDoctor {
             request: WorkspaceDoctorRequest { scope },
             ..
@@ -414,21 +335,7 @@ pub(super) fn service_class_for_request(request: &ForgeControlRequest) -> Servic
         | ForgeControlRequest::CoordinatorClaim { .. }
         | ForgeControlRequest::CoordinatorTransfer { .. }
         | ForgeControlRequest::AgentDagPlanCommit { .. }
-        | ForgeControlRequest::ActivitySuccessorCreate { .. }
-        | ForgeControlRequest::AgentVerifyExecutionAuthority { .. }
-        | ForgeControlRequest::ExecutionGetEvidence { .. }
-        | ForgeControlRequest::ExecutionGetAuthorized { .. }
-        | ForgeControlRequest::ApprovalCreate { .. }
-        | ForgeControlRequest::ApprovalApproveOnce { .. }
-        | ForgeControlRequest::ApprovalDecide { .. }
-        | ForgeControlRequest::ApprovalGrantConsume { .. }
-        | ForgeControlRequest::ApprovalCleanupPermitMint { .. }
-        | ForgeControlRequest::ApprovalCleanupPrepare { .. }
-        | ForgeControlRequest::ApprovalCleanupApply { .. }
-        | ForgeControlRequest::ApprovalCleanupObserve { .. }
-        | ForgeControlRequest::ApprovalExpiryPrepare { .. }
-        | ForgeControlRequest::ApprovalExpiryApply { .. }
-        | ForgeControlRequest::ApprovalExpiryObserve { .. } => AuthorityControl,
+        | ForgeControlRequest::ActivitySuccessorCreate { .. } => AuthorityControl,
         ForgeControlRequest::LocationRemovalProbe { .. }
         | ForgeControlRequest::LocationList { .. }
         | ForgeControlRequest::RegisterLocation { .. }
@@ -444,14 +351,8 @@ pub(super) fn service_class_for_request(request: &ForgeControlRequest) -> Servic
         | ForgeControlRequest::AgentAssignmentGet { .. }
         | ForgeControlRequest::AgentAssignmentList { .. }
         | ForgeControlRequest::AgentGetContext { .. }
-        | ForgeControlRequest::ProjectCommandList { .. }
         | ForgeControlRequest::GoalMutationReadback { .. }
         | ForgeControlRequest::DagPlanReadback { .. }
-        | ForgeControlRequest::ExecutionGet { .. }
-        | ForgeControlRequest::ExecutionReadAuthorized { .. }
-        | ForgeControlRequest::VerificationProjection { .. }
-        | ForgeControlRequest::ExecutionEvidenceInventory { .. }
-        | ForgeControlRequest::ExecutionEvidenceRead { .. }
         | ForgeControlRequest::GoalGet { .. }
         | ForgeControlRequest::GoalList { .. }
         | ForgeControlRequest::GoalReview { .. }
@@ -469,17 +370,6 @@ pub(super) fn service_class_for_request(request: &ForgeControlRequest) -> Servic
         | ForgeControlRequest::DiffList { .. }
         | ForgeControlRequest::DiffRead { .. } => Interactive,
         ForgeControlRequest::LocationRemove { .. }
-        | ForgeControlRequest::ProjectCommandResolve { .. }
-        | ForgeControlRequest::ProjectCommandPrepareVerification { .. }
-        | ForgeControlRequest::WorkspaceVerificationPrepare { .. }
-        | ForgeControlRequest::ExecutionMarkRunning { .. }
-        | ForgeControlRequest::ExecutionJournalOutput { .. }
-        | ForgeControlRequest::ExecutionJournalComplete { .. }
-        | ForgeControlRequest::ExecutionJournalCompleteGenerated { .. }
-        | ForgeControlRequest::ExecutionJournalFail { .. }
-        | ForgeControlRequest::ExecutionJournalReconcileOutput { .. }
-        | ForgeControlRequest::ExecutionJournalReconcileTerminal { .. }
-        | ForgeControlRequest::ExecutionOutputAppendBatch { .. }
         | ForgeControlRequest::GoalCreate { .. }
         | ForgeControlRequest::GoalMutation { .. }
         | ForgeControlRequest::GoalReviseContract { .. }
@@ -487,8 +377,6 @@ pub(super) fn service_class_for_request(request: &ForgeControlRequest) -> Servic
         | ForgeControlRequest::DagNodeStart { .. }
         | ForgeControlRequest::DagNodeSealCandidate { .. }
         | ForgeControlRequest::DagNodeComplete { .. }
-        | ForgeControlRequest::LookupSealedDagNodeCandidateForExecution { .. }
-        | ForgeControlRequest::PrepareSealedNodeProjectCommandVerification { .. }
         | ForgeControlRequest::DagNodeUpdate { .. }
         | ForgeControlRequest::DagSettle { .. }
         | ForgeControlRequest::DagRunWorkspaceProvision { .. }
@@ -499,13 +387,7 @@ pub(super) fn service_class_for_request(request: &ForgeControlRequest) -> Servic
         | ForgeControlRequest::DagRunSettle { .. }
         | ForgeControlRequest::DagRunPurge { .. } => Work,
         ForgeControlRequest::RecoveryMaintenanceRun { .. }
-        | ForgeControlRequest::ApprovalListPending { .. }
-        | ForgeControlRequest::ApprovalGet { .. }
-        | ForgeControlRequest::ApprovalGetWithGrant { .. }
         | ForgeControlRequest::DiffDoctor { .. }
-        | ForgeControlRequest::DiffPurge { .. }
-        | ForgeControlRequest::DiffArtifactDoctor { .. }
-        | ForgeControlRequest::DeleteOrphanDiffArtifact { .. }
         | ForgeControlRequest::Shutdown { .. } => Background,
     }
 }

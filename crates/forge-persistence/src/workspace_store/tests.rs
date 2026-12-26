@@ -23,10 +23,10 @@ use forge_domain::{
     CloseActivity, CreateActivity, DagAcceptanceCriterion, DagNodeDefinition, DagNodeId,
     DagNodeObjective, DagNodeOrdinal, DagNodeTitle, DagRevision, DagRevisionId, DagRevisionNumber,
     EstablishWorkspace, GoalContract, GoalId, GoalNodeAttribution, GoalObjective, GoalStatement,
-    GoalWorkAttribution, LocationId, ReconcileExpiredActivities, RecoveryLeaseDurationMillis,
-    RegisteredActivity, RegisteredDagNode, RegisteredGoal, ReleaseActivityLease,
-    RenewActivityLease, RuntimeInstanceId, SourceWriteAuthority, TimestampMillis, WorkspaceId,
-    WorkspaceRelativePath, WorkspaceRevision, WorkspaceRoot, WriterLeaseId, WriterLeaseRevision,
+    LocationId, ReconcileExpiredActivities, RecoveryLeaseDurationMillis, RegisteredActivity,
+    RegisteredDagNode, RegisteredGoal, ReleaseActivityLease, RenewActivityLease, RuntimeInstanceId,
+    SourceWriteAuthority, TimestampMillis, WorkspaceId, WorkspaceRelativePath, WorkspaceRevision,
+    WorkspaceRoot, WriterLeaseId, WriterLeaseRevision,
 };
 use rusqlite::{Connection, ErrorCode, TransactionBehavior, params};
 use uuid::Uuid;
@@ -78,9 +78,9 @@ pub(super) fn downgrade_root_binding_to_legacy(
 
 use super::{
     BUSY_TIMEOUT, CURRENT_SCHEMA_VERSION, EXPECTED_ACTIVITIES_TABLE_SQL, MAX_DOCTOR_SNAPSHOT_BYTES,
-    MIN_SUPPORTED_LEGACY_SCHEMA_VERSION, WORKSPACE_APPLICATION_ID, WorkspaceDoctorIntegrity,
-    WorkspaceDoctorOutcome, WorkspaceSchemaShape, WorkspaceStateRemovalBlocker, WorkspaceStore,
-    WorkspaceStoreError, validate_doctor_snapshot_size, validate_schema_shape_for_version,
+    WORKSPACE_APPLICATION_ID, WorkspaceDoctorIntegrity, WorkspaceDoctorOutcome,
+    WorkspaceSchemaShape, WorkspaceStateRemovalBlocker, WorkspaceStore, WorkspaceStoreError,
+    validate_doctor_snapshot_size, validate_schema_shape_for_version,
 };
 use crate::RecoveryLeaseClaimStatus;
 use crate::workspace_goals;
@@ -125,7 +125,7 @@ fn timestamp(value: i64) -> Result<TimestampMillis, Box<dyn std::error::Error>> 
 }
 
 fn insert_stale_doctor_records(
-    store: &mut WorkspaceStore,
+    store: &WorkspaceStore,
     workspace: &EstablishWorkspace,
     activity: &RegisteredActivity,
 ) -> Result<Uuid, Box<dyn std::error::Error>> {
@@ -152,7 +152,7 @@ fn insert_file_test_goal(
     store: &mut WorkspaceStore,
     workspace_id: WorkspaceId,
     goal_activity_id: forge_domain::ActivityId,
-) -> Result<GoalWorkAttribution, Box<dyn std::error::Error>> {
+) -> Result<GoalNodeAttribution, Box<dyn std::error::Error>> {
     insert_file_test_goal_seeded(store, workspace_id, goal_activity_id, 0xB108)
 }
 
@@ -161,7 +161,7 @@ fn insert_file_test_goal_seeded(
     workspace_id: WorkspaceId,
     goal_activity_id: forge_domain::ActivityId,
     seed: u128,
-) -> Result<GoalWorkAttribution, Box<dyn std::error::Error>> {
+) -> Result<GoalNodeAttribution, Box<dyn std::error::Error>> {
     let goal = RegisteredGoal::create(
         GoalId::from_uuid(Uuid::from_u128(seed)),
         workspace_id,
@@ -221,19 +221,17 @@ fn insert_file_test_goal_seeded(
         dag.number(),
         active.id(),
         active.revision(),
-    )
-    .into())
+    ))
 }
 
 fn seed_test_source_write_authority(
-    store: &mut WorkspaceStore,
+    store: &WorkspaceStore,
     workspace_id: WorkspaceId,
     activity: &RegisteredActivity,
-    attribution: GoalWorkAttribution,
+    node: GoalNodeAttribution,
     path: &WorkspaceRelativePath,
     seed: u128,
 ) -> Result<SourceWriteAuthority, Box<dyn std::error::Error>> {
-    let node = attribution.node().ok_or("node attribution missing")?;
     let agent_id = AgentInstanceId::from_uuid(Uuid::from_u128(seed));
     let session_id = AgentSessionId::from_uuid(Uuid::from_u128(seed + 2));
     let lease_id = WriterLeaseId::from_uuid(Uuid::from_u128(seed + 1));
@@ -321,280 +319,6 @@ fn store_with_activity(
     Ok((root, layout, store, activity.id()))
 }
 
-fn journal_execution_fixture(
-    label: &str,
-) -> Result<
-    (
-        PathBuf,
-        WorkspaceStateLayout,
-        WorkspaceStore,
-        forge_domain::ExecutionOutputEvent,
-    ),
-    Box<dyn std::error::Error>,
-> {
-    let (root, layout, mut store, activity_id) = store_with_activity(label)?;
-    let workspace = store.workspace()?;
-    let execution_id = forge_domain::ExecutionId::from_uuid(Uuid::now_v7());
-    let request = forge_domain::ExecutionRequest::new(
-        forge_domain::ExecutionAttribution::new(execution_id, workspace.id(), activity_id),
-        forge_domain::ExecutionKind::Structured {
-            program: forge_domain::ExecutionProgram::new(PathBuf::from("/usr/bin/printf"))?,
-            arguments: Vec::new(),
-        },
-        None,
-        forge_domain::ExecutionLimits::new(
-            forge_domain::ExecutionTimeoutMillis::new(1_000)?,
-            forge_domain::ExecutionOutputLimit::new(16)?,
-        ),
-        forge_domain::ExecutionPermissions::new(true, false, false),
-    )?;
-    let begun = store.begin_execution(&forge_domain::BeginExecution::from_request(
-        &request,
-        forge_domain::ExecutionRequestDigest::from_bytes([0xE9; 32]),
-        timestamp(3)?,
-    ))?;
-    let running = store.mark_execution_running(forge_domain::MarkExecutionRunning::new(
-        begun.record().id(),
-        begun.record().revision(),
-        timestamp(4)?,
-    ))?;
-    let event = forge_domain::ExecutionOutputEvent::Chunk(forge_domain::ExecutionOutputChunk::new(
-        running.id(),
-        forge_domain::ExecutionOutputSequence::new(1)?,
-        forge_domain::ExecutionOutputStream::Stdout,
-        b"journal-output",
-    )?);
-    Ok((root, layout, store, event))
-}
-
-#[test]
-fn execution_journal_output_commit_failure_preserves_unknown_outcome()
--> Result<(), Box<dyn std::error::Error>> {
-    let (root, _layout, mut store, event) = journal_execution_fixture("journal-output-commit")?;
-    store.connection.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         CREATE TEMP TABLE execution_store_commit_guard_parent (
-             id INTEGER PRIMARY KEY
-         );
-         CREATE TEMP TABLE execution_store_commit_guard_child (
-             parent_id INTEGER REFERENCES execution_store_commit_guard_parent(id)
-                 DEFERRABLE INITIALLY DEFERRED
-         );
-         CREATE TEMP TRIGGER execution_store_commit_guard
-         AFTER INSERT ON execution_output_events
-         BEGIN
-             INSERT INTO execution_store_commit_guard_child(parent_id) VALUES (99);
-         END;",
-    )?;
-    let outcome = store.append_execution_output_events(std::slice::from_ref(&event));
-    assert!(matches!(
-        outcome,
-        Err(WorkspaceStoreError::ExecutionJournalCommittedUnconfirmed { source })
-            if matches!(
-                source.as_ref(),
-                WorkspaceStoreError::Execution(
-                    crate::workspace_executions::ExecutionStoreError::CommittedUnconfirmed {
-                        source: inner
-                    }
-                ) if matches!(inner.as_ref(), crate::workspace_executions::ExecutionStoreError::Sqlite(_))
-            )
-    ));
-    assert_eq!(
-        store
-            .connection
-            .query_row("SELECT COUNT(*) FROM execution_output_events", [], |row| {
-                row.get::<_, i64>(0)
-            })?,
-        0
-    );
-    drop(store);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn execution_journal_post_commit_binding_failure_requires_readback()
--> Result<(), Box<dyn std::error::Error>> {
-    let (root, layout, mut store, event) = journal_execution_fixture("journal-output-binding")?;
-    let marker = root.join("journal-marker");
-    fs::write(&marker, b"preserved")?;
-    let original_identity = store.database_identity;
-    let outcome =
-        store.append_execution_output_events_with_hook(std::slice::from_ref(&event), |store| {
-            store.database_identity.inode ^= 1;
-        });
-    assert!(matches!(
-        outcome,
-        Err(WorkspaceStoreError::ExecutionJournalCommittedUnconfirmed { .. })
-    ));
-    store.database_identity = original_identity;
-    drop(store);
-    let existing =
-        WorkspaceStateLayout::inspect_existing(layout.workspace_root())?.ok_or("layout missing")?;
-    let reopened = WorkspaceStore::open_existing(&existing)?;
-    let count: i64 = reopened.connection.query_row(
-        "SELECT COUNT(*) FROM execution_output_events",
-        [],
-        |row| row.get(0),
-    )?;
-    assert_eq!(count, 1);
-    assert_eq!(fs::read(&marker)?, b"preserved");
-    drop(reopened);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn approval_cleanup_postcommit_binding_failure_retains_exact_after_images()
--> Result<(), Box<dyn std::error::Error>> {
-    approval_cleanup_postcommit_readback_fixture(crate::ApprovalCleanupMode::AuthorityCancellation)
-}
-
-#[test]
-fn approval_expiry_postcommit_binding_failure_retains_exact_after_images()
--> Result<(), Box<dyn std::error::Error>> {
-    approval_cleanup_postcommit_readback_fixture(crate::ApprovalCleanupMode::ExpiredOnly)
-}
-
-fn approval_cleanup_postcommit_readback_fixture(
-    mode: crate::ApprovalCleanupMode,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use forge_domain::{
-        ApprovalRequestId, ExecutionAuthorizationRequest, ExecutionId, ExecutionListLimit,
-        RegisteredApprovalRequest,
-    };
-
-    let (root, layout, mut store, activity) = store_with_activity("cleanup-postcommit")?;
-    let workspace = store.workspace()?.id();
-    let policy = store.ensure_workspace_policy(timestamp(3)?)?;
-    let pending = RegisteredApprovalRequest::pending(
-        ApprovalRequestId::from_uuid(Uuid::from_u128(0xCC01)),
-        ExecutionAuthorizationRequest::new(
-            ExecutionId::from_uuid(Uuid::from_u128(0xCC02)),
-            workspace,
-            activity,
-            forge_domain::ExecutionRequestDigest::from_bytes([0xCC; 32]),
-            forge_domain::ExecutionActionClass::DirectStructured,
-            forge_domain::RequestedExecutionPermissions::new(
-                forge_domain::ExecutionPermissions::new(false, false, false),
-            ),
-        ),
-        policy.revision(),
-        timestamp(3)?,
-        timestamp(100)?,
-    )?;
-    let _pending = store.insert_pending_approval(&pending)?;
-    let checked = WorkspaceStateLayout::inspect_existing(layout.workspace_root())?
-        .ok_or("cleanup fixture layout missing")?;
-    let binding = store.journal_binding()?;
-    let (plan, expected_state, observed_at) = match mode {
-        crate::ApprovalCleanupMode::AuthorityCancellation => (
-            store.prepare_approval_cleanup(
-                crate::ApprovalCleanupSelector::Workspace,
-                timestamp(5)?,
-                ExecutionListLimit::new(256)?,
-            )?,
-            forge_domain::ApprovalRequestState::Cancelled,
-            timestamp(5)?,
-        ),
-        crate::ApprovalCleanupMode::ExpiredOnly => (
-            store.prepare_expired_approval_cleanup(
-                crate::ApprovalCleanupSelector::Workspace,
-                timestamp(150)?,
-                ExecutionListLimit::new(256)?,
-            )?,
-            forge_domain::ApprovalRequestState::Expired,
-            timestamp(150)?,
-        ),
-    };
-    let state_root = layout.state_root();
-    let moved_state_root = root.join("cleanup-postcommit-state-moved");
-    let mut relocation = None;
-    let attempt = crate::ApprovalCleanupAttemptId::from_uuid(Uuid::from_u128(0xCC03));
-    let outcome =
-        store.apply_approval_cleanup_with_posttransaction_hook(&plan, attempt, |_store| {
-            relocation = Some(fs::rename(state_root, &moved_state_root));
-        });
-    relocation.ok_or("postcommit relocation hook did not run")??;
-    // Restore the owned fixture before asserting or dropping the open DB.
-    fs::rename(&moved_state_root, state_root)?;
-    assert!(matches!(
-        outcome,
-        Err(WorkspaceStoreError::ApprovalCleanupCommittedUnconfirmed { .. })
-    ));
-    drop(store);
-    let reopened = WorkspaceStore::open_existing_journal(&checked, &binding)?;
-    assert_eq!(
-        reopened.observe_approval_cleanup(&plan)?,
-        crate::ApprovalCleanupReadback::SettledTargetState
-    );
-    let durable = reopened
-        .get_approval_request(pending.id())?
-        .ok_or("cleanup target missing")?;
-    assert_eq!(durable.state(), expected_state);
-    assert_eq!(durable.revision(), pending.revision().checked_next()?);
-    assert_eq!(durable.decided_at(), Some(observed_at));
-    drop(reopened);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn cleanup_rejection_binding_change_does_not_return_confirmed_proof()
--> Result<(), Box<dyn std::error::Error>> {
-    let (root, layout, mut store, activity) = store_with_activity("rejection-binding")?;
-    let workspace = store.workspace()?.id();
-    let policy = store.ensure_workspace_policy(timestamp(3)?)?;
-    let pending = forge_domain::RegisteredApprovalRequest::pending(
-        forge_domain::ApprovalRequestId::from_uuid(Uuid::from_u128(0xCD01)),
-        forge_domain::ExecutionAuthorizationRequest::new(
-            forge_domain::ExecutionId::from_uuid(Uuid::from_u128(0xCD02)),
-            workspace,
-            activity,
-            forge_domain::ExecutionRequestDigest::from_bytes([0xCD; 32]),
-            forge_domain::ExecutionActionClass::DirectStructured,
-            forge_domain::RequestedExecutionPermissions::new(
-                forge_domain::ExecutionPermissions::new(false, false, false),
-            ),
-        ),
-        policy.revision(),
-        timestamp(3)?,
-        timestamp(100)?,
-    )?;
-    let _inserted = store.insert_pending_approval(&pending)?;
-    let plan = store.prepare_approval_cleanup(
-        crate::ApprovalCleanupSelector::Workspace,
-        timestamp(5)?,
-        forge_domain::ExecutionListLimit::new(256)?,
-    )?;
-    let other = store.decide_pending_approval(
-        pending.id(),
-        forge_domain::ApprovalDecision::Reject,
-        pending.revision(),
-        timestamp(6)?,
-    )?;
-    let state_root = layout.state_root();
-    let moved = root.join("rejection-state-moved");
-    let mut relocation = None;
-    let outcome = store.apply_approval_cleanup_with_posttransaction_hook(
-        &plan,
-        crate::ApprovalCleanupAttemptId::from_uuid(Uuid::from_u128(0xCD03)),
-        |_store| {
-            relocation = Some(fs::rename(state_root, &moved));
-        },
-    );
-    relocation.ok_or("rejection hook did not run")??;
-    fs::rename(&moved, state_root)?;
-    assert!(
-        outcome.is_err(),
-        "binding loss returned a confirmed no-write proof"
-    );
-    assert_eq!(store.get_approval_request(pending.id())?, Some(other));
-    drop(store);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
 fn copy_directory(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
     fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
@@ -616,92 +340,32 @@ fn copy_directory(source: &std::path::Path, destination: &std::path::Path) -> st
     Ok(())
 }
 
-#[test]
-fn journal_binding_reopens_exact_store_and_rejects_replacements_and_revision_drift()
--> Result<(), Box<dyn std::error::Error>> {
-    let (root, layout, store, _) = store_with_activity("journal-binding")?;
-    let binding = store.journal_binding()?;
-    drop(store);
-    let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-    let reopened = WorkspaceStore::open_existing_journal(&existing, &binding)?;
-    assert_eq!(reopened.workspace()?.id(), binding.workspace_id);
-    assert_eq!(reopened.workspace()?.revision(), binding.workspace_revision);
-    drop(reopened);
-
-    let moved_root = root.with_file_name(format!(
-        "{}-moved",
-        root.file_name()
-            .ok_or("root name missing")?
-            .to_string_lossy()
-    ));
-    fs::rename(&root, &moved_root)?;
-    fs::create_dir(&root)?;
-    assert!(matches!(
-        WorkspaceStore::open_existing_journal(&existing, &binding),
-        Err(WorkspaceStoreError::WorkspaceRootBindingConflict { .. })
-    ));
-    fs::remove_dir_all(&root)?;
-    fs::rename(&moved_root, &root)?;
-
-    let state_root = root.join(".heterarchy-forge");
-    let moved_state = root.join(".heterarchy-forge-moved");
-    fs::rename(&state_root, &moved_state)?;
-    fs::create_dir(&state_root)?;
-    assert!(matches!(
-        WorkspaceStore::open_existing_journal(&existing, &binding),
-        Err(WorkspaceStoreError::StateRootChanged(_))
-    ));
-    fs::remove_dir_all(&state_root)?;
-    fs::rename(&moved_state, &state_root)?;
-
-    let database = existing.database_path();
-    let moved_database = root.join("state-replacement.sqlite3");
-    fs::rename(&database, &moved_database)?;
-    fs::copy(&moved_database, &database)?;
-    assert!(matches!(
-        WorkspaceStore::open_existing_journal(&existing, &binding),
-        Err(WorkspaceStoreError::DatabasePathChanged(_))
-    ));
-    fs::remove_file(&database)?;
-    fs::rename(&moved_database, &database)?;
-
-    let connection = Connection::open(&database)?;
+/// A stored running Execution, as an older Forge left it.
+fn insert_running_execution(
+    connection: &Connection,
+    workspace_id: WorkspaceId,
+    activity_id: ActivityId,
+) -> rusqlite::Result<forge_domain::ExecutionId> {
+    let id = forge_domain::ExecutionId::from_uuid(Uuid::from_u128(0xE900));
     connection.execute(
-        "UPDATE workspace SET revision = ?1, updated_at_ms = ?2 WHERE singleton = 1",
-        params![2_i64, 2_i64],
+        "INSERT INTO executions(
+                execution_id, workspace_id, activity_id, state, mode, request_digest,
+                timeout_ms, output_limit, workspace_read, workspace_write, network,
+                created_at_ms, updated_at_ms, revision
+             ) VALUES (?1, ?2, ?3, 1, 0, zeroblob(32), 1000, 16, 1, 0, 0, 1, 1, 1)",
+        params![
+            id.into_uuid().as_bytes(),
+            workspace_id.into_uuid().as_bytes(),
+            activity_id.into_uuid().as_bytes(),
+        ],
     )?;
-    assert!(matches!(
-        WorkspaceStore::open_existing_journal(&existing, &binding),
-        Err(WorkspaceStoreError::WorkspaceRevisionConflict { .. })
-    ));
-    connection.execute(
-        "UPDATE workspace SET revision = ?1, updated_at_ms = ?2 WHERE singleton = 1",
-        params![binding.workspace_revision.get(), 1_i64],
-    )?;
-    drop(connection);
-
-    // Keep the original layout exercised explicitly; it must remain the
-    // only accepted path after all replacement attempts have been undone.
-    let restored = WorkspaceStore::open_existing_journal(&existing, &binding)?;
-    assert_eq!(restored.workspace()?.location_id(), binding.location_id);
-    drop(restored);
-    drop(layout);
-    fs::remove_dir_all(root)?;
-    Ok(())
+    Ok(id)
 }
 
 #[test]
-fn journal_binding_ignores_lifetime_wal_identity_and_reopens_after_rotation()
--> Result<(), Box<dyn std::error::Error>> {
-    let (root, layout, mut store, _) = store_with_activity("journal-binding-wal")?;
+fn journal_binding_ignores_the_wal_lifetime() -> Result<(), Box<dyn std::error::Error>> {
+    let (root, _layout, mut store, _) = store_with_activity("journal-binding-wal")?;
     let binding = store.journal_binding()?;
-    assert_eq!(binding, binding.clone());
-    let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-
-    let first = WorkspaceStore::open_existing_journal(&existing, &binding)?;
-    assert_eq!(first.workspace()?.id(), binding.workspace_id);
-    drop(first);
-
     store
         .connection
         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
@@ -712,39 +376,8 @@ fn journal_binding_ignores_lifetime_wal_identity_and_reopens_after_rotation()
         workspace.revision(),
         timestamp(4)?,
     ))?;
-
-    let after_rotation = WorkspaceStore::open_existing_journal(&existing, &binding)?;
-    assert_eq!(after_rotation.workspace()?.id(), binding.workspace_id);
-    drop(after_rotation);
+    assert_eq!(store.journal_binding()?, binding);
     drop(store);
-    drop(layout);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn journal_binding_rejects_old_schema_without_migration() -> Result<(), Box<dyn std::error::Error>>
-{
-    let (root, _layout, store, _) = store_with_activity("journal-old-schema")?;
-    let binding = store.journal_binding()?;
-    drop(store);
-    let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-    let database = existing.database_path();
-    let connection = Connection::open(&database)?;
-    connection.pragma_update(None, "user_version", MIN_SUPPORTED_LEGACY_SCHEMA_VERSION)?;
-    drop(connection);
-
-    assert!(matches!(
-        WorkspaceStore::open_existing_journal(&existing, &binding),
-        Err(WorkspaceStoreError::OutdatedSchema {
-            actual: MIN_SUPPORTED_LEGACY_SCHEMA_VERSION,
-            current: CURRENT_SCHEMA_VERSION,
-        })
-    ));
-    let connection = Connection::open(&database)?;
-    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    assert_eq!(version, MIN_SUPPORTED_LEGACY_SCHEMA_VERSION);
-    drop(connection);
     fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -757,7 +390,7 @@ fn writer_lease_post_commit_binding_failure_preserves_durable_acquisition()
     let activity = store.get_activity(activity_id)?.ok_or("missing Activity")?;
     let attribution = insert_file_test_goal(&mut store, workspace.id(), activity_id)?;
     let authority = seed_test_source_write_authority(
-        &mut store,
+        &store,
         workspace.id(),
         &activity,
         attribution,
@@ -819,7 +452,7 @@ fn goal_mutation_fixture(
     let activity = store.get_activity(activity_id)?.ok_or("Activity missing")?;
     let attribution = insert_file_test_goal(&mut store, workspace.id(), activity_id)?;
     let authority = seed_test_source_write_authority(
-        &mut store,
+        &store,
         workspace.id(),
         &activity,
         attribution,
@@ -850,7 +483,7 @@ fn goal_mutation_fixture(
         forge_domain::GoalMutationRequestId::from_uuid(Uuid::from_u128(0xCE10)),
         actor,
         workspace.revision(),
-        attribution.goal().goal_id(),
+        attribution.goal_id(),
         Some(forge_domain::GoalRevision::INITIAL),
         timestamp(21)?,
         forge_domain::GoalMutationAction::Transition(forge_domain::GoalLifecycleAction::Pause),
@@ -980,8 +613,7 @@ fn goal_creation_watermark_fences_deleted_identity_and_survives_reopen()
 
     let rejected = fixture_goal(&store, &command, 0xCE91, 25)?;
     store.connection.execute_batch(
-        "CREATE TRIGGER reject_goal_created BEFORE INSERT ON semantic_events
-         WHEN NEW.event_kind = 'goal_created'
+        "CREATE TRIGGER reject_goal_created AFTER INSERT ON goal_creation_watermarks
          BEGIN SELECT RAISE(ABORT, 'injected GoalCreated failure'); END",
     )?;
     assert!(
@@ -997,7 +629,7 @@ fn goal_creation_watermark_fences_deleted_identity_and_survives_reopen()
             rejected.id(),
         )?,
         None,
-        "the watermark must roll back with a failed GoalCreated append"
+        "the Goal and its watermark must roll back together"
     );
     store
         .connection
@@ -1100,14 +732,9 @@ fn goal_creation_watermark_fences_deleted_identity_and_survives_reopen()
 }
 
 #[test]
-fn goal_receipt_failure_rolls_back_goal_and_semantic_event()
--> Result<(), Box<dyn std::error::Error>> {
+fn goal_receipt_failure_rolls_back_goal() -> Result<(), Box<dyn std::error::Error>> {
     let (root, _layout, mut store, command) = goal_mutation_fixture("goal-receipt-rollback")?;
     let before = store.get_goal(command.goal_id())?.ok_or("Goal missing")?;
-    let events: i64 =
-        store
-            .connection
-            .query_row("SELECT COUNT(*) FROM semantic_events", [], |row| row.get(0))?;
     store.connection.execute_batch("CREATE TRIGGER reject_goal_receipt BEFORE INSERT ON goal_mutation_receipts BEGIN SELECT RAISE(ABORT, 'injected receipt failure'); END")?;
     assert!(
         store
@@ -1116,11 +743,6 @@ fn goal_receipt_failure_rolls_back_goal_and_semantic_event()
     );
     assert_eq!(store.get_goal(command.goal_id())?, Some(before));
     assert!(store.goal_mutation_receipt(command.request_id())?.is_none());
-    let after: i64 =
-        store
-            .connection
-            .query_row("SELECT COUNT(*) FROM semantic_events", [], |row| row.get(0))?;
-    assert_eq!(events, after);
     drop(store);
     fs::remove_dir_all(root)?;
     Ok(())
@@ -2419,94 +2041,6 @@ fn outdated_workspace_schemas_are_rejected_without_mutation()
     Ok(())
 }
 
-/// Sequence, kind, Goal and revision of one durable semantic event.
-type StoredEvent = (i64, String, Vec<u8>, i64);
-
-fn stored_events(connection: &Connection) -> rusqlite::Result<Vec<StoredEvent>> {
-    connection
-        .prepare("SELECT sequence, event_kind, subject_goal_id, revision FROM semantic_events ORDER BY sequence")?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
-        .collect()
-}
-
-#[test]
-fn goal_transition_appends_monotonic_semantic_events_atomically()
--> Result<(), Box<dyn std::error::Error>> {
-    let (root, layout, mut store, activity_id) = store_with_activity("semantic-events-flow")?;
-    let workspace = store.workspace()?.id();
-    let contract = |label: &str| -> Result<GoalContract, Box<dyn std::error::Error>> {
-        Ok(GoalContract::new(
-            GoalObjective::new(label.to_owned())?,
-            vec![GoalStatement::new("The transition is durable".to_owned())?],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        )?)
-    };
-
-    // A representative authoritative transition appends exactly one event
-    // and advances the high-water cursor with it.
-    let first = RegisteredGoal::create(
-        GoalId::from_uuid(Uuid::from_u128(0x5E50)),
-        workspace,
-        activity_id,
-        contract("Emit durable semantic events")?,
-        timestamp(10)?,
-    );
-    let _ = workspace_goals::insert_goal(&mut store.connection, &first)?;
-    let created = |goal: &RegisteredGoal, sequence: i64| {
-        (
-            sequence,
-            crate::SemanticEventKind::GoalCreated.as_str().to_owned(),
-            goal.id().into_uuid().as_bytes().to_vec(),
-            goal.revision().get(),
-        )
-    };
-    assert_eq!(stored_events(&store.connection)?, [created(&first, 1)]);
-
-    // A second transition appends with the next monotonic sequence.
-    let second = RegisteredGoal::create(
-        GoalId::from_uuid(Uuid::from_u128(0x5E51)),
-        workspace,
-        activity_id,
-        contract("Emit a second durable event")?,
-        timestamp(11)?,
-    );
-    let _ = workspace_goals::insert_goal(&mut store.connection, &second)?;
-    let both = [created(&first, 1), created(&second, 2)];
-    assert_eq!(stored_events(&store.connection)?, both);
-
-    // Atomicity: when the event append fails after the authoritative row
-    // write, the whole caller transaction rolls back with it. Remove the
-    // event-stream cursor while the bound store stays open, exactly like
-    // the effect-fact rollback fixtures.
-    let raw = Connection::open(layout.database_path())?;
-    raw.execute_batch("DROP TABLE semantic_events_meta")?;
-    drop(raw);
-    let third = RegisteredGoal::create(
-        GoalId::from_uuid(Uuid::from_u128(0x5E52)),
-        workspace,
-        activity_id,
-        contract("Must never partially commit")?,
-        timestamp(12)?,
-    );
-    assert!(
-        workspace_goals::insert_goal(&mut store.connection, &third).is_err(),
-        "a missing event-stream cursor must fail the transition closed"
-    );
-    let persisted = crate::workspace_goals::get_goal(&store.connection, third.id())?;
-    assert!(persisted.is_none(), "rollback must remove the Goal row");
-    assert_eq!(
-        stored_events(&store.connection)?,
-        both,
-        "rollback must not leave a partial event"
-    );
-    drop(store);
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
 #[test]
 fn activity_bootstrap_is_idempotent_and_expiry_requires_recovery()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -3269,7 +2803,7 @@ fn doctor_read_only_promotes_missing_current_dag_head_to_damaged()
         insert_file_test_goal(&mut store, workspace_command.id(), goal_activity.id())?;
     store.connection.execute(
         "DELETE FROM goal_dag_heads WHERE goal_id = ?1",
-        params![attribution.goal().goal_id().into_uuid().as_bytes()],
+        params![attribution.goal_id().into_uuid().as_bytes()],
     )?;
     let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
 
@@ -3277,7 +2811,7 @@ fn doctor_read_only_promotes_missing_current_dag_head_to_damaged()
     assert_eq!(report.outcome(), WorkspaceDoctorOutcome::Damaged);
     assert!(report.dag_semantics().is_damaged());
     assert!(report.dag_semantics().findings().iter().any(|finding| {
-        finding.goal_id() == attribution.goal().goal_id()
+        finding.goal_id() == attribution.goal_id()
             && finding.dag_revision().is_none()
             && finding.state() == crate::DagDoctorState::Damaged(crate::DagDoctorIssue::MissingHead)
     }));
@@ -3331,7 +2865,7 @@ fn doctor_detects_stale_execution_and_restore_without_mutation()
         timestamp(2)?,
     ))?;
     let existing = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("layout missing")?;
-    let execution_id = insert_stale_doctor_records(&mut store, &workspace_command, &activity)?;
+    let execution_id = insert_stale_doctor_records(&store, &workspace_command, &activity)?;
 
     let execution_before: (i64, i64) = store.connection.query_row(
         "SELECT state, revision FROM executions WHERE execution_id = ?1",
@@ -3592,8 +3126,7 @@ fn malformed_lease_columns_fail_closed_before_projection() -> Result<(), Box<dyn
 // Keep the complete admitted-effect and terminal-evidence scenario together.
 
 #[test]
-fn state_removal_rejects_residual_execution_after_activity_closure()
--> Result<(), Box<dyn std::error::Error>> {
+fn state_removal_is_not_blocked_by_a_stored_execution() -> Result<(), Box<dyn std::error::Error>> {
     let root = unique_root("state-removal-execution-blocker")?;
     let layout = WorkspaceStateLayout::initialize(&root)?;
     let command = command(&layout, workspace_id(0xE0D0), location_id(0xE0D1), 1)?;
@@ -3604,9 +3137,8 @@ fn state_removal_rejects_residual_execution_after_activity_closure()
         WorkspaceRevision::INITIAL,
         timestamp(2)?,
     ))?;
-    // Adversarial recovery residue: a terminal Activity must not hide an
-    // independently nonterminal execution. Reuse the canonical stale-record fixture.
-    insert_stale_doctor_records(&mut store, &command, &activity)?;
+    // Nothing can close an Execution an older Forge left running.
+    insert_running_execution(&store.connection, command.id(), activity.id())?;
     store.set_activity_state(&forge_domain::SetActivityState::new(
         activity.id(),
         activity.revision(),
@@ -3619,16 +3151,11 @@ fn state_removal_rejects_residual_execution_after_activity_closure()
         existing.workspace_root(),
         existing.root_fingerprint()?,
     )?;
-    assert!(matches!(
-        WorkspaceStore::preflight_state_removal_under_exclusive(
-            &existing,
-            &gate,
-            command.location_id()
-        ),
-        Err(WorkspaceStoreError::StateRemovalBlocked(
-            WorkspaceStateRemovalBlocker::ActiveExecution
-        ))
-    ));
+    WorkspaceStore::preflight_state_removal_under_exclusive(
+        &existing,
+        &gate,
+        command.location_id(),
+    )?;
     drop(gate);
     fs::remove_dir_all(root)?;
     Ok(())

@@ -1,15 +1,15 @@
 //! Bounded startup recovery pass over every registered, enabled Location.
 //!
-//! Executions left Starting/Running and leases left live by a crash are unproven
-//! and must be classified before the backend admits new work. A failing or busy
+//! Activity leases left live by a crash are unproven and must be classified
+//! before the backend admits new work. A failing or busy
 //! Workspace never blocks the others; each outcome is reported.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use forge_control::{ForgeControlClient, RecoveryMaintenanceOutcome, RecoveryMaintenanceRequest};
 use forge_domain::{
-    ActivityListLimit, ExecutionListLimit, LocationState, RecoveryLeaseDurationMillis,
-    RuntimeInstanceId, TimestampMillis,
+    ActivityListLimit, LocationState, RecoveryLeaseDurationMillis, RuntimeInstanceId,
+    TimestampMillis,
 };
 
 /// One-shot maintenance lease duration, mirroring the desktop startup pass.
@@ -23,7 +23,6 @@ pub struct StartupRecoveryReport {
     pub locations_scanned: usize,
     pub workspaces_scanned: usize,
     pub classified_activities: usize,
-    pub classified_executions: usize,
     pub busy_workspaces: usize,
     pub conflicts: usize,
     pub failures: Vec<String>,
@@ -46,7 +45,6 @@ pub fn run_startup_recovery(
         locations_scanned: 0,
         workspaces_scanned: 0,
         classified_activities: 0,
-        classified_executions: 0,
         busy_workspaces: 0,
         conflicts: 0,
         failures: Vec::new(),
@@ -106,7 +104,7 @@ pub fn run_startup_recovery(
                 owner,
                 duration,
                 observed_at,
-                (ActivityListLimit::DEFAULT, ExecutionListLimit::DEFAULT),
+                ActivityListLimit::DEFAULT,
             ) {
                 Ok(request) => request,
                 Err(error) => {
@@ -120,7 +118,6 @@ pub fn run_startup_recovery(
                 Ok(maintenance) => match maintenance.outcome() {
                     RecoveryMaintenanceOutcome::Completed => {
                         report.classified_activities += maintenance.activity_count();
-                        report.classified_executions += maintenance.execution_count();
                     }
                     RecoveryMaintenanceOutcome::Busy => report.busy_workspaces += 1,
                     RecoveryMaintenanceOutcome::ClaimConflict => report.conflicts += 1,

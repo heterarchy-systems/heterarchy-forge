@@ -214,11 +214,9 @@ dependencies = [
  "base64",
  "forge-control",
  "forge-domain",
- "forge-execution",
  "forge-persistence",
  "forge-wire",
  "forge-workspace",
- "futures-core",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -239,7 +237,6 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "forge-domain",
- "forge-execution",
  "forge-persistence",
  "forge-wire",
  "forge-workspace",
@@ -256,21 +253,6 @@ name = "forge-domain"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "thiserror",
- "uuid",
-]
-
-[[package]]
-name = "forge-execution"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "forge-domain",
- "forge-workspace",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
  "thiserror",
  "uuid",
 ]
@@ -310,7 +292,6 @@ dependencies = [
 name = "forge-workspace"
 version = "0.1.0"
 dependencies = [
- "base64",
  "blake3",
  "forge-domain",
  "forge-wire",

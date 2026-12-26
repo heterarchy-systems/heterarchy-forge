@@ -660,10 +660,6 @@ impl RegisteredGoal {
         self.revision
     }
 
-    pub const fn accepts_new_evidence(&self) -> bool {
-        matches!(self.status, GoalStatus::Active)
-    }
-
     pub fn pause(
         &self,
         expected: GoalRevision,
@@ -862,7 +858,6 @@ impl GoalHardCheck {
 pub enum GoalCompletionBlocker {
     RequiredVerification { requirement_index: u16 },
     PendingApproval(ApprovalRequestId),
-    ActiveExecution(ExecutionId),
     UnsealedEvidence(GoalEvidenceRef),
     UnsettledDagRevision(DagRevisionNumber),
 }
@@ -1060,10 +1055,8 @@ mod tests {
     fn lifecycle_cas_blocked_and_terminal_rules_are_exhaustive()
     -> Result<(), Box<dyn std::error::Error>> {
         let initial = goal()?;
-        assert!(initial.accepts_new_evidence());
         let paused = initial.pause(initial.revision(), timestamp(11)?)?;
         assert_eq!(paused.status().kind(), GoalStatusKind::Paused);
-        assert!(!paused.accepts_new_evidence());
         assert!(matches!(
             paused.resume(GoalRevision::INITIAL, timestamp(12)?),
             Err(GoalTransitionError::RevisionConflict)
@@ -1159,7 +1152,7 @@ mod tests {
                 },
             ],
             vec![
-                GoalCompletionBlocker::ActiveExecution(execution),
+                GoalCompletionBlocker::UnsealedEvidence(GoalEvidenceRef::Execution(execution)),
                 GoalCompletionBlocker::PendingApproval(approval),
                 GoalCompletionBlocker::PendingApproval(approval),
             ],

@@ -139,11 +139,11 @@ pub(super) fn parse_activity_successor_get(request_id: Uuid, payload: &Value) ->
 
 pub(super) fn execute_activity_successor_get(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     predecessor_activity_id: ActivityId,
 ) -> Result<Value, ForgeError> {
     let found = client
-        .activity_successor_get(scope.clone(), predecessor_activity_id)
+        .activity_successor_get(scope, predecessor_activity_id)
         .map_err(|error| super::forge_error_of_client(&error))?;
     let Some((relation, successor)) = found else {
         return Ok(json!({ "found": false }));
@@ -179,14 +179,11 @@ pub(super) fn parse_activity_coordinator_get(request_id: Uuid, payload: &Value) 
 
 pub(super) fn execute_activity_coordinator_get(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     activity_id: ActivityId,
 ) -> Result<Value, ForgeError> {
     let found = client
-        .activity_coordinator_get(forge_control::CoordinatorGetRequest {
-            scope: scope.clone(),
-            activity_id,
-        })
+        .activity_coordinator_get(forge_control::CoordinatorGetRequest { scope, activity_id })
         .map_err(|error| super::forge_error_of_client(&error))?;
     let Some(binding) = found else {
         return Ok(json!({ "found": false }));
@@ -223,13 +220,13 @@ pub(super) fn parse_activity_coordinator_actor_get(
 
 pub(super) fn execute_activity_coordinator_actor_get(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     activity_id: ActivityId,
     principal: forge_domain::AuthenticatedPrincipal,
 ) -> Result<Value, ForgeError> {
     let actor = client
         .activity_coordinator_actor(forge_control::CoordinatorActorRequest {
-            scope: scope.clone(),
+            scope,
             activity_id,
             principal,
         })
@@ -313,12 +310,12 @@ pub(super) fn parse_agent_list(request_id: Uuid, payload: &Value) -> ParseResult
 
 pub(super) fn execute_agent_list(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     activity_id: ActivityId,
 ) -> Result<Value, ForgeError> {
     let entries = client
         .agent_list(forge_control::AgentListRequest {
-            scope: scope.clone(),
+            scope,
             activity_id: Some(activity_id),
             now: current_timestamp_millis()?,
             limit: AgentListLimit::DEFAULT,
@@ -362,13 +359,13 @@ pub(super) fn parse_agent_get_context(request_id: Uuid, payload: &Value) -> Pars
 
 pub(super) fn execute_agent_get_context(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     activity_id: ActivityId,
     agent_id: AgentInstanceId,
 ) -> Result<Value, ForgeError> {
     let found = client
         .agent_get_context(forge_control::AgentContextRequest {
-            scope: scope.clone(),
+            scope,
             activity_id,
             agent_id,
             now: current_timestamp_millis()?,
@@ -421,14 +418,11 @@ pub(super) fn parse_agent_coordination_get(request_id: Uuid, payload: &Value) ->
 
 pub(super) fn execute_agent_coordination_get(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     activity_id: ActivityId,
 ) -> Result<Value, ForgeError> {
     let view = client
-        .agent_coordination_view(forge_control::AgentCoordinationQuery {
-            scope: scope.clone(),
-            activity_id,
-        })
+        .agent_coordination_view(forge_control::AgentCoordinationQuery { scope, activity_id })
         .map_err(|error| super::forge_error_of_client(&error))?;
     let coordinator = view.presence.coordinator();
     let counts = view.presence.counts();

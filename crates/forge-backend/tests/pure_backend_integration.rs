@@ -12,10 +12,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use forge_backend::config::BackendConfig;
 use forge_backend::http::{assemble, serve};
-use forge_control::{
-    ForgeApprovalCoordinator, ForgeControl, ForgeControlWorker, ForgeExecutionCoordinator,
-    ResolvedWorkspaceScope,
-};
+use forge_control::{ForgeControl, ForgeControlWorker, ResolvedWorkspaceScope};
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, AgentInstanceId, AgentSessionId,
     AgentSessionOpenRequestId, AuthenticatedPrincipal, GoalContract, GoalId, GoalObjective,
@@ -33,7 +30,6 @@ use pure_support::{
 };
 
 struct Shared {
-    root: PathBuf,
     registry_path: PathBuf,
     scope: ResolvedWorkspaceScope,
     activity_id: ActivityId,
@@ -49,8 +45,6 @@ struct Composition {
     address: SocketAddr,
     worker: ForgeControlWorker,
     lease_worker: ForgeControlWorker,
-    execution: ForgeExecutionCoordinator,
-    approval: ForgeApprovalCoordinator,
 }
 
 fn publish_goal_through_control_worker(
@@ -108,7 +102,6 @@ fn prepare_shared(root: &Path) -> Result<Shared, Box<dyn std::error::Error>> {
     let actor = plan_workspace_work(&client, &seed, add_millis(now, 200)?)?;
     worker.shutdown()?;
     Ok(Shared {
-        root: root.to_path_buf(),
         registry_path,
         scope,
         activity_id,
@@ -125,11 +118,6 @@ async fn start_composition(shared: &Shared) -> Result<Composition, Box<dyn std::
     let (activity_leases, lease_worker) = ForgeControlWorker::start_activity_lease(
         ForgeControl::for_test(GlobalRegistry::open_existing(&shared.registry_path)?),
     )?;
-    let execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;
-    let approval = ForgeApprovalCoordinator::start(client.clone(), execution.client())?;
-    let execution_client = execution.client();
-    let approval_client = approval.client();
-    let product_cache = shared.root.join("product-cache");
     let state = assemble(
         BackendConfig::new(
             std::net::IpAddr::from([127, 0, 0, 1]),
@@ -140,11 +128,8 @@ async fn start_composition(shared: &Shared) -> Result<Composition, Box<dyn std::
         )?,
         forge_backend::http::BackendClients {
             control: &client,
-            execution: &execution_client,
-            approval: &approval_client,
             activity_leases: &activity_leases,
             runtime_instance_id: Uuid::now_v7(),
-            product_cache_root: &product_cache,
             destination_id: Uuid::from_u128(0xE003),
         },
     )?;
@@ -154,8 +139,6 @@ async fn start_composition(shared: &Shared) -> Result<Composition, Box<dyn std::
         address,
         worker,
         lease_worker,
-        execution,
-        approval,
     })
 }
 
@@ -164,14 +147,10 @@ async fn shutdown_composition(composition: Composition) -> Result<(), Box<dyn st
         state,
         mut worker,
         mut lease_worker,
-        mut execution,
-        mut approval,
         ..
     } = composition;
     let report = state.shutdown(Duration::from_secs(5)).await;
     assert!(report.is_successful(), "drain report: {report:?}");
-    let _ = approval.shutdown();
-    let _ = execution.shutdown();
     worker.shutdown()?;
     lease_worker.shutdown()?;
     Ok(())

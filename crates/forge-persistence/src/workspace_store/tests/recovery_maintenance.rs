@@ -3,8 +3,7 @@ use super::*;
 use std::fs;
 
 use forge_domain::{
-    ActivityListLimit, ClaimRecoveryLease, ExecutionListLimit, RecoveryLeaseDurationMillis,
-    RuntimeInstanceId,
+    ActivityListLimit, ClaimRecoveryLease, RecoveryLeaseDurationMillis, RuntimeInstanceId,
 };
 use uuid::Uuid;
 
@@ -47,15 +46,13 @@ fn classification_requires_the_exact_live_claim_and_preserves_empty_vectors()
         timestamp(10)?,
     )?;
     let claimed = store.claim_recovery_maintenance_lease(claim)?;
-    let (activities, executions) = store.classify_recovery_maintenance(
+    let activities = store.classify_recovery_maintenance(
         &binding,
         claimed.lease(),
         timestamp(20)?,
         ActivityListLimit::DEFAULT,
-        ExecutionListLimit::DEFAULT,
     )?;
     assert!(activities.is_empty());
-    assert!(executions.is_empty());
     drop(store);
     fs::remove_dir_all(root)?;
     Ok(())
@@ -88,7 +85,6 @@ fn stale_claim_is_rejected_before_classification_effects() -> Result<(), Box<dyn
         claimed.lease(),
         timestamp(20)?,
         ActivityListLimit::DEFAULT,
-        ExecutionListLimit::DEFAULT,
     );
     assert!(matches!(
         result,
@@ -118,7 +114,6 @@ fn expired_claim_is_rejected_without_reconciling_rows() -> Result<(), Box<dyn st
         claimed.lease(),
         timestamp(1_010)?,
         ActivityListLimit::DEFAULT,
-        ExecutionListLimit::DEFAULT,
     );
     assert!(matches!(
         result,
@@ -154,7 +149,6 @@ fn classification_deferred_commit_failure_is_unknown_and_keeps_original_claim()
         &lease,
         timestamp(20)?,
         ActivityListLimit::DEFAULT,
-        ExecutionListLimit::DEFAULT,
     );
     assert!(
         matches!(
@@ -189,7 +183,6 @@ fn classification_post_commit_binding_drift_is_unknown_and_keeps_original_claim(
         &lease,
         timestamp(20)?,
         ActivityListLimit::DEFAULT,
-        ExecutionListLimit::DEFAULT,
     );
     assert!(matches!(
         result,

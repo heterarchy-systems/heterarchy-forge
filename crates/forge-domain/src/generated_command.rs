@@ -4,7 +4,7 @@
 //! These values describe server-selected command semantics. They never carry
 //! a program path, shell text, output directory, or caller-selected filename.
 
-use crate::{ExecutionId, FileByteCount, FileContentHash, WorkspaceId};
+use crate::FileContentHash;
 
 /// Closed semantic class for one server-owned project command descriptor.
 #[must_use]
@@ -62,73 +62,5 @@ impl ProjectCommandEvidence {
 
     pub const fn catalog_fingerprint(self) -> ProjectCommandCatalogFingerprint {
         self.catalog_fingerprint
-    }
-}
-
-/// The only generated artifact admitted by the initial sealed package lane.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum GeneratedArtifactKind {
-    MacOsInstallerPackage,
-}
-
-impl GeneratedArtifactKind {
-    /// Server-owned artifact filename below an execution output directory.
-    pub const fn file_name(self) -> &'static str {
-        match self {
-            Self::MacOsInstallerPackage => "Heterarchy-Forge.pkg",
-        }
-    }
-}
-
-/// Bounded manifest for one successfully captured generated package.
-///
-/// The output location is intentionally absent. Storage resolves the path
-/// only from this exact Workspace/execution identity below its own product
-/// cache root.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct GeneratedPackageManifest {
-    workspace_id: WorkspaceId,
-    execution_id: ExecutionId,
-    kind: GeneratedArtifactKind,
-    content_hash: FileContentHash,
-    byte_count: FileByteCount,
-}
-
-impl GeneratedPackageManifest {
-    pub const fn new(
-        workspace_id: WorkspaceId,
-        execution_id: ExecutionId,
-        content_hash: FileContentHash,
-        byte_count: FileByteCount,
-    ) -> Self {
-        Self {
-            workspace_id,
-            execution_id,
-            kind: GeneratedArtifactKind::MacOsInstallerPackage,
-            content_hash,
-            byte_count,
-        }
-    }
-
-    pub const fn workspace_id(self) -> WorkspaceId {
-        self.workspace_id
-    }
-
-    pub const fn execution_id(self) -> ExecutionId {
-        self.execution_id
-    }
-
-    pub const fn kind(self) -> GeneratedArtifactKind {
-        self.kind
-    }
-
-    pub const fn content_hash(self) -> FileContentHash {
-        self.content_hash
-    }
-
-    pub const fn byte_count(self) -> FileByteCount {
-        self.byte_count
     }
 }

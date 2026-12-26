@@ -206,7 +206,7 @@ impl GlobalRegistry {
             }
             if mode == RegistryOpenMode::ExistingOnly {
                 return Err(RegistryError::DatabasePathInvariant {
-                    path: path.clone(),
+                    path,
                     detail: "existing Registry database is missing",
                 });
             }
@@ -2133,7 +2133,7 @@ mod tests {
             TimestampMillis::new(20)?,
         ))?;
 
-        let new_root = LocationRoot::from_canonical(new_root_path.clone())?;
+        let new_root = LocationRoot::from_canonical(new_root_path)?;
         let relocated = registry.relocate_location_root(
             id,
             disabled.revision(),
@@ -2215,7 +2215,7 @@ mod tests {
         let second_snapshot = second
             .get_location(id)?
             .ok_or("registered Location was not returned")?;
-        let first_new_root = LocationRoot::from_canonical(first_new_root_path.clone())?;
+        let first_new_root = LocationRoot::from_canonical(first_new_root_path)?;
         let relocated = first.relocate_location_root(
             id,
             original.revision(),
@@ -2296,12 +2296,8 @@ mod tests {
         let first_id = location_id(87);
         let second_id = location_id(88);
         let mut registry = GlobalRegistry::open(&database)?;
-        let first = registry.register_location(&command(
-            first_id,
-            "First root",
-            first_root_path.clone(),
-            1,
-        )?)?;
+        let first =
+            registry.register_location(&command(first_id, "First root", first_root_path, 1)?)?;
         let second = registry.register_location(&command(
             second_id,
             "Second root",

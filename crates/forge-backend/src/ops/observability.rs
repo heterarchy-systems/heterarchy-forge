@@ -10,10 +10,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use forge_control::{ForgeControlClient, ResolvedWorkspaceScope};
-use forge_domain::{
-    ActivityId, ApprovalRequestId, DiffId, DiffListLimit, RegisteredApprovalRequest,
-    RuntimeInstanceId, TimestampMillis,
-};
+use forge_domain::{ActivityId, DiffId, DiffListLimit, RuntimeInstanceId, TimestampMillis};
 
 use crate::error::ForgeError;
 
@@ -131,142 +128,6 @@ const fn bootstrap_status_name(status: forge_control::ActivityBootstrapStatus) -
     }
 }
 
-pub(super) fn parse_approval_pending(request_id: Uuid, payload: &Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-    }
-    let body: Body = super::parse_body(payload, "approval.pending payload is invalid")?;
-    Ok(Command::ApprovalPending {
-        request_id,
-        scope: decode_scope(&body.scope)?,
-    })
-}
-
-pub(super) fn execute_approval_pending(
-    approval: &forge_control::ForgeApprovalCoordinatorClient,
-    scope: &ResolvedWorkspaceScope,
-) -> Result<Value, ForgeError> {
-    let pending = approval
-        .list_pending(scope.clone())
-        .map_err(|error| ForgeError::from_control_view(&error.view()))?;
-    let projections: Vec<_> = pending
-        .into_iter()
-        .map(|record| {
-            json!({
-                "approval_id": record.approval_id().into_uuid(),
-                "workspace_id": record.workspace_id().into_uuid(),
-                "activity_id": record.activity_id().into_uuid(),
-                "execution_id": record.execution_id().into_uuid(),
-                "action_class": super::execution::action_class_name(record.action()),
-                "expires_at_ms": record.expires_at().get(),
-                "local_payload_available": record.actionable(),
-            })
-        })
-        .collect();
-    Ok(json!({ "pending": projections, "limit": 256, "bounded": true }))
-}
-
-pub(super) fn parse_approval_get(request_id: Uuid, payload: &Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-        approval_id: Uuid,
-    }
-    let body: Body = super::parse_body(payload, "approval.get payload is invalid")?;
-    Ok(Command::ApprovalGet {
-        request_id,
-        scope: decode_scope(&body.scope)?,
-        approval_id: ApprovalRequestId::from_uuid(body.approval_id),
-    })
-}
-
-pub(super) fn execute_approval_get(
-    client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
-    approval_id: ApprovalRequestId,
-) -> Result<Value, ForgeError> {
-    let found = client
-        .approval_get_with_grant(scope.clone(), approval_id)
-        .map_err(|error| super::forge_error_of_client(&error))?;
-    let Some((approval, execution, grant)) = found else {
-        return Ok(json!({ "found": false }));
-    };
-    Ok(approval_projection_json(
-        &approval,
-        execution.as_ref(),
-        grant.as_ref(),
-    ))
-}
-
-pub(super) fn approval_projection_json(
-    approval: &RegisteredApprovalRequest,
-    execution: Option<&forge_domain::RegisteredExecution>,
-    grant: Option<&forge_domain::ExecutionGrant>,
-) -> Value {
-    let request = approval.request();
-    let permissions = request.requested();
-    json!({
-        "found": true,
-        "approval_id": approval.id().into_uuid(),
-        "state": approval_state_name(approval.state()),
-        "policy_revision": approval.policy_revision().get(),
-        "created_at_ms": approval.created_at().get(),
-        "expires_at_ms": approval.expires_at().get(),
-        "decided_at_ms": approval.decided_at().map(forge_domain::TimestampMillis::get),
-        "revision": approval.revision().get(),
-        "agent_binding_present": approval.agent_binding().is_some(),
-        "request": {
-            "execution_id": request.execution_id().into_uuid(),
-            "workspace_id": request.workspace_id().into_uuid(),
-            "activity_id": request.activity_id().into_uuid(),
-            "request_digest": super::encode_hex(request.request_digest().as_bytes()),
-            "action_class": super::execution::action_class_name(request.action()),
-            "permissions": {
-                "workspace_read": permissions.get().workspace_read(),
-                "workspace_write": permissions.get().workspace_write(),
-                "network": permissions.get().network(),
-            },
-        },
-        "execution": execution.map(|record| json!({
-            "execution_id": record.id().into_uuid(),
-            "state": super::execution_evidence::execution_state_name(record.state()),
-        })),
-        "grant": grant.map(|grant| json!({
-            "grant_id": grant.id().into_uuid(),
-            "approval_id": grant.approval_id().into_uuid(),
-            "request_digest": super::encode_hex(grant.request().request_digest().as_bytes()),
-            "state": execution_grant_state_name(grant.state()),
-            "revision": grant.revision().get(),
-            "expires_at_ms": grant.expires_at().get(),
-        })),
-    })
-}
-
-const fn approval_state_name(state: forge_domain::ApprovalRequestState) -> &'static str {
-    match state {
-        forge_domain::ApprovalRequestState::Pending => "pending",
-        forge_domain::ApprovalRequestState::Approved => "approved",
-        forge_domain::ApprovalRequestState::Rejected => "rejected",
-        forge_domain::ApprovalRequestState::AutoApproved => "auto_approved",
-        forge_domain::ApprovalRequestState::Denied => "denied",
-        forge_domain::ApprovalRequestState::Cancelled => "cancelled",
-        forge_domain::ApprovalRequestState::Expired => "expired",
-        forge_domain::ApprovalRequestState::Superseded => "superseded",
-    }
-}
-
-const fn execution_grant_state_name(state: forge_domain::ExecutionGrantState) -> &'static str {
-    match state {
-        forge_domain::ExecutionGrantState::Active => "active",
-        forge_domain::ExecutionGrantState::Consumed => "consumed",
-        forge_domain::ExecutionGrantState::Revoked => "revoked",
-        forge_domain::ExecutionGrantState::Expired => "expired",
-    }
-}
-
 pub(super) fn parse_diff_list(request_id: Uuid, payload: &Value) -> ParseResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -284,12 +145,12 @@ pub(super) fn parse_diff_list(request_id: Uuid, payload: &Value) -> ParseResult 
 
 pub(super) fn execute_diff_list(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     activity_id: ActivityId,
 ) -> Result<Value, ForgeError> {
     let result = client
         .diff_list(forge_control::DiffListRequest {
-            scope: scope.clone(),
+            scope,
             activity_id,
             limit: DiffListLimit::DEFAULT,
         })
@@ -324,61 +185,15 @@ pub(super) fn parse_diff_doctor(request_id: Uuid, payload: &Value) -> ParseResul
 
 pub(super) fn execute_diff_doctor(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     diff_id: DiffId,
 ) -> Result<Value, ForgeError> {
     let result = client
-        .diff_doctor(forge_control::DiffDoctorRequest {
-            scope: scope.clone(),
-            diff_id,
-        })
+        .diff_doctor(forge_control::DiffDoctorRequest { scope, diff_id })
         .map_err(|error| super::forge_error_of_client(&error))?;
     Ok(json!({
         "diff_id": result.evidence().id().into_uuid(),
         "health": super::diff_read::diff_health_json(result.health()),
         "evidence": super::diff_read::diff_evidence_json(result.evidence()),
-    }))
-}
-
-pub(super) fn parse_diff_artifact_doctor(request_id: Uuid, payload: &Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-    }
-    let body: Body = super::parse_body(payload, "diff.artifact_doctor payload is invalid")?;
-    Ok(Command::DiffArtifactDoctor {
-        request_id,
-        scope: decode_scope(&body.scope)?,
-    })
-}
-
-pub(super) fn execute_diff_artifact_doctor(
-    client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
-) -> Result<Value, ForgeError> {
-    let result = client
-        .diff_artifact_doctor(forge_control::DiffArtifactDoctorRequest {
-            scope: scope.clone(),
-            limit: forge_domain::DiffArtifactInventoryLimit::DEFAULT,
-        })
-        .map_err(|error| super::forge_error_of_client(&error))?;
-    let entries = result
-        .entries()
-        .iter()
-        .map(|entry| {
-            json!({
-                "diff_id": entry.artifact().diff_id().map(forge_domain::DiffId::into_uuid),
-                "kind": format!("{:?}", entry.artifact().kind()).to_ascii_lowercase(),
-                "ownership": format!("{:?}", entry.ownership()).to_ascii_lowercase(),
-                "path_label": entry.path_label(),
-            })
-        })
-        .collect::<Vec<_>>();
-    Ok(json!({
-        "entries": entries,
-        "entry_count": entries.len(),
-        "invalid_entry_count": result.invalid_entries().len(),
-        "truncated": result.truncated(),
     }))
 }

@@ -51,8 +51,6 @@ msrv:
 harness:
 	$(CARGO) xtask harness
 
-# This remains a sealed server-discovered target when invoked through FORGE.
-# The actual package output location is selected only by the Rust-CI runtime.
 package:
 	$(CARGO) xtask package
 

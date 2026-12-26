@@ -244,11 +244,11 @@ pub(super) fn parse_dag_settle(request_id: Uuid, payload: &serde_json::Value) ->
 
 pub(super) fn execute_dag_read(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     goal_id: GoalId,
 ) -> Result<serde_json::Value, ForgeError> {
     let revision = client
-        .dag_get_current(scope.clone(), goal_id)
+        .dag_get_current(scope, goal_id)
         .map_err(|error| forge_error_of_client(&error))?;
     Ok(match revision {
         Some(revision) => super::plan::dag_json(&revision)?,
@@ -258,11 +258,11 @@ pub(super) fn execute_dag_read(
 
 pub(super) fn execute_node_assignment_read(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     node_scope: forge_persistence::DagNodeEvidenceScope,
 ) -> Result<serde_json::Value, ForgeError> {
     let snapshot = client
-        .dag_node_assignment_snapshot(scope.clone(), node_scope)
+        .dag_node_assignment_snapshot(scope, node_scope)
         .map_err(|error| forge_error_of_client(&error))?;
     let Some(snapshot) = snapshot else {
         return Ok(json!({ "found": false }));
@@ -310,28 +310,29 @@ fn node_assignment_json(assignment: forge_domain::AgentAssignmentSummary) -> ser
 
 pub(super) fn execute_node_start(
     client: &ForgeControlClient,
-    request: &DagNodeStartRequest,
+    request: DagNodeStartRequest,
 ) -> Result<serde_json::Value, ForgeError> {
+    let scope = request.scope.clone();
+    let (goal_id, dag_revision, node_id) = (
+        request.goal_id,
+        request.expected_dag_revision,
+        request.node_id,
+    );
     let node = client
-        .dag_node_start(request.clone())
+        .dag_node_start(request)
         .map_err(|error| forge_error_of_client(&error))?;
     let receipt = client
-        .dag_node_workspace(
-            request.scope.clone(),
-            request.goal_id,
-            request.expected_dag_revision,
-            request.node_id,
-        )
+        .dag_node_workspace(scope, goal_id, dag_revision, node_id)
         .map_err(|error| forge_error_of_client(&error))?;
     Ok(node_lifecycle_json(&node, receipt.as_ref()))
 }
 
 pub(super) fn execute_node_seal_candidate(
     client: &ForgeControlClient,
-    request: &DagNodeSealCandidateRequest,
+    request: DagNodeSealCandidateRequest,
 ) -> Result<serde_json::Value, ForgeError> {
     let record = client
-        .dag_node_seal_candidate(request.clone())
+        .dag_node_seal_candidate(request)
         .map_err(|error| forge_error_of_client(&error))?;
     let acceptance_state = match record.acceptance_state() {
         forge_persistence::DagNodeCandidateAcceptanceState::PendingVerification => "pending",
@@ -361,31 +362,32 @@ pub(super) fn execute_node_seal_candidate(
 
 pub(super) fn execute_node_complete(
     client: &ForgeControlClient,
-    request: &DagNodeCompleteRequest,
+    request: DagNodeCompleteRequest,
 ) -> Result<serde_json::Value, ForgeError> {
+    let scope = request.scope.clone();
+    let (goal_id, dag_revision, node_id) = (
+        request.goal_id,
+        request.expected_dag_revision,
+        request.node_id,
+    );
     let node = client
-        .dag_node_complete(request.clone())
+        .dag_node_complete(request)
         .map_err(|error| forge_error_of_client(&error))?;
     let receipt = client
-        .dag_node_workspace(
-            request.scope.clone(),
-            request.goal_id,
-            request.expected_dag_revision,
-            request.node_id,
-        )
+        .dag_node_workspace(scope, goal_id, dag_revision, node_id)
         .map_err(|error| forge_error_of_client(&error))?;
     Ok(node_lifecycle_json(&node, receipt.as_ref()))
 }
 
 pub(super) fn execute_node_workspace(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     goal_id: GoalId,
     dag_revision: DagRevisionNumber,
     node_id: DagNodeId,
 ) -> Result<serde_json::Value, ForgeError> {
     let receipt = client
-        .dag_node_workspace(scope.clone(), goal_id, dag_revision, node_id)
+        .dag_node_workspace(scope, goal_id, dag_revision, node_id)
         .map_err(|error| forge_error_of_client(&error))?;
     let Some(receipt) = receipt else {
         return Ok(json!({
@@ -400,10 +402,10 @@ pub(super) fn execute_node_workspace(
 
 pub(super) fn execute_dag_settle(
     client: &ForgeControlClient,
-    request: &DagSettleRequest,
+    request: DagSettleRequest,
 ) -> Result<serde_json::Value, ForgeError> {
     let receipt = client
-        .dag_settle(request.clone())
+        .dag_settle(request)
         .map_err(|error| forge_error_of_client(&error))?;
     let sinks = receipt
         .terminal_sink_node_ids()

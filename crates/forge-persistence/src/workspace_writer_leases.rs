@@ -1602,8 +1602,8 @@ mod tests {
         } else {
             (scope_b.clone(), scope_a.clone())
         };
-        let first_command = command(&first, 0xB100, first_scope.clone(), 1_000, 5_000)?;
-        let second_command = command(&second, 0xB101, second_scope.clone(), 1_000, 5_000)?;
+        let first_command = command(&first, 0xB100, first_scope, 1_000, 5_000)?;
+        let second_command = command(&second, 0xB101, second_scope, 1_000, 5_000)?;
         let first_existing = acquire(&mut first.connection, &first_command)?;
         let second_existing = acquire(&mut second.connection, &second_command)?;
         assert_active_lease_pair(&first, &second, &first_existing, &second_existing)?;

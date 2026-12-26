@@ -26,7 +26,4 @@ pub use migration_requests::{
     AgentOperationsFreezeReadRequest, AgentOperationsFreezeReleaseRequest,
     AgentOperationsFreezeRequest, EffectFactOutboxReadRequest,
 };
-pub use scope::{
-    FileActivityScope, MAX_WORKSPACE_CATALOG_ENTRIES, RUST_CI_SANDBOX_MARKER_ENV,
-    RUST_CI_SANDBOX_MARKER_VALUE, ResolvedWorkspaceScope,
-};
+pub use scope::{MAX_WORKSPACE_CATALOG_ENTRIES, ResolvedWorkspaceScope};

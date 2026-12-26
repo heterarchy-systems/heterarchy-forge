@@ -3,6 +3,7 @@ use super::*;
 use forge_control::{AgentOperationsDelegationReadRequest, EffectFactOutboxReadRequest};
 use forge_persistence::EffectFact;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 fn delegation(fixture: &Fixture) -> Result<(uuid::Uuid, uuid::Uuid), Box<dyn std::error::Error>> {
     let delegation = fixture
@@ -59,67 +60,54 @@ async fn http_page(
     .await
 }
 
-fn seed_execution_terminal_facts(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
-    let layout = forge_workspace::WorkspaceStateLayout::inspect_existing(&fixture.workspace_root)?
+/// Rows as an older Forge stored them: nothing writes execution facts any more,
+/// but a stored one must stay readable.
+fn seed_stored_execution_facts(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
+    let (migration_id, destination_id) = delegation(fixture)?;
+    let layout = WorkspaceStateLayout::inspect_existing(&fixture.workspace_root)?
         .ok_or("workspace state layout missing")?;
-    let mut store = forge_persistence::WorkspaceStore::open_existing(&layout)?;
-    let now = timestamp_now()?;
-    for idx in 0_u8..2 {
-        let execution_id = ExecutionId::from_uuid(Uuid::now_v7());
-        let observed_at = add_millis(now, i64::from(idx) * 10)?;
-        let request = forge_domain::ExecutionRequest::new(
-            forge_domain::ExecutionAttribution::new(
-                execution_id,
-                fixture.scope.workspace_id(),
-                fixture.activity_id,
-            ),
-            forge_domain::ExecutionKind::Structured {
-                program: forge_domain::ExecutionProgram::new(PathBuf::from("/usr/bin/true"))?,
-                arguments: Vec::new(),
-            },
-            None,
-            forge_domain::ExecutionLimits::new(
-                forge_domain::ExecutionTimeoutMillis::new(1_000)?,
-                forge_domain::ExecutionOutputLimit::DEFAULT,
-            ),
-            forge_domain::ExecutionPermissions::new(true, false, false),
+    let connection = rusqlite::Connection::open(layout.database_path())?;
+    for state in [2_u8, 3] {
+        let execution_id = Uuid::now_v7();
+        let mut payload = b"FGEFO1\0\0".to_vec();
+        payload.push(0);
+        payload.extend(execution_id.as_bytes());
+        payload.extend(fixture.activity_id.into_uuid().as_bytes());
+        payload.extend(3_i64.to_be_bytes());
+        payload.push(state);
+        payload.extend(timestamp_now()?.get().to_be_bytes());
+        payload.extend(fixture.agent_id.into_uuid().as_bytes());
+        payload.extend(fixture.agent_revision.get().to_be_bytes());
+        payload.push(1);
+        payload.extend(fixture.session_id.into_uuid().as_bytes());
+        payload.extend(fixture.attribution.goal_id().into_uuid().as_bytes());
+        for revision in [
+            fixture.attribution.expected_goal_revision().get(),
+            fixture.attribution.dag_revision().get(),
+        ] {
+            payload.extend(revision.to_be_bytes());
+        }
+        payload.extend(fixture.attribution.node_id().into_uuid().as_bytes());
+        payload.extend(
+            fixture
+                .attribution
+                .expected_node_revision()
+                .get()
+                .to_be_bytes(),
+        );
+        payload.push(0);
+        let checksum = Sha256::digest(&payload);
+        payload.extend(checksum);
+        connection.execute(
+            "INSERT INTO effect_fact_outbox_entries(migration_id,destination_id,workspace_id,fact_kind,entity_id,payload) VALUES(?1,?2,?3,0,?4,?5)",
+            rusqlite::params![
+                migration_id.as_bytes(),
+                destination_id.as_bytes(),
+                fixture.scope.workspace_id().into_uuid().as_bytes(),
+                execution_id.as_bytes(),
+                payload,
+            ],
         )?;
-        let provenance = forge_domain::ExecutionAgentProvenance::new(
-            execution_id,
-            fixture.agent_id,
-            fixture.agent_revision,
-            AuthenticatedPrincipal::TrustedStdio,
-            fixture.attribution,
-            ExecutionCommandId::new(format!("effect-fact-proof-{idx}"))?,
-            fixture.session_id,
-        );
-        let digest = forge_domain::ExecutionRequestDigest::from_bytes([0x41 + idx; 32]);
-        let begin = forge_domain::BeginExecution::from_request(&request, digest, observed_at)
-            .with_runtime_owner(fixture.runtime_instance_id)
-            .with_provenance(provenance)?;
-        let started = store.begin_execution(&begin)?;
-        let running = store.mark_execution_running(forge_domain::MarkExecutionRunning::new(
-            execution_id,
-            started.record().revision(),
-            add_millis(observed_at, 1)?,
-        ))?;
-        let outcome = forge_domain::ExecutionOutcome::new(
-            execution_id,
-            forge_domain::ExecutionTermination::new(
-                forge_domain::ExecutionCompletionStatus::Exited,
-                Some(0),
-                None,
-            ),
-            1,
-            forge_domain::BoundedExecutionOutput::new(Vec::new(), 0, false),
-            forge_domain::BoundedExecutionOutput::new(Vec::new(), 0, false),
-        );
-        let complete = forge_domain::CompleteExecution::new(
-            running.revision(),
-            add_millis(observed_at, 2)?,
-            outcome,
-        );
-        let _completed = store.complete_execution(&complete)?;
     }
     Ok(())
 }
@@ -128,7 +116,7 @@ pub(super) async fn assert_http_effect_fact_outbox(
     address: SocketAddr,
     fixture: &Fixture,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    seed_execution_terminal_facts(fixture)?;
+    seed_stored_execution_facts(fixture)?;
     let (migration_id, destination_id, native) = native_entries(fixture)?;
     if native.is_empty() {
         return Err("real fixture produced no delegated effect facts".into());

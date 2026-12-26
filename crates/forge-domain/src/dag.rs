@@ -12,8 +12,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    ExecutionCommandId, GoalAttribution, GoalId, GoalPublicReason, GoalRevision,
-    ProjectCommandCatalogFingerprint, TimestampMillis, WorkspaceRelativePath,
+    ExecutionCommandId, GoalId, GoalPublicReason, GoalRevision, ProjectCommandCatalogFingerprint,
+    TimestampMillis, WorkspaceRelativePath,
 };
 
 pub const MAX_DAG_NODES: usize = 128;
@@ -143,41 +143,6 @@ impl GoalNodeAttribution {
     }
     pub const fn expected_node_revision(self) -> DagNodeRevision {
         self.expected_node_revision
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum GoalWorkAttribution {
-    Goal(GoalAttribution),
-    Node(GoalNodeAttribution),
-}
-
-impl GoalWorkAttribution {
-    pub const fn goal(self) -> GoalAttribution {
-        match self {
-            Self::Goal(value) => value,
-            Self::Node(value) => {
-                GoalAttribution::new(value.goal_id(), value.expected_goal_revision())
-            }
-        }
-    }
-    pub const fn node(self) -> Option<GoalNodeAttribution> {
-        match self {
-            Self::Goal(_) => None,
-            Self::Node(value) => Some(value),
-        }
-    }
-}
-
-impl From<GoalAttribution> for GoalWorkAttribution {
-    fn from(value: GoalAttribution) -> Self {
-        Self::Goal(value)
-    }
-}
-
-impl From<GoalNodeAttribution> for GoalWorkAttribution {
-    fn from(value: GoalNodeAttribution) -> Self {
-        Self::Node(value)
     }
 }
 

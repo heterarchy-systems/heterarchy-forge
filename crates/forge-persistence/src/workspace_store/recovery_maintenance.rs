@@ -1,9 +1,9 @@
 //! Atomic recovery-maintenance classification against an exact lease/binding.
 
 use forge_domain::{
-    ActivityListLimit, ExecutionListLimit, ReconcileExpiredActivities,
-    RecoveryLeaseReleaseDecision, RecoveryLeaseTransitionError, RecoveryMaintenanceLease,
-    RegisteredActivity, RegisteredExecution, ReleaseRecoveryLease, TimestampMillis,
+    ActivityListLimit, ReconcileExpiredActivities, RecoveryLeaseReleaseDecision,
+    RecoveryLeaseTransitionError, RecoveryMaintenanceLease, RegisteredActivity,
+    ReleaseRecoveryLease, TimestampMillis,
 };
 use rusqlite::Transaction;
 #[cfg(any(test, feature = "test-support"))]
@@ -22,22 +22,15 @@ impl WorkspaceStore {
         lease: &RecoveryMaintenanceLease,
         observed_at: TimestampMillis,
         activity_limit: ActivityListLimit,
-        execution_limit: ExecutionListLimit,
-    ) -> Result<(Vec<RegisteredActivity>, Vec<RegisteredExecution>), WorkspaceStoreError> {
+    ) -> Result<Vec<RegisteredActivity>, WorkspaceStoreError> {
         if self.journal_binding()? != *binding {
             return Err(WorkspaceStoreError::RecoveryClassificationBindingConflict);
         }
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = classify_in_transaction(
-            &transaction,
-            binding,
-            lease,
-            observed_at,
-            activity_limit,
-            execution_limit,
-        );
+        let result =
+            classify_in_transaction(&transaction, binding, lease, observed_at, activity_limit);
         let classified = match result {
             Ok(classified) => classified,
             Err(source) => {
@@ -76,28 +69,20 @@ impl WorkspaceStore {
 }
 
 /// Revalidate the claimed physical Workspace/lease snapshot and classify the
-/// existing expired Activity/Execution rows in one caller-owned transaction.
+/// existing expired Activity rows in one caller-owned transaction.
 pub(super) fn classify_in_transaction(
     transaction: &Transaction<'_>,
     binding: &WorkspaceJournalBinding,
     lease: &RecoveryMaintenanceLease,
     observed_at: TimestampMillis,
     activity_limit: ActivityListLimit,
-    execution_limit: ExecutionListLimit,
-) -> Result<(Vec<RegisteredActivity>, Vec<RegisteredExecution>), WorkspaceStoreError> {
+) -> Result<Vec<RegisteredActivity>, WorkspaceStoreError> {
     validate_binding_and_lease(transaction, binding, lease, observed_at)?;
-    let activities = WorkspaceStore::reconcile_expired_activities_in_transaction(
+    WorkspaceStore::reconcile_expired_activities_in_transaction(
         transaction,
         ReconcileExpiredActivities::new(observed_at),
         activity_limit,
-    )?;
-    let executions =
-        crate::workspace_executions::reconcile_expired_authority_executions_in_transaction(
-            transaction,
-            observed_at,
-            execution_limit,
-        )?;
-    Ok((activities, executions))
+    )
 }
 
 pub(super) fn validate_binding_and_lease(

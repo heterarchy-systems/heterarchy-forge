@@ -5,12 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Typed HTTP JSON + resumable SSE transport adapter over forge-control"
+description = "Typed HTTP JSON transport adapter over forge-control"
 
 [dependencies]
 forge-control = { path = "../forge-control" }
 forge-domain = { path = "../forge-domain" }
-forge-execution = { path = "../forge-execution" }
 forge-persistence = { path = "../forge-persistence" }
 forge-wire = { path = "../forge-wire" }
 forge-workspace = { path = "../forge-workspace" }
@@ -18,7 +17,6 @@ axum.workspace = true
 base64.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-futures-core.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true

@@ -4,9 +4,8 @@
 //! committed binding after the mutation before reporting success.
 
 use forge_domain::{
-    ActivityListLimit, ExecutionListLimit, RecoveryLeaseDurationMillis,
-    RecoveryLeaseTransitionError, RecoveryMaintenanceLease, RegisteredActivity,
-    RegisteredExecution, RuntimeInstanceId, TimestampMillis,
+    ActivityListLimit, RecoveryLeaseDurationMillis, RecoveryLeaseTransitionError,
+    RecoveryMaintenanceLease, RegisteredActivity, RuntimeInstanceId, TimestampMillis,
 };
 use forge_persistence::{RecoveryStoreError, WorkspaceStoreError};
 
@@ -28,7 +27,6 @@ pub struct RecoveryMaintenanceRequest {
     pub claimed_at: TimestampMillis,
     pub classify_at: TimestampMillis,
     pub activity_limit: ActivityListLimit,
-    pub execution_limit: ExecutionListLimit,
 }
 
 impl RecoveryMaintenanceRequest {
@@ -40,7 +38,7 @@ impl RecoveryMaintenanceRequest {
         owner_id: RuntimeInstanceId,
         duration: RecoveryLeaseDurationMillis,
         observed_at: TimestampMillis,
-        limits: (ActivityListLimit, ExecutionListLimit),
+        activity_limit: ActivityListLimit,
     ) -> Result<Self, ControlError> {
         use sha2::{Digest, Sha256};
         if request_id.is_nil() || owner_id.into_uuid().is_nil() {
@@ -62,8 +60,7 @@ impl RecoveryMaintenanceRequest {
         hash.update(root);
         hash.update(owner_id.into_uuid().as_bytes());
         hash.update(duration.get().to_le_bytes());
-        hash.update(limits.0.get().to_le_bytes());
-        hash.update(limits.1.get().to_le_bytes());
+        hash.update(activity_limit.get().to_le_bytes());
         Ok(Self {
             request_id,
             request_digest: hash.finalize().into(),
@@ -72,8 +69,7 @@ impl RecoveryMaintenanceRequest {
             duration,
             claimed_at: observed_at,
             classify_at: observed_at,
-            activity_limit: limits.0,
-            execution_limit: limits.1,
+            activity_limit,
         })
     }
 }
@@ -96,7 +92,6 @@ enum RecoveryMaintenanceEvidence {
     Recorded {
         receipt: forge_persistence::RecoveryRunReceipt,
         reconciled_activities: Vec<RegisteredActivity>,
-        reconciled_executions: Vec<RegisteredExecution>,
     },
     Replayed {
         receipt: forge_persistence::RecoveryRunReceipt,
@@ -132,11 +127,6 @@ impl RecoveryMaintenanceReport {
             .map_or(0, |receipt| receipt.activities().len())
     }
 
-    pub fn execution_count(&self) -> usize {
-        self.receipt()
-            .map_or(0, |receipt| receipt.executions().len())
-    }
-
     pub const fn outcome(&self) -> RecoveryMaintenanceOutcome {
         match self.evidence {
             RecoveryMaintenanceEvidence::Recorded { .. }
@@ -164,19 +154,6 @@ impl RecoveryMaintenanceReport {
             }
         }
     }
-
-    pub fn reconciled_executions(&self) -> Option<&[RegisteredExecution]> {
-        match &self.evidence {
-            RecoveryMaintenanceEvidence::Recorded {
-                reconciled_executions,
-                ..
-            } => Some(reconciled_executions.as_slice()),
-            RecoveryMaintenanceEvidence::Replayed { .. } => None,
-            RecoveryMaintenanceEvidence::Busy | RecoveryMaintenanceEvidence::ClaimConflict => {
-                Some(&[])
-            }
-        }
-    }
 }
 
 impl ForgeControl {
@@ -185,10 +162,8 @@ impl ForgeControl {
     ///
     /// Ordering follows the accepted recovery-fence design: exact-scope
     /// preflight, one short IMMEDIATE lease claim, one deterministic bounded
-    /// durable-only batch (expired-lease Activities, then Executions whose
-    /// owning Activity lease expired), binding revalidation, and fenced
-    /// release.  Live Activity ownership blocks Execution reconciliation, and
-    /// unleased Activities remain untouched this slice.
+    /// durable-only batch of expired-lease Activities, binding revalidation,
+    /// and fenced release.  Unleased Activities remain untouched.
     pub fn run_recovery_maintenance(
         &self,
         request: &RecoveryMaintenanceRequest,
@@ -214,7 +189,7 @@ impl ForgeControl {
             binding.recovery_history_digest(),
             request.duration,
             (request.claimed_at, request.classify_at),
-            (request.activity_limit, request.execution_limit),
+            request.activity_limit,
         )
         .map_err(|source| ControlError::with_source(ControlErrorCode::InvalidInput, source))?;
         let operation = store
@@ -246,14 +221,12 @@ fn report_from_operation(
         RecoveryRunOperation::Recorded {
             receipt,
             activities,
-            executions,
         } => RecoveryMaintenanceReport {
             scope,
             lease: receipt.released_lease().clone(),
             evidence: RecoveryMaintenanceEvidence::Recorded {
                 receipt,
                 reconciled_activities: activities,
-                reconciled_executions: executions,
             },
         },
         RecoveryRunOperation::Replay(receipt) => RecoveryMaintenanceReport {
@@ -347,12 +320,9 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use forge_domain::{
-        ActivityId, ActivityListLimit, BeginExecution, ClaimRecoveryLease, CreateActivity,
-        EstablishWorkspace, ExecutionAttribution, ExecutionId, ExecutionKind, ExecutionLimits,
-        ExecutionListLimit, ExecutionOutputLimit, ExecutionPermissions, ExecutionProgram,
-        ExecutionRequest, ExecutionRequestDigest, ExecutionState, ExecutionTimeoutMillis,
-        LocationId, LocationRevision, ReleaseRecoveryLease, RuntimeInstanceId, TimestampMillis,
-        WorkspaceId, WorkspaceRevision, WorkspaceRoot,
+        ActivityId, ActivityListLimit, ActivityState, ClaimRecoveryLease, CreateActivity,
+        EstablishWorkspace, LocationId, LocationRevision, ReleaseRecoveryLease, RuntimeInstanceId,
+        TimestampMillis, WorkspaceId, WorkspaceRevision, WorkspaceRoot,
     };
     use forge_persistence::{GlobalRegistry, RecoveryLeaseClaimStatus, WorkspaceStore};
     use forge_workspace::{LocationService, WorkspaceStateLayout};
@@ -447,37 +417,6 @@ mod tests {
         Ok(WorkspaceStore::open_existing(&layout)?)
     }
 
-    fn insert_running_execution(
-        store: &mut WorkspaceStore,
-        raw_id: u128,
-        workspace_id: WorkspaceId,
-        activity_id: ActivityId,
-    ) -> Result<ExecutionId, Box<dyn std::error::Error>> {
-        let request = ExecutionRequest::new(
-            ExecutionAttribution::new(
-                ExecutionId::from_uuid(Uuid::from_u128(raw_id)),
-                workspace_id,
-                activity_id,
-            ),
-            ExecutionKind::Structured {
-                program: ExecutionProgram::new(PathBuf::from("/usr/bin/true"))?,
-                arguments: Vec::new(),
-            },
-            None,
-            ExecutionLimits::new(
-                ExecutionTimeoutMillis::new(1_000)?,
-                ExecutionOutputLimit::new(16)?,
-            ),
-            ExecutionPermissions::new(true, false, false),
-        )?;
-        let record = store.begin_execution(&BeginExecution::from_request(
-            &request,
-            ExecutionRequestDigest::from_bytes([u8::try_from(raw_id).unwrap_or(u8::MAX); 32]),
-            timestamp(10)?,
-        ))?;
-        Ok(record.record().id())
-    }
-
     fn maintenance_request(
         scope: &ResolvedWorkspaceScope,
         owner_value: u128,
@@ -489,7 +428,7 @@ mod tests {
             runtime_id(owner_value),
             duration()?,
             timestamp(claimed_at)?,
-            (ActivityListLimit::DEFAULT, ExecutionListLimit::DEFAULT),
+            ActivityListLimit::DEFAULT,
         )?)
     }
 
@@ -523,9 +462,6 @@ mod tests {
                 WorkspaceRevision::INITIAL,
                 timestamp(2)?,
             ))?;
-            insert_running_execution(&mut store, 0x51, fixture.workspace_id, expired_activity)?;
-            insert_running_execution(&mut store, 0x52, fixture.workspace_id, live_activity)?;
-            insert_running_execution(&mut store, 0x53, fixture.workspace_id, unleased_activity)?;
         }
 
         let (client, mut worker) = fixture.control.start_worker()?;
@@ -541,42 +477,31 @@ mod tests {
                 .id(),
             expired_activity
         );
-        assert_eq!(report.execution_count(), 1);
-        assert_eq!(
-            report
-                .reconciled_executions()
-                .ok_or("first-run execution projection missing")?[0]
-                .id(),
-            ExecutionId::from_uuid(Uuid::from_u128(0x51))
-        );
         assert!(report.lease().is_released());
         assert_eq!(report.lease().epoch().get(), 1);
 
-        // Live-lease and unleased executions stay Starting.
+        // Live-lease and unleased Activities stay Open.
         let store = seed_store(&fixture.root)?;
-        for untouched in [0x52_u128, 0x53] {
+        for untouched in [live_activity, unleased_activity] {
             let record = store
-                .get_execution(ExecutionId::from_uuid(Uuid::from_u128(untouched)))?
-                .ok_or("untouched execution missing")?;
-            assert_eq!(record.state(), ExecutionState::Starting, "{untouched}");
+                .get_activity(untouched)?
+                .ok_or("untouched activity missing")?;
+            assert_eq!(record.state(), ActivityState::Open, "{untouched:?}");
         }
         drop(store);
 
         // Exact replay preserves the original historical result and epoch.
-        let second = client.run_recovery_maintenance(request.clone())?;
+        let second = client.run_recovery_maintenance(request)?;
         assert_eq!(second.outcome(), RecoveryMaintenanceOutcome::Completed);
         assert!(second.replayed());
         assert_eq!(second.receipt(), report.receipt());
         assert_eq!(second.activity_count(), 1);
-        assert_eq!(second.execution_count(), 1);
         assert!(second.reconciled_activities().is_none());
-        assert!(second.reconciled_executions().is_none());
         assert_eq!(second.lease().epoch().get(), 1);
         let new_request = maintenance_request(&scope, 0x999, 100)?;
         let next = client.run_recovery_maintenance(new_request)?;
         assert!(!next.replayed());
         assert_eq!(next.activity_count(), 0);
-        assert_eq!(next.execution_count(), 0);
         assert_eq!(next.lease().epoch().get(), 2);
 
         worker.shutdown()?;
@@ -596,11 +521,6 @@ mod tests {
             timestamp(1)?,
             timestamp(5)?,
         )?;
-        {
-            let mut store = seed_store(&fixture.root)?;
-            insert_running_execution(&mut store, 0x54, fixture.workspace_id, expired_activity)?;
-        }
-
         let (client, mut worker) = fixture.control.start_worker()?;
         // A different live owner claims the fence first.
         let foreign_claim = ClaimRecoveryLease::new(
@@ -621,14 +541,13 @@ mod tests {
         assert!(report.receipt().is_none());
         assert_eq!(report.lease().owner_id(), Some(runtime_id(0xF01)));
         assert_eq!(report.activity_count(), 0);
-        assert_eq!(report.execution_count(), 0);
 
         // Durable rows were not touched while the fence was held.
         let store = seed_store(&fixture.root)?;
         let record = store
-            .get_execution(ExecutionId::from_uuid(Uuid::from_u128(0x54)))?
-            .ok_or("seeded execution missing")?;
-        assert_eq!(record.state(), ExecutionState::Starting);
+            .get_activity(expired_activity)?
+            .ok_or("expired activity missing")?;
+        assert_eq!(record.state(), ActivityState::Open);
         drop(store);
 
         // After the foreign owner releases, the same run classifies.
@@ -647,7 +566,7 @@ mod tests {
             released.updated_at().get(),
         )?)?;
         assert_eq!(report.outcome(), RecoveryMaintenanceOutcome::Completed);
-        assert_eq!(report.execution_count(), 1);
+        assert_eq!(report.activity_count(), 1);
         assert!(report.lease().is_released());
 
         worker.shutdown()?;
@@ -668,14 +587,6 @@ mod tests {
             timestamp(1)?,
             timestamp(5)?,
         )?;
-        let seeded = {
-            let mut store = seed_store(&fixture.root)?;
-            let first =
-                insert_running_execution(&mut store, 0x61, fixture.workspace_id, expired_activity)?;
-            let second =
-                insert_running_execution(&mut store, 0x62, fixture.workspace_id, expired_activity)?;
-            [first, second]
-        };
 
         let (client_a, mut worker_a) =
             ForgeControl::for_test(GlobalRegistry::open(&fixture.registry_path)?).start_worker()?;
@@ -710,16 +621,14 @@ mod tests {
         // Neither worker may classify under someone else's fence.
         assert!(first.receipt().is_none());
         assert!(second.receipt().is_none());
-        assert_eq!(first.execution_count() + second.execution_count(), 0);
+        assert_eq!(first.activity_count() + second.activity_count(), 0);
 
         // Durable rows are untouched and the holder's lease is unchanged.
         let store = seed_store(&fixture.root)?;
-        for raw_id in [0x61_u128, 0x62] {
-            let record = store
-                .get_execution(ExecutionId::from_uuid(Uuid::from_u128(raw_id)))?
-                .ok_or("seeded execution missing")?;
-            assert_eq!(record.state(), ExecutionState::Starting, "{raw_id}");
-        }
+        let record = store
+            .get_activity(expired_activity)?
+            .ok_or("expired activity missing")?;
+        assert_eq!(record.state(), ActivityState::Open);
         drop(store);
         let observed = seed_store(&fixture.root)?.get_recovery_maintenance_lease()?;
         assert_eq!(observed.owner_id(), Some(runtime_id(0xF10)));
@@ -741,7 +650,7 @@ mod tests {
             released.updated_at().get(),
         )?)?;
         assert_eq!(report.outcome(), RecoveryMaintenanceOutcome::Completed);
-        assert_eq!(report.execution_count(), seeded.len());
+        assert_eq!(report.activity_count(), 1);
         assert!(report.lease().is_released());
 
         worker_a.shutdown()?;

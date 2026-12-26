@@ -18,19 +18,13 @@ use forge_domain::CreateActivity;
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, ActivityLeaseBatchLimit, ActivityLeaseProjection,
     ActivityLeaseRevision, ActivityListLimit, ActivityProjection, ActivityRevision, ActivityState,
-    ActivitySuccessor, ApprovalDecision, ApprovalRequestId, ApprovalRevision,
-    AuthorizedExecutionRead, BeginDiffPurge, BeginExecution, BootstrapActivity,
-    BootstrapActivityDecision, CloseActivity, CompleteDiffPurge, CompleteExecution,
-    DagRevisionNumber, DiffId, DiffListLimit, DiffPurgeRecord, EstablishWorkspace,
-    ExecutionAgentProvenance, ExecutionAuthorizationRequest, ExecutionGrant, ExecutionGrantId,
-    ExecutionGrantRevision, ExecutionId, ExecutionListLimit, ExecutionOutputCursor,
-    ExecutionOutputEvent, ExecutionOutputRead, FailExecution, GoalEvidenceRef, GoalId,
-    GoalListLimit, GoalReview, GoalRevision, GoalWorkAttribution, LocationId, MarkExecutionRunning,
-    ReconcileExpiredActivities, RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode,
-    RegisteredDiffEvidence, RegisteredExecution, RegisteredGoal, RegisteredWorkspace,
-    ReleaseActivityLease, RenewActivityLease, RuntimeInstanceId, TimestampMillis,
-    VerificationProjection, WorkspaceId, WorkspacePolicy, WorkspaceRevision, WorkspaceRoot,
-    WorkspaceRootDecision, WorkspaceRootDecisionError, WorkspaceRootFingerprint,
+    ActivitySuccessor, BootstrapActivity, BootstrapActivityDecision, CloseActivity,
+    DagRevisionNumber, DiffId, DiffListLimit, EstablishWorkspace, ExecutionId,
+    ExecutionOutputCursor, GoalId, GoalListLimit, GoalReview, GoalRevision, LocationId,
+    ReconcileExpiredActivities, RegisteredActivity, RegisteredDagNode, RegisteredDiffEvidence,
+    RegisteredExecution, RegisteredGoal, RegisteredWorkspace, ReleaseActivityLease,
+    RenewActivityLease, RuntimeInstanceId, TimestampMillis, WorkspaceId, WorkspaceRevision,
+    WorkspaceRoot, WorkspaceRootDecision, WorkspaceRootDecisionError, WorkspaceRootFingerprint,
     decide_bootstrap_activity, decide_workspace_root,
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -53,12 +47,10 @@ use uuid::Uuid;
 
 mod activities;
 mod agent_dag_readback;
-mod approval_cleanup;
 mod dag_node_receipt_refs;
 mod doctor;
 mod error;
-mod execution_evidence;
-mod executions_approvals;
+mod executions;
 mod goals_dags;
 mod recovery_maintenance;
 mod recovery_run;
@@ -67,9 +59,9 @@ mod schema;
 
 pub(crate) use activities::encode_activity_state;
 use activities::{
-    associate_work_evidence, decode_activity, decode_activity_id, decode_workspace,
-    map_execution_journal_error, map_root_decision_error, path_to_bytes_bounded,
-    query_activity_row, query_workspace_row, validate_activity_workspace, validate_goal_actor,
+    decode_activity, decode_activity_id, decode_workspace, map_root_decision_error,
+    path_to_bytes_bounded, query_activity_row, query_workspace_row, validate_activity_workspace,
+    validate_goal_actor,
 };
 pub use doctor::WorkspaceStoreHealth;
 #[cfg(test)]
@@ -210,9 +202,6 @@ const ACTIVITY_LIST_QUERY: &str = "SELECT length(CAST(activity_id AS BLOB)),
         ORDER BY workspace_id ASC, updated_at_ms DESC, activity_id DESC
         LIMIT ?1";
 
-/// SQLite-backed Workspace semantic authority.
-type ApprovalExecutionGrantReadback = workspace_approvals::ApprovalExecutionGrantReadback;
-
 pub struct WorkspaceStore {
     path: PathBuf,
     state_root: PathBuf,
@@ -260,7 +249,6 @@ impl fmt::Debug for WorkspaceJournalBinding {
 #[derive(Debug, Clone, Copy)]
 enum ExistingOpenPolicy<'a> {
     Restart,
-    Journal(&'a WorkspaceJournalBinding),
     Relocation(&'a RegisteredWorkspace),
 }
 
@@ -268,7 +256,7 @@ impl ExistingOpenPolicy<'_> {
     fn path_matches(self, workspace: &RegisteredWorkspace, path: &Path) -> bool {
         match self {
             Self::Relocation(expected) => workspace == expected,
-            _ => workspace.root().as_path() == path,
+            Self::Restart => workspace.root().as_path() == path,
         }
     }
 }
@@ -303,48 +291,6 @@ impl WorkspaceJournalBinding {
     pub const fn location_id(&self) -> LocationId {
         self.location_id
     }
-
-    fn validate_layout(
-        &self,
-        layout: &ExistingWorkspaceStateLayout,
-    ) -> Result<WorkspaceRootFingerprint, WorkspaceStoreError> {
-        let root_fingerprint = layout
-            .root_fingerprint()
-            .map_err(|source| WorkspaceStoreError::LayoutFingerprintObservation { source })?;
-        if self.workspace_root != layout.workspace_root()
-            || self.state_root != layout.state_root()
-            || self.database_path != layout.database_path()
-        {
-            return Err(WorkspaceStoreError::WorkspaceJournalBindingPathMismatch);
-        }
-        if self.root_fingerprint != root_fingerprint {
-            return Err(WorkspaceStoreError::WorkspaceRootBindingConflict {
-                expected: self.root_fingerprint,
-                observed: root_fingerprint,
-            });
-        }
-        let wal_path = sidecar_path(&self.database_path, "-wal");
-        let shm_path = sidecar_path(&self.database_path, "-shm");
-        let wal_identity = inspect_regular_file(&wal_path, true)?;
-        let shm_identity = inspect_regular_file(&shm_path, true)?;
-        if wal_identity.is_none() != shm_identity.is_none() {
-            return Err(WorkspaceStoreError::DatabaseSidecarPairMismatch {
-                wal: wal_path,
-                shm: shm_path,
-            });
-        }
-        ensure_live_paths(WorkspaceLiveBinding {
-            state_root: layout.state_root(),
-            state_root_identity: self.state_root_identity,
-            workspace_root: layout.workspace_root(),
-            root_fingerprint,
-            database_path: &self.database_path,
-            database_identity: self.database_identity,
-            wal_identity,
-            shm_identity,
-        })?;
-        Ok(root_fingerprint)
-    }
 }
 
 /// A durable lifecycle fact that blocks deletion of a Workspace state root.
@@ -355,7 +301,6 @@ impl WorkspaceJournalBinding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceStateRemovalBlocker {
     OpenActivity,
-    ActiveExecution,
     ActiveWriterLease,
     RecoveryMaintenanceLease,
 }
@@ -431,28 +376,6 @@ impl WorkspaceStore {
             state_root_identity: self.state_root_identity,
             database_identity: self.database_identity,
         })
-    }
-
-    /// Open an existing current-schema Workspace using an exact previously
-    /// captured journal binding. This path never initializes or migrates.
-    pub fn open_existing_journal(
-        layout: &ExistingWorkspaceStateLayout,
-        binding: &WorkspaceJournalBinding,
-    ) -> Result<Self, WorkspaceStoreError> {
-        binding.validate_layout(layout)?;
-        let root_fingerprint = layout
-            .root_fingerprint()
-            .map_err(|source| WorkspaceStoreError::LayoutFingerprintObservation { source })?;
-        let gate = WorkspaceStateSharedGate::acquire(layout.workspace_root(), root_fingerprint)
-            .map_err(WorkspaceStoreError::StateGate)?;
-        binding.validate_layout(layout)?;
-        Self::open_existing_with_timeout_and_gate_policy(
-            layout,
-            BUSY_TIMEOUT,
-            Some(gate),
-            || Ok(()),
-            ExistingOpenPolicy::Journal(binding),
-        )
     }
 
     /// Validate that a state root may be removed while the caller retains the
@@ -608,11 +531,7 @@ impl WorkspaceStore {
                 )?;
             }
             ExistingOpenPolicy::Relocation(_) => {
-                prepare_database_current_only(&mut store.connection, busy_timeout)?;
-            }
-            ExistingOpenPolicy::Journal(binding) => {
-                prepare_database_current_only(&mut store.connection, busy_timeout)?;
-                binding.validate_layout(layout)?;
+                prepare_database_current_only(&store.connection, busy_timeout)?;
             }
         }
         // WAL/SHM files are SQLite-owned ephemeral sidecars. Another valid
@@ -651,28 +570,6 @@ impl WorkspaceStore {
             &workspace,
             &self.root_binding,
         )?;
-        if let ExistingOpenPolicy::Journal(binding) = policy {
-            if workspace.id() != binding.workspace_id {
-                return Err(
-                    WorkspaceStoreError::WorkspaceJournalBindingWorkspaceMismatch {
-                        expected: binding.workspace_id,
-                        actual: workspace.id(),
-                    },
-                );
-            }
-            if workspace.location_id() != binding.location_id {
-                return Err(WorkspaceStoreError::LocationBindingConflict {
-                    stored: workspace.location_id(),
-                    requested: binding.location_id,
-                });
-            }
-            if workspace.revision() != binding.workspace_revision {
-                return Err(WorkspaceStoreError::WorkspaceRevisionConflict {
-                    expected: binding.workspace_revision,
-                    actual: workspace.revision(),
-                });
-            }
-        }
         let _recovery_lease = workspace_recovery::get(&self.connection, workspace.id())?;
         Ok(())
     }
@@ -853,18 +750,6 @@ fn state_removal_blocker_rows(
     )?;
     if open_activity {
         return Ok(Some(WorkspaceStateRemovalBlocker::OpenActivity));
-    }
-    let active_execution: bool = connection.query_row(
-        "SELECT EXISTS(
-                 SELECT 1 FROM executions
-                 INNER JOIN activities USING(activity_id)
-                 WHERE activities.workspace_id = ?1 AND executions.state IN (0, 1)
-             )",
-        params![workspace.as_slice()],
-        |row| row.get(0),
-    )?;
-    if active_execution {
-        return Ok(Some(WorkspaceStateRemovalBlocker::ActiveExecution));
     }
     let active_writer_lease: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM writer_leases WHERE workspace_id = ?1 AND state = 0)",
@@ -2042,69 +1927,6 @@ impl WorkspaceStore {
         Ok(result)
     }
 
-    /// Load the bounded fixed-query Diff reference projection used by
-    /// filesystem inventory Doctor composition.
-    pub fn list_diff_doctor_references(&self) -> Result<DiffDoctorReport, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let report = workspace_diffs::doctor_references(&self.connection)?;
-        self.ensure_live_binding()?;
-        Ok(report)
-    }
-
-    /// Mark one Ready text Diff as `PurgePending` before artifact deletion.
-    pub fn begin_diff_purge(
-        &mut self,
-        command: BeginDiffPurge,
-    ) -> Result<DiffPurgeRecord, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = workspace_diffs::begin_purge(&transaction, command)?;
-        ensure_live_paths(WorkspaceLiveBinding {
-            state_root: &self.state_root,
-            state_root_identity: self.state_root_identity,
-            workspace_root: &self.workspace_root,
-            root_fingerprint: self.root_fingerprint,
-            database_path: &self.path,
-            database_identity: self.database_identity,
-            wal_identity: self.wal_identity,
-            shm_identity: self.shm_identity,
-        })?;
-        transaction.commit()?;
-        self.ensure_live_binding()?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
-    /// Tombstone one `PurgePending` Diff after its payload is confirmed absent.
-    pub fn complete_diff_purge(
-        &mut self,
-        command: CompleteDiffPurge,
-    ) -> Result<DiffPurgeRecord, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = workspace_diffs::complete_purge(&transaction, command)?;
-        ensure_live_paths(WorkspaceLiveBinding {
-            state_root: &self.state_root,
-            state_root_identity: self.state_root_identity,
-            workspace_root: &self.workspace_root,
-            root_fingerprint: self.root_fingerprint,
-            database_path: &self.path,
-            database_identity: self.database_identity,
-            wal_identity: self.wal_identity,
-            shm_identity: self.shm_identity,
-        })?;
-        transaction.commit()?;
-        self.ensure_live_binding()?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
     #[cfg(test)]
     fn batch_transaction_count(&self) -> u64 {
         self.batch_transaction_count
@@ -2127,17 +1949,6 @@ impl WorkspaceStore {
         self.wal_identity = inspect_regular_file(&sidecar_path(&self.path, "-wal"), true)?;
         self.shm_identity = inspect_regular_file(&sidecar_path(&self.path, "-shm"), true)?;
         Ok(())
-    }
-
-    fn confirm_execution_journal_commit(&mut self) -> Result<(), WorkspaceStoreError> {
-        self.ensure_live_binding()
-            .and_then(|()| self.capture_sidecar_identities())
-            .and_then(|()| self.ensure_live_binding())
-            .map_err(
-                |source| WorkspaceStoreError::ExecutionJournalCommittedUnconfirmed {
-                    source: Box::new(source),
-                },
-            )
     }
 
     fn confirm_planning_commit(&mut self) -> Result<(), WorkspaceStoreError> {

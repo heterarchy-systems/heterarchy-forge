@@ -6,9 +6,8 @@ use forge_domain::{
     ActivityId, AgentSessionId, AuthenticatedPrincipal, DagAcceptanceCriterion, DagEdge,
     DagHeadRevision, DagLineageKind, DagNodeDefinition, DagNodeId, DagNodeLifecycle,
     DagNodeLineage, DagNodeObjective, DagNodeOrdinal, DagNodeRevision, DagNodeTitle, DagRevision,
-    DagRevisionId, DagRevisionNumber, GoalEvidenceRef, GoalId, GoalNodeAttribution,
-    GoalPublicReason, GoalRevision, GoalStatusKind, RegisteredDagNode, TimestampMillis,
-    WorkspaceId,
+    DagRevisionId, DagRevisionNumber, GoalId, GoalPublicReason, GoalRevision, GoalStatusKind,
+    RegisteredDagNode, TimestampMillis, WorkspaceId,
 };
 use rusqlite::types::Value;
 use rusqlite::{
@@ -30,9 +29,6 @@ pub use doctor::{
 
 use crate::workspace_coordinators::{self, CoordinatorStoreError};
 use crate::workspace_goals;
-use crate::workspace_semantic_events::{
-    self, SemanticEventAppend, SemanticEventKind, SemanticEventSubjects,
-};
 
 pub(crate) fn create_schema(connection: &Connection) -> Result<(), DagStoreError> {
     schema::create_schema(connection)
@@ -258,51 +254,7 @@ pub(crate) fn insert_revision_in_transaction(
     if result.head().revision() != head_revision {
         return Err(DagStoreError::HeadConflict);
     }
-    append_dag_committed_event(transaction, revision, head_revision)?;
     Ok(result)
-}
-
-/// Append the durable `dag_committed` event inside the same transaction that
-/// advanced the immutable revision and its mutable head.
-fn append_dag_committed_event(
-    transaction: &Transaction<'_>,
-    revision: &DagRevision,
-    head_revision: DagHeadRevision,
-) -> Result<(), DagStoreError> {
-    workspace_semantic_events::append_semantic_event(
-        transaction,
-        &SemanticEventAppend::new(
-            SemanticEventKind::DagCommitted,
-            revision_workspace_id(transaction, revision.goal_id())?,
-            SemanticEventSubjects {
-                goal_id: Some(revision.goal_id()),
-                dag_revision: Some(revision.number()),
-                ..SemanticEventSubjects::NONE
-            },
-            head_revision.get(),
-            revision.created_at(),
-        ),
-    )?;
-    Ok(())
-}
-
-/// Resolve the Workspace identity every Goal-scoped semantic event carries.
-fn revision_workspace_id(
-    connection: &Connection,
-    goal_id: GoalId,
-) -> Result<WorkspaceId, DagStoreError> {
-    let raw: Option<Vec<u8>> = connection
-        .query_row(
-            "SELECT workspace_id FROM goals WHERE goal_id = ?1",
-            params![goal_id.into_uuid().as_bytes()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let raw = raw.ok_or(DagStoreError::GoalMissing)?;
-    Ok(WorkspaceId::from_uuid(decode_uuid(
-        "dag.goal_workspace_id",
-        &raw,
-    )?))
 }
 
 fn goal_created_at_in_transaction(
@@ -910,19 +862,6 @@ pub(crate) fn complete_verified_node_authorized_with_receipt(
     Ok(completed)
 }
 
-pub(crate) fn bind_node_candidate_verification(
-    connection: &mut Connection,
-    binding: &crate::DagNodeCandidateVerificationBinding,
-) -> Result<crate::DagNodeCandidateVerificationBinding, DagStoreError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let stored = crate::workspace_dag_node_candidates::bind_verification_in_transaction(
-        &transaction,
-        binding,
-    )?;
-    transaction.commit()?;
-    Ok(stored)
-}
-
 pub(crate) fn mark_node_candidate_rejected(
     connection: &mut Connection,
     candidate_request_id: Uuid,
@@ -1156,70 +1095,6 @@ pub(crate) fn current_head_all_completed(
         .optional()
 }
 
-pub(crate) fn associate_node_evidence_in_transaction(
-    transaction: &Transaction<'_>,
-    attribution: Option<GoalNodeAttribution>,
-    evidence: GoalEvidenceRef,
-    associated_at: TimestampMillis,
-) -> Result<(), DagStoreError> {
-    let Some(attribution) = attribution else {
-        return Ok(());
-    };
-    let head = get_head(transaction, attribution.goal_id())?.ok_or(DagStoreError::HeadMissing)?;
-    if head.dag_revision() != attribution.dag_revision() {
-        return Err(DagStoreError::HeadConflict);
-    }
-    let goal = workspace_goals::get_goal(transaction, attribution.goal_id())?
-        .ok_or(DagStoreError::GoalMissing)?;
-    if goal.revision() != attribution.expected_goal_revision() {
-        return Err(DagStoreError::GoalConflict);
-    }
-    let node: Option<(i64, i64)> = transaction
-        .query_row(
-            "SELECT lifecycle_state, node_revision FROM goal_dag_nodes
-         WHERE goal_id = ?1 AND dag_revision = ?2 AND node_id = ?3",
-            params![
-                attribution.goal_id().into_uuid().as_bytes(),
-                attribution.dag_revision().get(),
-                attribution.node_id().into_uuid().as_bytes()
-            ],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    if node != Some((1, attribution.expected_node_revision().get())) {
-        return Err(DagStoreError::NodeConflict);
-    }
-    let (kind, id) = workspace_goals::encode_evidence(evidence);
-    let linked: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM goal_evidence_refs
-         WHERE goal_id = ?1 AND evidence_kind = ?2 AND evidence_id = ?3)",
-        params![
-            attribution.goal_id().into_uuid().as_bytes(),
-            kind,
-            id.as_slice()
-        ],
-        |row| row.get(0),
-    )?;
-    if !linked {
-        return Err(DagStoreError::GoalEvidenceMissing);
-    }
-    transaction.execute(
-        "INSERT INTO goal_dag_node_evidence_refs (
-            goal_id, dag_revision, node_id, evidence_kind, evidence_id, associated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(goal_id, dag_revision, node_id, evidence_kind, evidence_id) DO NOTHING",
-        params![
-            attribution.goal_id().into_uuid().as_bytes(),
-            attribution.dag_revision().get(),
-            attribution.node_id().into_uuid().as_bytes(),
-            kind,
-            id.as_slice(),
-            associated_at.get()
-        ],
-    )?;
-    Ok(())
-}
-
 fn expected_node_projection(
     current: &RegisteredDagNode,
     requested: &RegisteredDagNode,
@@ -1273,21 +1148,6 @@ fn persist_node_transition(
     if changed != 1 {
         return Err(DagStoreError::NodeConflict);
     }
-    workspace_semantic_events::append_semantic_event(
-        transaction,
-        &SemanticEventAppend::new(
-            SemanticEventKind::NodeTransition,
-            revision_workspace_id(transaction, node.goal_id())?,
-            SemanticEventSubjects {
-                goal_id: Some(node.goal_id()),
-                dag_revision: Some(node.dag_revision()),
-                node_id: Some(node.id()),
-                ..SemanticEventSubjects::NONE
-            },
-            node.revision().get(),
-            node.updated_at(),
-        ),
-    )?;
     Ok(())
 }
 
@@ -1893,8 +1753,6 @@ pub enum DagStoreError {
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
-    SemanticEvents(#[from] crate::SemanticEventError),
-    #[error(transparent)]
     Goal(#[from] crate::GoalStoreError),
     #[error(transparent)]
     Coordinator(#[from] CoordinatorStoreError),
@@ -1954,8 +1812,6 @@ pub enum DagStoreError {
     LineageConflict,
     #[error("DAG replan omitted node {0} without lineage")]
     LineageMissing(DagNodeId),
-    #[error("Goal evidence is missing before DAG node association")]
-    GoalEvidenceMissing,
 }
 
 #[cfg(test)]

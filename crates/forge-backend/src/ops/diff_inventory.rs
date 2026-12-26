@@ -33,12 +33,12 @@ pub(super) fn parse(request_id: Uuid, payload: &Value) -> ParseResult {
 
 pub(super) fn execute(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     activity_id: ActivityId,
 ) -> Result<Value, ForgeError> {
     let result = client
         .diff_list(DiffListRequest {
-            scope: scope.clone(),
+            scope,
             activity_id,
             limit: DiffListLimit::DEFAULT,
         })

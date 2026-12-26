@@ -5,7 +5,6 @@ use super::{
     WorkspaceStateExclusiveGate, WorkspaceStore, WorkspaceStoreError, decode_workspace,
     query_workspace_row, validate_owned_database,
 };
-use rusqlite::params;
 
 impl WorkspaceStore {
     /// Read the stored identity across a planned same-inode rename without rebinding.
@@ -68,16 +67,6 @@ impl WorkspaceStore {
         if !store.list_active_writer_leases()?.is_empty() {
             return Err(WorkspaceStoreError::RelocationBlocked(
                 "Writer Lease remains",
-            ));
-        }
-        let active: bool = store.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM executions WHERE workspace_id=?1 AND state IN (0,1))",
-            params![expected.id().into_uuid().as_bytes()],
-            |row| row.get(0),
-        )?;
-        if active {
-            return Err(WorkspaceStoreError::RelocationBlocked(
-                "physical execution remains",
             ));
         }
         let command = EstablishWorkspace::new(

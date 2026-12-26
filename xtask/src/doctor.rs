@@ -196,7 +196,6 @@ fn write_doctor_config(sandbox: &DoctorSandbox, port: u16) -> Result<PathBuf, St
     let config = serde_json::json!({
         "listen": format!("127.0.0.1:{port}"),
         "registry_path": sandbox.registry_path().display().to_string(),
-        "product_cache_root": sandbox.root.join("product-cache").display().to_string(),
         "backend_id": BACKEND_DOCTOR_BACKEND_ID,
         "issuer_id": BACKEND_DOCTOR_ISSUER_ID,
         "destination_id": BACKEND_DOCTOR_DESTINATION_ID,

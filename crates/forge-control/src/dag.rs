@@ -1686,7 +1686,6 @@ pub(crate) fn map_dag_store_error(error: WorkspaceStoreError) -> ControlError {
             | DagStoreError::Transition(_)
             | DagStoreError::NodeConflict
             | DagStoreError::HistoricalRevisionImmutable
-            | DagStoreError::GoalEvidenceMissing
             | DagStoreError::LineageConflict
             | DagStoreError::LineageMissing(_),
         ) => ControlErrorCode::DagConflict,

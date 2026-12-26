@@ -1,7 +1,5 @@
-use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path, PathBuf};
+
 use std::str::FromStr;
 
 use thiserror::Error;
@@ -9,29 +7,18 @@ use uuid::Uuid;
 
 use crate::{
     ActivityId, AgentInstanceId, AgentInstanceRevision, AuthenticatedPrincipal,
-    GoalNodeAttribution, RuntimeInstanceId, TimestampMillis, WorkspaceId, WorkspaceRelativePath,
+    GoalNodeAttribution, TimestampMillis, WorkspaceId, WorkspaceRelativePath,
 };
 
-mod native_closure;
 mod observation;
-pub use native_closure::{
-    ExecutionNativeClosureFact, ExecutionNativeClosureFactError, ExecutionNativeClosureFactParts,
-    NativeClosureLaunch, NativeClosureProcess, NativeClosureRuntime,
-};
 pub use observation::{
     ExecutionObservationHeader, ExecutionObservationLifecycle, ExecutionObservationSelection,
     ExecutionOutputSummary, ExecutionTerminalSummary, VerificationEvidenceSnapshot,
 };
 
-const MAX_PROGRAM_BYTES: usize = 4_096;
-const MAX_ARGUMENT_BYTES: usize = 4_096;
-const MAX_ARGUMENTS: usize = 64;
-const MAX_ARGUMENT_TOTAL_BYTES: usize = 16 * 1024;
-const MAX_SCRIPT_BYTES: usize = 16 * 1024;
 const MIN_TIMEOUT_MILLIS: u64 = 100;
 const MAX_TIMEOUT_MILLIS: u64 = 10 * 60 * 1_000;
 const MAX_OUTPUT_BYTES: u64 = 1024 * 1024;
-const MAX_EXECUTION_LIST_LIMIT: u16 = 256;
 const EXECUTION_REQUEST_DIGEST_BYTES: usize = 32;
 pub const MAX_EXECUTION_COMMAND_ID_BYTES: usize = 128;
 
@@ -94,8 +81,6 @@ pub enum ExecutionIdParseError {
 pub struct ExecutionRevision(i64);
 
 impl ExecutionRevision {
-    pub const INITIAL: Self = Self(1);
-
     pub const fn new(value: i64) -> Result<Self, ExecutionRevisionError> {
         if value < 1 {
             Err(ExecutionRevisionError::Invalid { actual: value })
@@ -107,21 +92,12 @@ impl ExecutionRevision {
     pub const fn get(self) -> i64 {
         self.0
     }
-
-    pub const fn checked_next(self) -> Result<Self, ExecutionRevisionError> {
-        match self.0.checked_add(1) {
-            Some(value) => Ok(Self(value)),
-            None => Err(ExecutionRevisionError::Overflow { current: self.0 }),
-        }
-    }
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionRevisionError {
     #[error("Execution revision must be at least 1, got {actual}")]
     Invalid { actual: i64 },
-    #[error("Execution revision overflowed at {current}")]
-    Overflow { current: i64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -416,25 +392,9 @@ impl ExecutionOutputGap {
         self.first_missing
     }
 
-    pub const fn last_missing(&self) -> ExecutionOutputSequence {
-        self.last_missing
-    }
-
     /// `None` means the omitted range contained both stdout and stderr.
     pub const fn stream(&self) -> Option<ExecutionOutputStream> {
         self.stream
-    }
-
-    pub const fn omitted_bytes(&self) -> u64 {
-        self.omitted_bytes
-    }
-
-    pub const fn omitted_chunks(&self) -> u64 {
-        self.omitted_chunks
-    }
-
-    pub const fn cause(&self) -> ExecutionOutputGapCause {
-        self.cause
     }
 
     pub const fn metadata_bytes(&self) -> u64 {
@@ -509,14 +469,6 @@ impl ExecutionOutputEventKey {
             sequence,
         }
     }
-
-    pub const fn execution_id(self) -> ExecutionId {
-        self.execution_id
-    }
-
-    pub const fn sequence(self) -> ExecutionOutputSequence {
-        self.sequence
-    }
 }
 
 /// A bounded, non-destructive output read.
@@ -531,20 +483,6 @@ pub struct ExecutionOutputRead {
 }
 
 impl ExecutionOutputRead {
-    pub fn empty() -> Self {
-        Self::empty_for(ExecutionId::from_uuid(Uuid::nil()))
-    }
-
-    pub fn empty_for(execution_id: ExecutionId) -> Self {
-        Self {
-            events: Vec::new(),
-            ack_key: None,
-            next_cursor: ExecutionOutputCursor::initial(execution_id),
-            terminal_state: None,
-            truncated: false,
-        }
-    }
-
     /// Construct a supervisor peek. The cursor and terminal projection are
     /// filled by the durable read path when it has those observations.
     pub fn new(events: Vec<ExecutionOutputEvent>) -> Self {
@@ -558,7 +496,7 @@ impl ExecutionOutputRead {
                     },
                 )
             },
-            |key| ExecutionOutputCursor::from_sequence(key.execution_id(), key.sequence()),
+            |key| ExecutionOutputCursor::from_sequence(key.execution_id, key.sequence),
         );
         Self {
             events,
@@ -600,51 +538,12 @@ impl ExecutionOutputRead {
         &self.events
     }
 
-    pub const fn ack_key(&self) -> Option<ExecutionOutputEventKey> {
-        self.ack_key
-    }
-
     pub const fn next_cursor(&self) -> ExecutionOutputCursor {
         self.next_cursor
     }
 
-    pub const fn terminal_state(&self) -> Option<ExecutionState> {
-        self.terminal_state
-    }
-
     pub const fn truncated(&self) -> bool {
         self.truncated
-    }
-}
-
-/// One authorized execution observation from a single durable snapshot.
-///
-/// The record metadata and bounded output are intentionally carried together
-/// so an authority-scoped caller cannot accidentally pair observations from
-/// two different `SQLite` snapshots.  Authorization is still performed by the
-/// persistence boundary; this type only carries its resulting observation.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthorizedExecutionRead {
-    record: RegisteredExecution,
-    output: ExecutionOutputRead,
-}
-
-impl AuthorizedExecutionRead {
-    pub const fn new(record: RegisteredExecution, output: ExecutionOutputRead) -> Self {
-        Self { record, output }
-    }
-
-    pub const fn record(&self) -> &RegisteredExecution {
-        &self.record
-    }
-
-    pub const fn output(&self) -> &ExecutionOutputRead {
-        &self.output
-    }
-
-    pub fn into_parts(self) -> (RegisteredExecution, ExecutionOutputRead) {
-        (self.record, self.output)
     }
 }
 
@@ -801,19 +700,6 @@ impl ExecutionAgentProvenance {
         self.project_command
     }
 
-    /// Compare the durable actor authority fields that govern execution
-    /// reads/cancellation. Project-command evidence is immutable execution
-    /// metadata and is deliberately not re-supplied by those read endpoints.
-    pub fn matches_actor_authority(&self, other: &Self) -> bool {
-        self.session_id == other.session_id
-            && self.execution_id == other.execution_id
-            && self.agent_id == other.agent_id
-            && self.agent_revision == other.agent_revision
-            && self.principal == other.principal
-            && self.attribution == other.attribution
-            && self.command_id == other.command_id
-    }
-
     pub const fn agent_id(&self) -> AgentInstanceId {
         self.agent_id
     }
@@ -858,112 +744,6 @@ impl ExecutionRequestDigest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ExecutionProgram(PathBuf);
-
-impl ExecutionProgram {
-    pub fn new(value: PathBuf) -> Result<Self, ExecutionProgramError> {
-        let bytes = value.as_os_str().as_bytes();
-        if bytes.is_empty() || bytes.len() > MAX_PROGRAM_BYTES || bytes.contains(&0) {
-            return Err(ExecutionProgramError::InvalidLength {
-                actual: bytes.len(),
-                maximum: MAX_PROGRAM_BYTES,
-            });
-        }
-        if !value.is_absolute()
-            || value
-                .components()
-                .any(|component| !matches!(component, Component::RootDir | Component::Normal(_)))
-        {
-            return Err(ExecutionProgramError::NotCanonicalAbsolute);
-        }
-        Ok(Self(value))
-    }
-
-    pub fn as_path(&self) -> &Path {
-        &self.0
-    }
-}
-
-#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-pub enum ExecutionProgramError {
-    #[error("Execution program contains {actual} bytes; maximum is {maximum}")]
-    InvalidLength { actual: usize, maximum: usize },
-    #[error("Execution program must be a canonical absolute path")]
-    NotCanonicalAbsolute,
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct ExecutionArgument(OsString);
-
-impl fmt::Debug for ExecutionArgument {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ExecutionArgument")
-            .field("bytes", &self.0.as_bytes().len())
-            .finish()
-    }
-}
-
-impl ExecutionArgument {
-    pub fn new(value: OsString) -> Result<Self, ExecutionArgumentError> {
-        let bytes = value.as_bytes();
-        if bytes.len() > MAX_ARGUMENT_BYTES || bytes.contains(&0) {
-            Err(ExecutionArgumentError::InvalidLength {
-                actual: bytes.len(),
-                maximum: MAX_ARGUMENT_BYTES,
-            })
-        } else {
-            Ok(Self(value))
-        }
-    }
-
-    pub fn as_os_str(&self) -> &OsStr {
-        &self.0
-    }
-}
-
-#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-pub enum ExecutionArgumentError {
-    #[error("Execution argument contains {actual} bytes; maximum is {maximum}")]
-    InvalidLength { actual: usize, maximum: usize },
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct ExecutionScript(String);
-
-impl fmt::Debug for ExecutionScript {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ExecutionScript")
-            .field("bytes", &self.0.len())
-            .finish()
-    }
-}
-
-impl ExecutionScript {
-    pub fn new(value: String) -> Result<Self, ExecutionScriptError> {
-        if value.is_empty() || value.len() > MAX_SCRIPT_BYTES || value.contains('\0') {
-            Err(ExecutionScriptError::InvalidLength {
-                actual: value.len(),
-                maximum: MAX_SCRIPT_BYTES,
-            })
-        } else {
-            Ok(Self(value))
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-pub enum ExecutionScriptError {
-    #[error("Execution script contains {actual} bytes; maximum is {maximum}")]
-    InvalidLength { actual: usize, maximum: usize },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ExecutionTimeoutMillis(u64);
 
@@ -999,8 +779,6 @@ pub enum ExecutionTimeoutError {
 pub struct ExecutionOutputLimit(u64);
 
 impl ExecutionOutputLimit {
-    pub const DEFAULT: Self = Self(64 * 1024);
-
     pub const fn new(value: u64) -> Result<Self, ExecutionOutputLimitError> {
         if value == 0 || value > MAX_OUTPUT_BYTES {
             Err(ExecutionOutputLimitError::OutOfRange {
@@ -1049,26 +827,6 @@ impl ExecutionPermissions {
 
     pub const fn network(self) -> bool {
         self.network
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExecutionKind {
-    Structured {
-        program: ExecutionProgram,
-        arguments: Vec<ExecutionArgument>,
-    },
-    Shell {
-        script: ExecutionScript,
-    },
-}
-
-impl ExecutionKind {
-    pub const fn mode(&self) -> ExecutionMode {
-        match self {
-            Self::Structured { .. } => ExecutionMode::Structured,
-            Self::Shell { .. } => ExecutionMode::Shell,
-        }
     }
 }
 
@@ -1121,90 +879,6 @@ impl ExecutionLimits {
     }
 }
 
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecutionRequest {
-    attribution: ExecutionAttribution,
-    kind: ExecutionKind,
-    cwd: Option<WorkspaceRelativePath>,
-    limits: ExecutionLimits,
-    permissions: ExecutionPermissions,
-}
-
-impl ExecutionRequest {
-    pub fn new(
-        attribution: ExecutionAttribution,
-        kind: ExecutionKind,
-        cwd: Option<WorkspaceRelativePath>,
-        limits: ExecutionLimits,
-        permissions: ExecutionPermissions,
-    ) -> Result<Self, ExecutionRequestError> {
-        if let ExecutionKind::Structured { arguments, .. } = &kind {
-            if arguments.len() > MAX_ARGUMENTS {
-                return Err(ExecutionRequestError::TooManyArguments {
-                    actual: arguments.len(),
-                    maximum: MAX_ARGUMENTS,
-                });
-            }
-            let total = arguments.iter().try_fold(0_usize, |total, argument| {
-                total.checked_add(argument.as_os_str().as_bytes().len())
-            });
-            if total.is_none_or(|total| total > MAX_ARGUMENT_TOTAL_BYTES) {
-                return Err(ExecutionRequestError::ArgumentsTooLarge {
-                    maximum: MAX_ARGUMENT_TOTAL_BYTES,
-                });
-            }
-        }
-        Ok(Self {
-            attribution,
-            kind,
-            cwd,
-            limits,
-            permissions,
-        })
-    }
-
-    pub const fn id(&self) -> ExecutionId {
-        self.attribution.id
-    }
-
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.attribution.workspace_id
-    }
-
-    pub const fn activity_id(&self) -> ActivityId {
-        self.attribution.activity_id
-    }
-
-    pub const fn kind(&self) -> &ExecutionKind {
-        &self.kind
-    }
-
-    pub const fn cwd(&self) -> Option<&WorkspaceRelativePath> {
-        self.cwd.as_ref()
-    }
-
-    pub const fn timeout(&self) -> ExecutionTimeoutMillis {
-        self.limits.timeout
-    }
-
-    pub const fn output_limit(&self) -> ExecutionOutputLimit {
-        self.limits.output
-    }
-
-    pub const fn permissions(&self) -> ExecutionPermissions {
-        self.permissions
-    }
-}
-
-#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-pub enum ExecutionRequestError {
-    #[error("Execution has {actual} arguments; maximum is {maximum}")]
-    TooManyArguments { actual: usize, maximum: usize },
-    #[error("Execution argument bytes exceed {maximum}")]
-    ArgumentsTooLarge { maximum: usize },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ExecutionTimestamps {
     created_at: TimestampMillis,
@@ -1239,255 +913,6 @@ impl ExecutionTimestamps {
 
     pub const fn updated_at(self) -> TimestampMillis {
         self.updated_at
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ExecutionListLimit(u16);
-
-impl ExecutionListLimit {
-    pub const DEFAULT: Self = Self(64);
-
-    pub const fn new(value: u16) -> Result<Self, ExecutionListLimitError> {
-        if value == 0 || value > MAX_EXECUTION_LIST_LIMIT {
-            Err(ExecutionListLimitError::OutOfRange {
-                actual: value,
-                maximum: MAX_EXECUTION_LIST_LIMIT,
-            })
-        } else {
-            Ok(Self(value))
-        }
-    }
-
-    pub const fn get(self) -> u16 {
-        self.0
-    }
-}
-
-#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-pub enum ExecutionListLimitError {
-    #[error("Execution list limit {actual} is outside 1..={maximum}")]
-    OutOfRange { actual: u16, maximum: u16 },
-}
-
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BeginExecution {
-    attribution: ExecutionAttribution,
-    mode: ExecutionMode,
-    cwd: Option<WorkspaceRelativePath>,
-    limits: ExecutionLimits,
-    permissions: ExecutionPermissions,
-    request_digest: ExecutionRequestDigest,
-    observed_at: TimestampMillis,
-    runtime_owner: Option<RuntimeInstanceId>,
-    provenance: Option<ExecutionAgentProvenance>,
-}
-
-impl BeginExecution {
-    pub fn from_request(
-        request: &ExecutionRequest,
-        request_digest: ExecutionRequestDigest,
-        observed_at: TimestampMillis,
-    ) -> Self {
-        Self {
-            attribution: request.attribution,
-            mode: request.kind.mode(),
-            cwd: request.cwd.clone(),
-            limits: request.limits,
-            permissions: request.permissions,
-            request_digest,
-            observed_at,
-            runtime_owner: None,
-            provenance: None,
-        }
-    }
-
-    pub const fn id(&self) -> ExecutionId {
-        self.attribution.id()
-    }
-
-    pub const fn workspace_id(&self) -> WorkspaceId {
-        self.attribution.workspace_id()
-    }
-
-    pub const fn activity_id(&self) -> ActivityId {
-        self.attribution.activity_id()
-    }
-
-    pub const fn mode(&self) -> ExecutionMode {
-        self.mode
-    }
-
-    pub const fn cwd(&self) -> Option<&WorkspaceRelativePath> {
-        self.cwd.as_ref()
-    }
-
-    pub const fn limits(&self) -> ExecutionLimits {
-        self.limits
-    }
-
-    pub const fn permissions(&self) -> ExecutionPermissions {
-        self.permissions
-    }
-
-    pub const fn request_digest(&self) -> ExecutionRequestDigest {
-        self.request_digest
-    }
-
-    pub const fn observed_at(&self) -> TimestampMillis {
-        self.observed_at
-    }
-
-    pub const fn runtime_owner(&self) -> Option<RuntimeInstanceId> {
-        self.runtime_owner
-    }
-
-    pub const fn with_runtime_owner(mut self, runtime_owner: RuntimeInstanceId) -> Self {
-        self.runtime_owner = Some(runtime_owner);
-        self
-    }
-
-    pub const fn provenance(&self) -> Option<&ExecutionAgentProvenance> {
-        self.provenance.as_ref()
-    }
-
-    pub fn with_provenance(
-        mut self,
-        provenance: ExecutionAgentProvenance,
-    ) -> Result<Self, ExecutionRecordError> {
-        if provenance.execution_id() != self.id() {
-            return Err(ExecutionRecordError::ProvenanceExecutionMismatch);
-        }
-        self.provenance = Some(provenance);
-        Ok(self)
-    }
-
-    pub fn with_observed_at(&self, observed_at: TimestampMillis) -> Self {
-        Self {
-            attribution: self.attribution,
-            mode: self.mode,
-            cwd: self.cwd.clone(),
-            limits: self.limits,
-            permissions: self.permissions,
-            request_digest: self.request_digest,
-            observed_at,
-            runtime_owner: self.runtime_owner,
-            provenance: self.provenance.clone(),
-        }
-    }
-}
-
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MarkExecutionRunning {
-    id: ExecutionId,
-    expected_revision: ExecutionRevision,
-    observed_at: TimestampMillis,
-}
-
-impl MarkExecutionRunning {
-    pub const fn new(
-        id: ExecutionId,
-        expected_revision: ExecutionRevision,
-        observed_at: TimestampMillis,
-    ) -> Self {
-        Self {
-            id,
-            expected_revision,
-            observed_at,
-        }
-    }
-
-    pub const fn id(self) -> ExecutionId {
-        self.id
-    }
-
-    pub const fn expected_revision(self) -> ExecutionRevision {
-        self.expected_revision
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
-    }
-}
-
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompleteExecution {
-    expected_revision: ExecutionRevision,
-    observed_at: TimestampMillis,
-    outcome: ExecutionOutcome,
-}
-
-impl CompleteExecution {
-    pub const fn new(
-        expected_revision: ExecutionRevision,
-        observed_at: TimestampMillis,
-        outcome: ExecutionOutcome,
-    ) -> Self {
-        Self {
-            expected_revision,
-            observed_at,
-            outcome,
-        }
-    }
-
-    pub const fn id(&self) -> ExecutionId {
-        self.outcome.id()
-    }
-
-    pub const fn expected_revision(&self) -> ExecutionRevision {
-        self.expected_revision
-    }
-
-    pub const fn observed_at(&self) -> TimestampMillis {
-        self.observed_at
-    }
-
-    pub const fn outcome(&self) -> &ExecutionOutcome {
-        &self.outcome
-    }
-}
-
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FailExecution {
-    id: ExecutionId,
-    expected_revision: ExecutionRevision,
-    observed_at: TimestampMillis,
-    failure_code: ExecutionFailureCode,
-}
-
-impl FailExecution {
-    pub const fn new(
-        id: ExecutionId,
-        expected_revision: ExecutionRevision,
-        observed_at: TimestampMillis,
-        failure_code: ExecutionFailureCode,
-    ) -> Self {
-        Self {
-            id,
-            expected_revision,
-            observed_at,
-            failure_code,
-        }
-    }
-
-    pub const fn id(self) -> ExecutionId {
-        self.id
-    }
-
-    pub const fn expected_revision(self) -> ExecutionRevision {
-        self.expected_revision
-    }
-
-    pub const fn observed_at(self) -> TimestampMillis {
-        self.observed_at
-    }
-
-    pub const fn failure_code(self) -> ExecutionFailureCode {
-        self.failure_code
     }
 }
 
@@ -1594,18 +1019,6 @@ impl ExecutionOutcome {
 
     pub const fn status(&self) -> ExecutionCompletionStatus {
         self.termination.status
-    }
-
-    pub const fn exit_code(&self) -> Option<i32> {
-        self.termination.exit_code
-    }
-
-    pub const fn signal(&self) -> Option<i32> {
-        self.termination.signal
-    }
-
-    pub const fn duration_millis(&self) -> u64 {
-        self.duration_millis
     }
 
     pub const fn stdout(&self) -> &BoundedExecutionOutput {
@@ -1737,44 +1150,12 @@ impl RegisteredExecution {
         self.attribution.activity_id()
     }
 
-    pub const fn mode(&self) -> ExecutionMode {
-        self.mode
-    }
-
-    pub const fn cwd(&self) -> Option<&WorkspaceRelativePath> {
-        self.cwd.as_ref()
-    }
-
-    pub const fn limits(&self) -> ExecutionLimits {
-        self.limits
-    }
-
-    pub const fn permissions(&self) -> ExecutionPermissions {
-        self.permissions
-    }
-
-    pub const fn request_digest(&self) -> ExecutionRequestDigest {
-        self.request_digest
-    }
-
     pub const fn state(&self) -> ExecutionState {
         self.state
     }
 
-    pub const fn timestamps(&self) -> ExecutionTimestamps {
-        self.timestamps
-    }
-
-    pub const fn revision(&self) -> ExecutionRevision {
-        self.revision
-    }
-
     pub const fn outcome(&self) -> Option<&ExecutionOutcome> {
         self.outcome.as_ref()
-    }
-
-    pub const fn failure_code(&self) -> Option<ExecutionFailureCode> {
-        self.failure_code
     }
 
     pub const fn provenance(&self) -> Option<&ExecutionAgentProvenance> {
@@ -1827,10 +1208,6 @@ fn validate_execution_termination_evidence(
         return Err(ExecutionRecordError::InvalidEvidence);
     }
     Ok(())
-}
-
-pub fn execution_state_for_outcome(outcome: &ExecutionOutcome) -> ExecutionState {
-    execution_state_for_termination(outcome.termination)
 }
 
 fn execution_state_for_termination(termination: ExecutionTermination) -> ExecutionState {
@@ -1949,58 +1326,7 @@ mod tests {
     }
 
     #[test]
-    fn structured_and_shell_requests_remain_distinct_and_bounded()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let attribution = ExecutionAttribution::new(
-            ExecutionId::from_uuid(Uuid::from_u128(1)),
-            WorkspaceId::from_uuid(Uuid::from_u128(2)),
-            ActivityId::from_uuid(Uuid::from_u128(3)),
-        );
-        let limits = ExecutionLimits::new(
-            ExecutionTimeoutMillis::new(1_000)?,
-            ExecutionOutputLimit::DEFAULT,
-        );
-        let structured = ExecutionRequest::new(
-            attribution,
-            ExecutionKind::Structured {
-                program: ExecutionProgram::new(PathBuf::from("/usr/bin/printf"))?,
-                arguments: vec![ExecutionArgument::new(OsString::from("safe"))?],
-            },
-            None,
-            limits,
-            ExecutionPermissions::new(true, false, false),
-        )?;
-        assert!(matches!(
-            structured.kind(),
-            ExecutionKind::Structured { .. }
-        ));
-        let shell = ExecutionRequest::new(
-            attribution,
-            ExecutionKind::Shell {
-                script: ExecutionScript::new("printf shell".to_owned())?,
-            },
-            None,
-            limits,
-            ExecutionPermissions::new(true, true, false),
-        )?;
-        assert!(matches!(shell.kind(), ExecutionKind::Shell { .. }));
-        assert!(ExecutionProgram::new(PathBuf::from("relative")).is_err());
-        assert!(ExecutionTimeoutMillis::new(99).is_err());
-        assert!(ExecutionOutputLimit::new(1024 * 1024 + 1).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn argument_and_script_debug_are_redacted() -> Result<(), Box<dyn std::error::Error>> {
-        let argument = ExecutionArgument::new(OsString::from("token=do-not-log"))?;
-        let script = ExecutionScript::new("echo do-not-log".to_owned())?;
-        assert!(!format!("{argument:?}").contains("do-not-log"));
-        assert!(!format!("{script:?}").contains("do-not-log"));
-        Ok(())
-    }
-
-    #[test]
-    fn agent_provenance_is_bounded_and_execution_bound() -> Result<(), Box<dyn std::error::Error>> {
+    fn agent_provenance_command_id_is_bounded() -> Result<(), Box<dyn std::error::Error>> {
         let execution_id = ExecutionId::from_uuid(Uuid::from_u128(10));
         let agent_id = AgentInstanceId::from_uuid(Uuid::from_u128(11));
         let goal_id = crate::GoalId::from_uuid(Uuid::from_u128(12));
@@ -2030,41 +1356,6 @@ mod tests {
             Err(ExecutionCommandIdError::InvalidCharacter)
         ));
         assert!(ExecutionCommandId::new("x".repeat(MAX_EXECUTION_COMMAND_ID_BYTES + 1)).is_err());
-
-        let request = ExecutionRequest::new(
-            ExecutionAttribution::new(
-                execution_id,
-                WorkspaceId::from_uuid(Uuid::from_u128(14)),
-                ActivityId::from_uuid(Uuid::from_u128(15)),
-            ),
-            ExecutionKind::Structured {
-                program: ExecutionProgram::new(PathBuf::from("/usr/bin/true"))?,
-                arguments: Vec::new(),
-            },
-            None,
-            ExecutionLimits::new(
-                ExecutionTimeoutMillis::new(1_000)?,
-                ExecutionOutputLimit::DEFAULT,
-            ),
-            ExecutionPermissions::new(true, false, false),
-        )?;
-        let begin = BeginExecution::from_request(
-            &request,
-            ExecutionRequestDigest::from_bytes([1; EXECUTION_REQUEST_DIGEST_BYTES]),
-            TimestampMillis::new(20)?,
-        );
-        let with_provenance = begin.clone().with_provenance(provenance.clone())?;
-        assert_eq!(with_provenance.provenance(), Some(&provenance));
-        let other = ExecutionAgentProvenance::new(
-            ExecutionId::from_uuid(Uuid::from_u128(99)),
-            agent_id,
-            AgentInstanceRevision::INITIAL,
-            AuthenticatedPrincipal::TrustedStdio,
-            attribution,
-            command_id,
-            crate::AgentSessionId::from_uuid(Uuid::from_u128(17)),
-        );
-        assert!(begin.with_provenance(other).is_err());
         Ok(())
     }
 }

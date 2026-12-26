@@ -959,16 +959,7 @@ fn validate_no_active_effects(
         params![workspace.as_slice(), agent.as_slice()],
         |row| row.get(0),
     )?;
-    let active_execution: bool = connection.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM execution_provenance AS p
-             JOIN executions AS e ON e.execution_id = p.execution_id
-             WHERE p.agent_id = ?1 AND e.workspace_id = ?2 AND e.state IN (0, 1)
-         )",
-        params![agent.as_slice(), workspace.as_slice()],
-        |row| row.get(0),
-    )?;
-    if active_writer || active_execution {
+    if active_writer {
         return Err(AgentAssignmentStoreError::NoActiveEffects);
     }
     Ok(())

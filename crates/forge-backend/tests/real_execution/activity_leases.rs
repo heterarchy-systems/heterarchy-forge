@@ -16,15 +16,8 @@ const SINGLE_DURATION_MS: i64 = 60_000;
 const BATCH_DURATIONS_MS: [i64; 3] = [70_000, 30_000, 90_000];
 
 fn backend_state(fixture: &Fixture) -> Result<forge_backend::AppState, Box<dyn std::error::Error>> {
-    let product_cache_root = fixture.root.join("product-cache-activity-leases");
-    fs::create_dir_all(&product_cache_root)?;
     let destination_id = delegated_destination_id(fixture)?;
-    super::assemble_fixture(
-        backend_config()?,
-        fixture,
-        &product_cache_root,
-        destination_id,
-    )
+    super::assemble_fixture(backend_config()?, fixture, destination_id)
 }
 
 fn scope_json(fixture: &Fixture) -> Value {
@@ -948,13 +941,6 @@ impl forge_backend::CommandExecutor for AdmissionSignalingExecutor {
         Ok(receiver)
     }
 
-    fn begin_wait(
-        &self,
-        request: forge_control::ExecutionWaitParameters,
-    ) -> Result<forge_control::ExecutionWaitHandle, forge_backend::ForgeError> {
-        self.inner.begin_wait(request)
-    }
-
     fn stop_admission(&self) {
         self.inner.stop_admission();
     }
@@ -1026,17 +1012,11 @@ impl LeaseCapacityFixture {
             let (activity_id, runtime_instance_id, _) = bootstrap_native_activity(&fixture)?;
             activities.push((activity_id, runtime_instance_id));
         }
-        let product_cache_root = fixture.root.join("product-cache-activity-lease-capacity");
-        fs::create_dir_all(&product_cache_root)?;
         let config = backend_config()?;
         let destination_id = delegated_destination_id(&fixture)?;
         let general = std::sync::Arc::new(forge_backend::ControlBridge::start(
             &fixture.client,
-            &fixture.execution.client(),
-            &fixture.approval.client(),
-            RuntimeInstanceId::from_uuid(Uuid::now_v7()),
             &config,
-            &product_cache_root,
             destination_id,
         )?);
         let lease = std::sync::Arc::new(forge_backend::lease_bridge::ActivityLeaseBridge::start(
@@ -1056,7 +1036,6 @@ impl LeaseCapacityFixture {
             executor,
             forge_backend::http::LiveRuntimeHandles {
                 probe: std::sync::Arc::new(fixture.client.clone()),
-                execution_fast_lane: std::sync::Arc::new(fixture.execution.client()),
                 runtime_instance: fixture.runtime_instance_id.into_uuid(),
             },
         );

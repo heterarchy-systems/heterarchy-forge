@@ -6,10 +6,7 @@
 //! fence, eliminating all per-kind child tables and `.fact` binary sidecars.
 
 use crate::schema_sql::normalize_sql;
-use forge_domain::{
-    ActivityId, ExecutionId, ExecutionRevision, ExecutionState, RegisteredAgentAssignment,
-    RegisteredExecution, TimestampMillis, VerificationRun, WorkspaceId,
-};
+use forge_domain::{RegisteredAgentAssignment, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 use uuid::Uuid;
@@ -68,15 +65,6 @@ impl From<forge_wire::EffectFactValidationError> for EffectFactOutboxError {
         match value {
             forge_wire::EffectFactValidationError::CorruptRecord(field) => {
                 Self::CorruptRecord(field)
-            }
-            forge_wire::EffectFactValidationError::ExecutionNotTerminal => {
-                Self::ExecutionNotTerminal
-            }
-            forge_wire::EffectFactValidationError::VerificationIdentityConflict => {
-                Self::VerificationIdentityConflict
-            }
-            forge_wire::EffectFactValidationError::VerificationNotTerminal => {
-                Self::VerificationNotTerminal
             }
             forge_wire::EffectFactValidationError::AssignmentNotReviewed => {
                 Self::AssignmentNotReviewed
@@ -202,121 +190,6 @@ fn append_unique_entry(
         ],
     )?;
     Ok(())
-}
-
-pub(crate) fn append_execution_terminal(
-    connection: &Connection,
-    execution: &RegisteredExecution,
-    verification: Option<&VerificationRun>,
-) -> Result<(), EffectFactOutboxError> {
-    if connection.is_autocommit() {
-        return Err(EffectFactOutboxError::MissingTransaction);
-    }
-    let Some(fact) = ExecutionTerminalEffectFact::from_execution(execution, verification)? else {
-        return Ok(());
-    };
-    append_unique_entry(
-        connection,
-        execution.workspace_id(),
-        EffectFact::ExecutionTerminal(Box::new(fact)),
-    )
-}
-
-pub(crate) fn execution_terminal_sequence(
-    connection: &Connection,
-    execution_id: ExecutionId,
-    execution_revision: ExecutionRevision,
-    observed_at: TimestampMillis,
-) -> Result<Option<i64>, EffectFactOutboxError> {
-    let Some((sequence, raw_migration, raw_destination, raw_workspace, payload)) = connection
-        .query_row(
-            "SELECT sequence, substr(migration_id,1,17), substr(destination_id,1,17), substr(workspace_id,1,17), payload \
-             FROM effect_fact_outbox_entries WHERE fact_kind=?1 AND entity_id=?2",
-            params![EXECUTION_TERMINAL_KIND, execution_id.into_uuid().as_bytes()],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                    row.get::<_, Vec<u8>>(3)?,
-                    row.get::<_, Vec<u8>>(4)?,
-                ))
-            },
-        )
-        .optional()?
-    else {
-        return Ok(None);
-    };
-    let entry = decode_entry_row(
-        sequence,
-        &raw_migration,
-        &raw_destination,
-        &raw_workspace,
-        EXECUTION_TERMINAL_KIND,
-        execution_id.into_uuid().as_bytes(),
-        &payload,
-    )?;
-    let EffectFact::ExecutionTerminal(fact) = entry.fact() else {
-        return Err(EffectFactOutboxError::CorruptRecord("fact_kind"));
-    };
-    if fact.execution_id() == execution_id
-        && fact.execution_revision() == execution_revision
-        && fact.observed_at() == observed_at
-    {
-        Ok(Some(sequence))
-    } else {
-        Ok(None)
-    }
-}
-
-pub(crate) fn has_execution_terminal_fact(
-    connection: &Connection,
-    sequence: i64,
-    execution_id: ExecutionId,
-    activity_id: ActivityId,
-    execution_revision: ExecutionRevision,
-    execution_state: ExecutionState,
-    observed_at: TimestampMillis,
-) -> Result<bool, EffectFactOutboxError> {
-    let Some((raw_migration, raw_destination, raw_workspace, payload)) = connection
-        .query_row(
-            "SELECT substr(migration_id,1,17), substr(destination_id,1,17), substr(workspace_id,1,17), payload \
-             FROM effect_fact_outbox_entries WHERE sequence=?1 AND fact_kind=?2 AND entity_id=?3",
-            params![
-                sequence,
-                EXECUTION_TERMINAL_KIND,
-                execution_id.into_uuid().as_bytes(),
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, Vec<u8>>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                    row.get::<_, Vec<u8>>(3)?,
-                ))
-            },
-        )
-        .optional()?
-    else {
-        return Ok(false);
-    };
-    let entry = decode_entry_row(
-        sequence,
-        &raw_migration,
-        &raw_destination,
-        &raw_workspace,
-        EXECUTION_TERMINAL_KIND,
-        execution_id.into_uuid().as_bytes(),
-        &payload,
-    )?;
-    let EffectFact::ExecutionTerminal(fact) = entry.fact() else {
-        return Err(EffectFactOutboxError::CorruptRecord("fact_kind"));
-    };
-    Ok(fact.execution_id() == execution_id
-        && fact.activity_id() == activity_id
-        && fact.execution_revision() == execution_revision
-        && fact.state() == execution_state
-        && fact.observed_at() == observed_at)
 }
 
 pub(crate) fn append_assignment_reviewed(
@@ -466,10 +339,6 @@ pub enum EffectFactOutboxError {
     AssignmentNotSubmitted,
     #[error("effect fact diff evidence is not terminal")]
     DiffNotTerminal,
-    #[error("effect fact verification run is not terminal")]
-    VerificationNotTerminal,
-    #[error("effect fact verification identity does not match the terminal execution")]
-    VerificationIdentityConflict,
     #[error("effect fact retry conflicts with the durable identity")]
     ReplayConflict,
     #[error("effect fact cursor exceeds SQLite range")]

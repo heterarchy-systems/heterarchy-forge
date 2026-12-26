@@ -26,9 +26,8 @@ const LOCK_RETRY_DELAY: Duration = Duration::from_millis(1);
 /// connection.  It is advisory: every Forge effect ingress must use it.
 #[derive(Debug)]
 pub struct WorkspaceStateSharedGate {
-    root: OwnedFd,
-    workspace_root: PathBuf,
-    expected_fingerprint: WorkspaceRootFingerprint,
+    /// The lock lives as long as this descriptor.
+    _root: OwnedFd,
 }
 
 /// Exclusive state-removal fence retained while disabling and deleting one
@@ -50,15 +49,7 @@ impl WorkspaceStateSharedGate {
             expected_fingerprint,
             FlockOperation::NonBlockingLockShared,
         )
-        .map(|root| Self {
-            root,
-            workspace_root: workspace_root.to_path_buf(),
-            expected_fingerprint,
-        })
-    }
-
-    pub fn ensure_root_binding(&self) -> Result<(), WorkspaceStateGateError> {
-        ensure_root_binding(&self.workspace_root, &self.root, self.expected_fingerprint)
+        .map(|root| Self { _root: root })
     }
 }
 

@@ -499,56 +499,6 @@ fn goal_read_payload(activity_id: Uuid, goal_id: Uuid) -> String {
     .to_string()
 }
 
-fn execution_begin_payload() -> String {
-    serde_json::json!({
-        "authority": {
-            "scope": {
-                "workspace_id": Uuid::from_u128(0x101),
-                "workspace_revision": 7,
-                "locator": {
-                    "location_id": Uuid::from_u128(0x102),
-                    "expected_revision": 3,
-                    "relative_root": "."
-                }
-            },
-            "activity": {
-                "activity_id": Uuid::from_u128(0x103),
-                "runtime_instance_id": Uuid::from_u128(0x104),
-                "observed_at_ms": 19
-            },
-            "actor": {
-                "session_id": Uuid::from_u128(0x105),
-                "principal": { "kind": "trusted_stdio" },
-                "workspace_id": Uuid::from_u128(0x101),
-                "agent_id": Uuid::from_u128(0x106),
-                "expected_revision": 11
-            },
-            "goal_id": Uuid::from_u128(0x107),
-            "expected_goal_revision": 13,
-            "expected_dag_revision": 17,
-            "node_id": Uuid::from_u128(0x108),
-            "expected_node_revision": 19,
-            "command_id": "ci",
-            "execution_id": Uuid::from_u128(0x109)
-        },
-        "grant_id": Uuid::from_u128(0x10a),
-        "expected_grant_revision": 23,
-        "mode": {
-            "kind": "sealed_project_command",
-            "command_id": "ci",
-            "expected_catalog_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111"
-        },
-        "admission": {
-            "backend_id": Uuid::from_u128(0x10b),
-            "issuer": Uuid::from_u128(0x10c),
-            "expected_digest": "2222222222222222222222222222222222222222222222222222222222222222",
-            "issued_at_ms": 29,
-            "expires_at_ms": 31
-        }
-    })
-    .to_string()
-}
-
 const WORKSPACE: Uuid = Uuid::from_u128(0x50);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -846,7 +796,7 @@ async fn admitted_command_missing_deadline_result_maps_to_unknown_outcome()
     )
     .await?;
     // The command was admitted; the stalled reply after the deadline proves
-    // nothing about execution, so the outcome is unknown, never "not run".
+    // nothing about the command, so the outcome is unknown, never "not run".
     assert_eq!(status, 202);
     let reply: serde_json::Value = serde_json::from_str(body_of(&response).as_str())?;
     assert_eq!(reply["ok"], false);
@@ -931,25 +881,26 @@ async fn assert_mutation_readback(
         adapter_live_handles()?,
     );
     let address = serve(state.clone()).await?;
-    let body = envelope_body("execution.begin", &execution_begin_payload());
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/execution.begin",
-        Some(SECRET),
-        Some(&body),
-    )
-    .await?;
-    assert_eq!(status, 202);
-    let reply: serde_json::Value = serde_json::from_str(body_of(&response).as_str())?;
-    assert_eq!(reply["error"]["code"], "UNKNOWN_OUTCOME");
-    assert_eq!(reply["error"]["readback"]["kind"], "execution");
-    assert_eq!(
-        reply["error"]["readback"]["execution_id"],
-        serde_json::json!(Uuid::from_u128(0x109))
-    );
-    let execution: serde_json::Value = serde_json::from_str(&execution_begin_payload())?;
-    let authority = &execution["authority"];
+    let authority = &serde_json::json!({
+        "scope": {
+            "workspace_id": Uuid::from_u128(0x101),
+            "workspace_revision": 7,
+            "locator": {
+                "location_id": Uuid::from_u128(0x102),
+                "expected_revision": 3,
+                "relative_root": "."
+            }
+        },
+        "activity": {
+            "activity_id": Uuid::from_u128(0x103),
+            "runtime_instance_id": Uuid::from_u128(0x104),
+        },
+        "actor": {
+            "session_id": Uuid::from_u128(0x105),
+            "principal": { "kind": "trusted_stdio" },
+            "agent_id": Uuid::from_u128(0x106),
+        },
+    });
     assert_activity_close_readback(address, authority).await?;
     let lease_id = Uuid::from_u128(0x201);
     let payload = serde_json::json!({
@@ -980,7 +931,6 @@ async fn assert_mutation_readback(
         reply["error"]["readback"]["writer_lease_id"],
         serde_json::json!(lease_id)
     );
-    assert!(reply["error"]["readback"].get("execution_id").is_none());
     assert_planning_readback(address, authority).await?;
     let shutdown = state.shutdown(Duration::from_millis(100)).await;
     assert!(shutdown.is_successful());
@@ -1080,132 +1030,6 @@ async fn assert_planning_readback(
     assert_eq!(hint["activity_id"], authority["activity"]["activity_id"]);
     assert_eq!(hint["draft_digest"].as_str().map(str::len), Some(64));
     assert_eq!(reply["error"]["retryable"], false);
-    Ok(())
-}
-
-/// Cancellation is a control instruction: while the command bridge is fully
-/// saturated (and rejects ordinary commands with a typed capacity error), an
-/// execution.cancel must still reach the execution coordinator through the
-/// dedicated fast lane.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[allow(
-    clippy::too_many_lines,
-    reason = "One linear saturation/bypass proof keeps the assertion order reviewable."
-)]
-async fn execution_cancel_takes_the_fast_lane_when_the_bridge_is_saturated()
--> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!(
-        "heterarchy-forge-cancel-fast-lane-{}",
-        Uuid::now_v7()
-    ));
-    std::fs::create_dir_all(&root)?;
-    let registry = forge_persistence::GlobalRegistry::open(root.join("registry.sqlite3"))?;
-    let (control_client, mut control_worker) =
-        forge_control::ForgeControlWorker::start(forge_control::ForgeControl::for_test(registry))?;
-    let mut execution = forge_control::ForgeExecutionCoordinator::start(control_client.clone(), 2)?;
-
-    let executor = fake_executor(1, QueueBehavior::Stall);
-    let state = AppState::new(
-        config(0)?,
-        Arc::clone(&executor) as Arc<dyn CommandExecutor>,
-        forge_backend::http::LiveRuntimeHandles {
-            probe: Arc::new(control_client),
-            execution_fast_lane: Arc::new(execution.client()),
-            runtime_instance: Uuid::now_v7(),
-        },
-    );
-    let address = serve(state.clone()).await?;
-
-    // Saturate the single bridge slot with a stalled command.
-    let stalled = tokio::spawn(async move {
-        http_request(
-            address,
-            "POST",
-            "/api/v1/commands/location.list",
-            Some(SECRET),
-            Some(&envelope_body("location.list", "{}")),
-        )
-        .await
-        .map_err(|error| error.to_string())
-    });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/location.list",
-        Some(SECRET),
-        Some(&envelope_body("location.list", "{}")),
-    )
-    .await?;
-    assert_eq!(status, 503, "the saturated bridge must reject: {response}");
-    assert_error_code(&response, ErrorCode::CapacityExceeded)?;
-
-    // The cancel bypasses the bridge and reaches the coordinator; the
-    // unknown session surfaces as a typed control failure, never as the
-    // bridge's capacity rejection.
-    let cancel_payload = serde_json::json!({
-        "scope": {
-            "workspace_id": WORKSPACE,
-            "workspace_revision": 1,
-            "locator": {
-                "location_id": Uuid::from_u128(1),
-                "expected_revision": 1,
-                "relative_root": "."
-            }
-        },
-        "activity": {
-            "activity_id": Uuid::from_u128(2),
-            "runtime_instance_id": Uuid::from_u128(3),
-            "observed_at_ms": 1
-        },
-        "actor": {
-            "session_id": Uuid::from_u128(4),
-            "principal": {"kind": "trusted_stdio"},
-            "workspace_id": WORKSPACE,
-            "agent_id": Uuid::from_u128(5),
-            "expected_revision": 1
-        },
-        "goal_id": Uuid::from_u128(6),
-        "expected_goal_revision": 1,
-        "expected_dag_revision": 1,
-        "node_id": Uuid::from_u128(7),
-        "expected_node_revision": 1,
-        "command_id": "cancel-fast-lane-proof",
-        "execution_id": Uuid::from_u128(8)
-    });
-    let (status, response) = http_request(
-        address,
-        "POST",
-        "/api/v1/commands/execution.cancel",
-        Some(SECRET),
-        Some(&envelope_body(
-            "execution.cancel",
-            &cancel_payload.to_string(),
-        )),
-    )
-    .await?;
-    assert_ne!(
-        status, 503,
-        "the cancel fast lane must bypass the saturated bridge: {response}"
-    );
-    let cancel_reply: serde_json::Value = serde_json::from_str(body_of(&response).as_str())?;
-    assert_ne!(
-        cancel_reply["error"]["code"].as_str().unwrap_or_default(),
-        "CAPACITY_EXCEEDED"
-    );
-
-    // Release the stalled command, then drain every owner.
-    drop(executor);
-    let (stalled_status, _) = stalled
-        .await
-        .map_err(|_| "stalled request task panicked")?
-        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
-    assert_eq!(stalled_status, 202);
-    let shutdown = state.shutdown(Duration::from_secs(5)).await;
-    assert!(shutdown.is_successful(), "backend shutdown incomplete");
-    let _execution_report = execution.shutdown()?;
-    control_worker.shutdown()?;
-    std::fs::remove_dir_all(root)?;
     Ok(())
 }
 

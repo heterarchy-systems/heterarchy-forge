@@ -1,19 +1,11 @@
-//! Pure workspace scope, activity attribution, and sandbox marker constants.
+//! Pure workspace scope.
 
-use forge_domain::{
-    ActivityId, RuntimeInstanceId, TimestampMillis, WorkspaceId, WorkspaceRevision,
-};
+use forge_domain::{WorkspaceId, WorkspaceRevision};
 
 use crate::locator::WorkspaceLocator;
 
 /// Maximum number of catalog entries emitted by one control request.
 pub const MAX_WORKSPACE_CATALOG_ENTRIES: usize = 256;
-
-/// Environment marker injected into Rust CI sandbox child processes.
-pub const RUST_CI_SANDBOX_MARKER_ENV: &str = "HETERARCHY_FORGE_RUST_CI_SANDBOX";
-
-/// Versioned value for [`RUST_CI_SANDBOX_MARKER_ENV`].
-pub const RUST_CI_SANDBOX_MARKER_VALUE: &str = "v1";
 
 /// A durable Workspace authority identity bound to a fresh relative locator.
 ///
@@ -58,12 +50,4 @@ impl ResolvedWorkspaceScope {
     pub const fn locator(&self) -> &WorkspaceLocator {
         &self.locator
     }
-}
-
-/// Live Activity attribution required for one file request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FileActivityScope {
-    pub activity_id: ActivityId,
-    pub runtime_instance_id: RuntimeInstanceId,
-    pub observed_at: TimestampMillis,
 }

@@ -16,9 +16,8 @@ use thiserror::Error;
 #[derive(Debug)]
 pub struct ServeFence {
     path: PathBuf,
-    /// The locked descriptor itself is the fence: dropping it releases the
-    /// advisory lock, so it must stay owned for the process lifetime.
-    #[allow(dead_code)]
+    /// The locked descriptor itself is the fence, so it must stay owned for
+    /// the process lifetime.
     descriptor: OwnedFd,
 }
 
@@ -64,6 +63,14 @@ impl ServeFence {
 
     pub const fn path(&self) -> &PathBuf {
         &self.path
+    }
+}
+
+impl Drop for ServeFence {
+    fn drop(&mut self) {
+        // A child spawned concurrently holds a copy of the descriptor until its
+        // exec, and closing ours would leave the lock with that copy.
+        let _ = flock(&self.descriptor, FlockOperation::Unlock);
     }
 }
 
@@ -117,6 +124,26 @@ mod tests {
         );
         drop(second);
 
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn drop_releases_the_fence_while_a_copied_descriptor_is_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "heterarchy-forge-serve-fence-copy-{}",
+            uuid::Uuid::now_v7()
+        ));
+        fs::create_dir_all(&root)?;
+        let registry = root.join("registry.sqlite3");
+
+        let fence = ServeFence::acquire(&registry)?;
+        let copy = fence.descriptor.try_clone()?;
+        drop(fence);
+        drop(ServeFence::acquire(&registry)?);
+
+        drop(copy);
         fs::remove_dir_all(&root)?;
         Ok(())
     }

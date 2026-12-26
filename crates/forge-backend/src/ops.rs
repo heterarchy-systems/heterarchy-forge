@@ -10,13 +10,11 @@ use uuid::Uuid;
 use forge_control::{
     DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
     DagNodeCompletionReceiptRefsListCurrentRequest, DagNodeSealCandidateRequest,
-    DagNodeStartRequest, DagSettleRequest, ForgeControlClient, ProjectCommandListRequest,
-    ResolvedWorkspaceScope,
+    DagNodeStartRequest, DagSettleRequest, ForgeControlClient, ResolvedWorkspaceScope,
 };
 use forge_domain::{
-    ActivityId, DagNodeId, DagNodeRevision, DagRevisionNumber, ExecutionGrantRevision, ExecutionId,
-    ExecutionRequestDigest, ForgeBackendId, GoalId, GoalRevision, OrchestrationIssuerId,
-    RuntimeInstanceId, TimestampMillis,
+    ActivityId, DagNodeId, DagNodeRevision, DagRevisionNumber, ForgeBackendId, GoalId,
+    GoalRevision, OrchestrationIssuerId, TimestampMillis,
 };
 
 use crate::error::ForgeError;
@@ -35,7 +33,6 @@ pub mod activity_lifecycle;
 mod activity_projection;
 pub mod agent_operations_migration;
 pub mod agents;
-mod approval;
 mod assignment_offer_seal;
 mod assignments;
 pub mod binding_lifecycle;
@@ -48,10 +45,7 @@ pub mod dag_run;
 mod diff_inventory;
 mod diff_read;
 pub mod effect_facts;
-pub mod execution;
-pub mod execution_evidence;
-pub mod execution_observation;
-pub mod execution_wait;
+mod execution_observation;
 pub mod goal_list;
 mod goals;
 pub mod lease;
@@ -66,8 +60,8 @@ mod registry;
 mod workspace_catalog;
 
 pub use forge_wire::ops::{
-    ActivityDto, CommandOp, LocatorDto, PrincipalDto, ScopeDto, SessionActorDto, encode_hex,
-    encode_principal, encode_principal_json,
+    CommandOp, LocatorDto, PrincipalDto, ScopeDto, SessionActorDto, encode_hex, encode_principal,
+    encode_principal_json,
 };
 pub use forge_wire::parse_agent_assignment_mutate_payload;
 
@@ -201,46 +195,6 @@ pub enum Command {
         request_id: Uuid,
         request: Box<dag_run::DagRunCommand>,
     },
-    CommandList {
-        request_id: Uuid,
-        request: ProjectCommandListRequest,
-    },
-    ExecutionBegin {
-        request_id: Uuid,
-        request: Box<execution::ExecutionBeginCommand>,
-        execution_id: ExecutionId,
-    },
-    ExecutionCancel {
-        request_id: Uuid,
-        request: Box<execution::ExecutionCancelCommand>,
-        execution_id: ExecutionId,
-    },
-    ExecutionRead {
-        request_id: Uuid,
-        request: Box<execution::ExecutionReadCommand>,
-        execution_id: ExecutionId,
-        after_sequence: u64,
-        max_bytes: u64,
-        max_events: usize,
-    },
-    ExecutionOutput {
-        request_id: Uuid,
-        request: Box<execution::ExecutionReadCommand>,
-        execution_id: ExecutionId,
-        after_sequence: u64,
-        max_bytes: u64,
-        max_events: usize,
-    },
-    ExecutionGet {
-        request_id: Uuid,
-        request: Box<execution_evidence::ExecutionGetCommand>,
-        execution_id: ExecutionId,
-    },
-    ExecutionWait {
-        request_id: Uuid,
-        request: Box<execution_wait::ExecutionWaitCommand>,
-        execution_id: ExecutionId,
-    },
     DiffRead {
         request_id: Uuid,
         scope: ResolvedWorkspaceScope,
@@ -300,18 +254,6 @@ pub enum Command {
         request_id: Uuid,
         scope: ResolvedWorkspaceScope,
     },
-    VerificationProjection {
-        request_id: Uuid,
-        scope: ResolvedWorkspaceScope,
-    },
-    ExecutionInventory {
-        request_id: Uuid,
-        command: Box<execution_observation::InventoryCommand>,
-    },
-    ExecutionObserve {
-        request_id: Uuid,
-        command: Box<execution_observation::ObserveCommand>,
-    },
     ActivityBootstrap {
         request_id: Uuid,
         scope: ResolvedWorkspaceScope,
@@ -319,23 +261,6 @@ pub enum Command {
         runtime_instance_id: forge_domain::RuntimeInstanceId,
         observed_at: TimestampMillis,
         lease_until: TimestampMillis,
-    },
-    ApprovalGet {
-        request_id: Uuid,
-        scope: ResolvedWorkspaceScope,
-        approval_id: forge_domain::ApprovalRequestId,
-    },
-    ApprovalApproveOnce {
-        request_id: Uuid,
-        request: Box<forge_control::ApprovalOnceRequest>,
-    },
-    ApprovalReject {
-        request_id: Uuid,
-        request: Box<forge_control::ApprovalDecisionRequest>,
-    },
-    ApprovalPending {
-        request_id: Uuid,
-        scope: ResolvedWorkspaceScope,
     },
     DiffList {
         request_id: Uuid,
@@ -351,10 +276,6 @@ pub enum Command {
         request_id: Uuid,
         scope: ResolvedWorkspaceScope,
         diff_id: forge_domain::DiffId,
-    },
-    DiffArtifactDoctor {
-        request_id: Uuid,
-        scope: ResolvedWorkspaceScope,
     },
     WriterLeaseRecoveryRelease {
         request_id: Uuid,
@@ -426,10 +347,6 @@ pub enum Command {
         request_id: Uuid,
         request: Box<forge_control::AgentAssignmentListRequest>,
     },
-    CommandSubmit {
-        request_id: Uuid,
-        request: Box<execution::ExecutionSubmissionCommand>,
-    },
 }
 
 impl Command {
@@ -473,13 +390,6 @@ impl Command {
             | Self::DagNodeReceiptRefsListCurrent { request_id, .. }
             | Self::DagSettle { request_id, .. }
             | Self::DagRun { request_id, .. }
-            | Self::CommandList { request_id, .. }
-            | Self::ExecutionBegin { request_id, .. }
-            | Self::ExecutionCancel { request_id, .. }
-            | Self::ExecutionRead { request_id, .. }
-            | Self::ExecutionOutput { request_id, .. }
-            | Self::ExecutionGet { request_id, .. }
-            | Self::ExecutionWait { request_id, .. }
             | Self::DiffRead { request_id, .. }
             | Self::WriterLeaseAcquire { request_id, .. }
             | Self::WriterLeaseRenew { request_id, .. }
@@ -494,18 +404,10 @@ impl Command {
             | Self::LocationRegister { request_id, .. }
             | Self::LocationState { request_id, .. }
             | Self::WorkspaceDoctor { request_id, .. }
-            | Self::VerificationProjection { request_id, .. }
-            | Self::ExecutionInventory { request_id, .. }
-            | Self::ExecutionObserve { request_id, .. }
             | Self::ActivityBootstrap { request_id, .. }
-            | Self::ApprovalGet { request_id, .. }
-            | Self::ApprovalApproveOnce { request_id, .. }
-            | Self::ApprovalReject { request_id, .. }
-            | Self::ApprovalPending { request_id, .. }
             | Self::DiffList { request_id, .. }
             | Self::DiffInventory { request_id, .. }
             | Self::DiffDoctor { request_id, .. }
-            | Self::DiffArtifactDoctor { request_id, .. }
             | Self::WriterLeaseRecoveryRelease { request_id, .. }
             | Self::ActivitySuccessorCreate { request_id, .. }
             | Self::ActivitySuccessorGet { request_id, .. }
@@ -520,26 +422,11 @@ impl Command {
             | Self::AgentPublishWork { request_id, .. }
             | Self::AgentAssignmentMutate { request_id, .. }
             | Self::AgentAssignmentGet { request_id, .. }
-            | Self::AgentAssignmentList { request_id, .. }
-            | Self::CommandSubmit { request_id, .. } => *request_id,
-        }
-    }
-
-    /// The durable operation/readback identity when the command carries one.
-    pub const fn execution_id(&self) -> Option<ExecutionId> {
-        match self {
-            Self::ExecutionBegin { execution_id, .. }
-            | Self::ExecutionCancel { execution_id, .. }
-            | Self::ExecutionRead { execution_id, .. }
-            | Self::ExecutionGet { execution_id, .. }
-            | Self::ExecutionWait { execution_id, .. }
-            | Self::ExecutionOutput { execution_id, .. } => Some(*execution_id),
-            _ => None,
+            | Self::AgentAssignmentList { request_id, .. } => *request_id,
         }
     }
 
     /// Durable identity retained from this validated request across a lost reply.
-    #[allow(clippy::too_many_lines)]
     pub fn readback_hint(&self) -> Option<crate::error::ReadbackHint> {
         if let Self::LocationState { request, .. } = self {
             return Some(registry::location_state_readback_hint(request));
@@ -562,24 +449,6 @@ impl Command {
                 *activity_id,
                 *runtime_instance_id,
             ));
-        }
-        let approval_readback = match self {
-            Self::ApprovalApproveOnce { request, .. } => {
-                Some(crate::error::ReadbackHint::approval(
-                    request.scope.workspace_id().into_uuid(),
-                    request.approval_id.into_uuid(),
-                    Some(request.grant_id.into_uuid()),
-                ))
-            }
-            Self::ApprovalReject { request, .. } => Some(crate::error::ReadbackHint::approval(
-                request.scope.workspace_id().into_uuid(),
-                request.approval_id.into_uuid(),
-                None,
-            )),
-            _ => None,
-        };
-        if approval_readback.is_some() {
-            return approval_readback;
         }
         if let Self::BindingLifecycle { request, .. } = self {
             return binding_lifecycle::readback_hint(request);
@@ -634,13 +503,9 @@ impl Command {
                 writer_lease_id: id.into_uuid(),
             });
         }
-        self.execution_id()
-            .map(|id| crate::error::ReadbackHint::Execution {
-                execution_id: id.into_uuid(),
-            })
+        None
     }
 
-    #[allow(clippy::too_many_lines)]
     pub const fn op(&self) -> CommandOp {
         match self {
             Self::LocationRemoval { request, .. } => request.op(),
@@ -675,13 +540,6 @@ impl Command {
             Self::DagNodeReceiptRefsListCurrent { .. } => CommandOp::DagNodeReceiptRefsListCurrent,
             Self::DagSettle { .. } => CommandOp::DagSettle,
             Self::DagRun { request, .. } => request.op(),
-            Self::CommandList { .. } => CommandOp::CommandList,
-            Self::ExecutionBegin { .. } => CommandOp::ExecutionBegin,
-            Self::ExecutionCancel { .. } => CommandOp::ExecutionCancel,
-            Self::ExecutionRead { .. } => CommandOp::ExecutionRead,
-            Self::ExecutionOutput { .. } => CommandOp::ExecutionOutput,
-            Self::ExecutionWait { .. } => CommandOp::ExecutionWait,
-            Self::ExecutionGet { .. } => CommandOp::ExecutionGet,
             Self::DiffRead { .. } => CommandOp::DiffRead,
             Self::WriterLeaseAcquire { .. } => CommandOp::WriterLeaseAcquire,
             Self::WriterLeaseRenew { .. } => CommandOp::WriterLeaseRenew,
@@ -705,18 +563,10 @@ impl Command {
             Self::LocationRegister { .. } => CommandOp::LocationRegister,
             Self::LocationState { .. } => CommandOp::LocationState,
             Self::WorkspaceDoctor { .. } => CommandOp::WorkspaceDoctor,
-            Self::VerificationProjection { .. } => CommandOp::VerificationProjection,
-            Self::ExecutionInventory { .. } => CommandOp::ExecutionInventory,
-            Self::ExecutionObserve { .. } => CommandOp::ExecutionObserve,
             Self::ActivityBootstrap { .. } => CommandOp::ActivityBootstrap,
-            Self::ApprovalGet { .. } => CommandOp::ApprovalGet,
-            Self::ApprovalApproveOnce { .. } => CommandOp::ApprovalApproveOnce,
-            Self::ApprovalReject { .. } => CommandOp::ApprovalReject,
-            Self::ApprovalPending { .. } => CommandOp::ApprovalPending,
             Self::DiffList { .. } => CommandOp::DiffList,
             Self::DiffInventory { .. } => CommandOp::DiffInventory,
             Self::DiffDoctor { .. } => CommandOp::DiffDoctor,
-            Self::DiffArtifactDoctor { .. } => CommandOp::DiffArtifactDoctor,
             Self::WriterLeaseRecoveryRelease { .. } => CommandOp::WriterLeaseRecoveryRelease,
             Self::ActivitySuccessorCreate { .. } => CommandOp::ActivitySuccessorCreate,
             Self::ActivitySuccessorGet { .. } => CommandOp::ActivitySuccessorGet,
@@ -732,7 +582,6 @@ impl Command {
             Self::AgentAssignmentMutate { .. } => CommandOp::AgentAssignmentMutate,
             Self::AgentAssignmentGet { .. } => CommandOp::AgentAssignmentGet,
             Self::AgentAssignmentList { .. } => CommandOp::AgentAssignmentList,
-            Self::CommandSubmit { .. } => CommandOp::CommandSubmit,
         }
     }
 }
@@ -867,13 +716,6 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
             request_id,
             request: Box::new(dag_run::parse(op, payload)?),
         }),
-        CommandOp::CommandList => parse_command_list(request_id, payload),
-        CommandOp::ExecutionBegin
-        | CommandOp::ExecutionCancel
-        | CommandOp::ExecutionRead
-        | CommandOp::ExecutionOutput
-        | CommandOp::ExecutionGet
-        | CommandOp::ExecutionWait => parse_execution_command(op, request_id, payload),
         CommandOp::DiffRead => diff_read::parse_diff_read(request_id, payload),
         CommandOp::WriterLeaseAcquire
         | CommandOp::WriterLeaseRenew
@@ -889,30 +731,12 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
             request: Box::new(registry::parse_location_state_payload(payload)?),
         }),
         CommandOp::WorkspaceDoctor => registry::parse_workspace_doctor(request_id, payload),
-        CommandOp::VerificationProjection => {
-            registry::parse_verification_projection(request_id, payload)
-        }
-        CommandOp::ExecutionInventory => Ok(Command::ExecutionInventory {
-            request_id,
-            command: Box::new(execution_observation::parse_inventory(payload)?),
-        }),
-        CommandOp::ExecutionObserve => Ok(Command::ExecutionObserve {
-            request_id,
-            command: Box::new(execution_observation::parse_observe(payload)?),
-        }),
         CommandOp::ActivityBootstrap => {
             observability::parse_activity_bootstrap(request_id, payload)
         }
-        CommandOp::ApprovalGet => observability::parse_approval_get(request_id, payload),
-        CommandOp::ApprovalApproveOnce => approval::parse_approve_once(request_id, payload),
-        CommandOp::ApprovalReject => approval::parse_reject(request_id, payload),
-        CommandOp::ApprovalPending => observability::parse_approval_pending(request_id, payload),
         CommandOp::DiffList => observability::parse_diff_list(request_id, payload),
         CommandOp::DiffInventory => diff_inventory::parse(request_id, payload),
         CommandOp::DiffDoctor => observability::parse_diff_doctor(request_id, payload),
-        CommandOp::DiffArtifactDoctor => {
-            observability::parse_diff_artifact_doctor(request_id, payload)
-        }
         CommandOp::WriterLeaseRecoveryRelease => Ok(Command::WriterLeaseRecoveryRelease {
             request_id,
             request: Box::new(lease::parse_recovery_release(payload)?),
@@ -953,13 +777,6 @@ pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &serde_json::Valu
         CommandOp::AgentAssignmentList => {
             assignments::parse_agent_assignment_list(request_id, payload)
         }
-        CommandOp::CommandSubmit => Ok(Command::CommandSubmit {
-            request_id,
-            request: Box::new(execution::parse_submission(
-                payload,
-                execution::SubmissionKind::SealedProjectCommand,
-            )?),
-        }),
     }
 }
 
@@ -989,36 +806,6 @@ fn parse_writer_lease_command(
             request_id,
             request: Box::new(lease::parse_list(payload)?),
         }),
-        _ => Err(ForgeError::internal()),
-    }
-}
-
-fn parse_execution_command(
-    op: CommandOp,
-    request_id: Uuid,
-    payload: &serde_json::Value,
-) -> ParseResult {
-    match op {
-        CommandOp::ExecutionBegin => parse_execution_begin(request_id, payload),
-        CommandOp::ExecutionCancel => parse_execution_cancel(request_id, payload),
-        CommandOp::ExecutionRead => parse_execution_read(request_id, payload),
-        CommandOp::ExecutionOutput => parse_execution_output(request_id, payload),
-        CommandOp::ExecutionGet => {
-            let request = execution_evidence::parse(payload)?;
-            Ok(Command::ExecutionGet {
-                request_id,
-                execution_id: request.execution_id(),
-                request: Box::new(request),
-            })
-        }
-        CommandOp::ExecutionWait => {
-            let request = execution_wait::parse(payload)?;
-            Ok(Command::ExecutionWait {
-                request_id,
-                execution_id: request.execution_id(),
-                request: Box::new(request),
-            })
-        }
         _ => Err(ForgeError::internal()),
     }
 }
@@ -1076,69 +863,6 @@ fn parse_goal_review(request_id: Uuid, payload: &serde_json::Value) -> ParseResu
     })
 }
 
-fn parse_command_list(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-        activity: ActivityDto,
-    }
-    let body: Body = parse_body(payload, "command.list payload is invalid")?;
-    Ok(Command::CommandList {
-        request_id,
-        request: ProjectCommandListRequest {
-            scope: decode_scope(&body.scope)?,
-            activity: decode_file_activity(&body.activity)?,
-        },
-    })
-}
-
-fn parse_execution_begin(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    let request = execution::parse_begin(payload)?;
-    let execution_id = request.authority.execution_id;
-    Ok(Command::ExecutionBegin {
-        request_id,
-        request: Box::new(request),
-        execution_id,
-    })
-}
-
-fn parse_execution_read(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    let request = execution::parse_read(payload)?;
-    let execution_id = request.authority.execution_id;
-    Ok(Command::ExecutionRead {
-        request_id,
-        after_sequence: request.after_sequence,
-        max_bytes: request.max_bytes,
-        max_events: request.max_events,
-        request: Box::new(request),
-        execution_id,
-    })
-}
-
-fn parse_execution_cancel(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    let request = execution::parse_cancel(payload)?;
-    let execution_id = request.authority.execution_id;
-    Ok(Command::ExecutionCancel {
-        request_id,
-        request: Box::new(request),
-        execution_id,
-    })
-}
-
-fn parse_execution_output(request_id: Uuid, payload: &serde_json::Value) -> ParseResult {
-    let request = execution::parse_output(payload)?;
-    let execution_id = request.authority.execution_id;
-    Ok(Command::ExecutionOutput {
-        request_id,
-        after_sequence: request.after_sequence,
-        max_bytes: request.max_bytes,
-        max_events: request.max_events,
-        request: Box::new(request),
-        execution_id,
-    })
-}
-
 pub(super) fn parse_body<T: for<'de> Deserialize<'de>>(
     payload: &serde_json::Value,
     message: &'static str,
@@ -1182,13 +906,9 @@ fn require_payload_bound(
 
 /// The synchronous dispatch table: one command -> one forge-control client
 /// call, projected into a bounded JSON result. Runs on bridge worker threads.
-/// Client-side execution dependencies threaded through the bridge workers.
 #[derive(Debug, Clone)]
 pub struct BridgeClients {
     pub control: ForgeControlClient,
-    pub execution: forge_control::ForgeExecutionCoordinatorClient,
-    pub approval: forge_control::ForgeApprovalCoordinatorClient,
-    pub runtime_instance_id: RuntimeInstanceId,
     pub backend_id: ForgeBackendId,
     pub issuer: OrchestrationIssuerId,
     pub destination_id: Uuid,
@@ -1224,77 +944,52 @@ pub(crate) fn execute_on_activity_lease(
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "The dispatch table is one reviewed seam over the closed command family."
+)]
 pub fn execute_on_bridge(
     clients: &BridgeClients,
-    command: &Command,
+    command: Command,
 ) -> Result<serde_json::Value, ForgeError> {
     let BridgeClients {
         control: client,
-        execution,
-        approval,
-        runtime_instance_id,
         backend_id,
         issuer,
         destination_id,
     } = clients;
-    execute_on_bridge_inner(
-        client,
-        execution,
-        approval,
-        *runtime_instance_id,
-        *backend_id,
-        *issuer,
-        *destination_id,
-        command,
-    )
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "The dispatch table is one reviewed seam over the closed command family."
-)]
-fn execute_on_bridge_inner(
-    client: &ForgeControlClient,
-    execution: &forge_control::ForgeExecutionCoordinatorClient,
-    approval: &forge_control::ForgeApprovalCoordinatorClient,
-    runtime_instance_id: RuntimeInstanceId,
-    backend_id: ForgeBackendId,
-    issuer: OrchestrationIssuerId,
-    destination_id: Uuid,
-    command: &Command,
-) -> Result<serde_json::Value, ForgeError> {
+    let (backend_id, issuer, destination_id) = (*backend_id, *issuer, *destination_id);
     match command {
-        Command::LocationRemoval { request, .. } => location_removal::execute(client, request),
+        Command::LocationRemoval { request, .. } => location_removal::execute(client, &request),
         Command::ActivityLeases { .. }
         | Command::ActivityLifecycle { .. }
         | Command::ActivityBootstrap { .. } => Err(ForgeError::invalid_input(
             "Activity lease commands require the dedicated lane",
         )),
         Command::BindingLifecycle { request, .. } => {
-            binding_lifecycle::execute(client, issuer, destination_id, request)
+            binding_lifecycle::execute(client, issuer, destination_id, *request)
         }
         Command::BindingRejection { request, .. } => {
-            binding_rejection::execute(client, issuer, destination_id, request)
+            binding_rejection::execute(client, issuer, destination_id, &request)
         }
         Command::AgentOperationsMigration { request, .. } => {
-            agent_operations_migration::execute(client, backend_id, destination_id, request)
+            agent_operations_migration::execute(client, backend_id, destination_id, &request)
         }
-        Command::GoalList { request, .. } => goal_list::execute_list(client, request),
+        Command::GoalList { request, .. } => goal_list::execute_list(client, *request),
         Command::EffectFactOutbox { request, .. } => {
-            effect_facts::execute(client, backend_id, destination_id, request)
+            effect_facts::execute(client, backend_id, destination_id, *request)
         }
         Command::LocationList { .. } => workspace_catalog::execute_location_list(client),
         Command::ActivityList { request, .. } => {
-            activity_projection::execute_activity_list(client, request)
+            activity_projection::execute_activity_list(client, *request)
         }
         Command::WorkspaceInventory {
             location_id,
             expected_revision,
             ..
-        } => registry::execute_workspace_inventory(client, *location_id, *expected_revision),
+        } => registry::execute_workspace_inventory(client, location_id, expected_revision),
         Command::WorkspaceRegister { request, .. } => {
-            registry::execute_workspace_register(client, request)
+            registry::execute_workspace_register(client, *request)
         }
         Command::WorkspaceRegistrationProbe { locator, .. } => {
             registry::execute_workspace_registration_probe(client, locator)
@@ -1303,14 +998,12 @@ fn execute_on_bridge_inner(
             location_id,
             expected_revision,
             ..
-        } => workspace_catalog::execute_workspace_list(client, *location_id, *expected_revision),
+        } => workspace_catalog::execute_workspace_list(client, location_id, expected_revision),
         Command::WorkspaceDiscover {
             location_id,
             expected_revision,
             ..
-        } => {
-            workspace_catalog::execute_workspace_discover(client, *location_id, *expected_revision)
-        }
+        } => workspace_catalog::execute_workspace_discover(client, location_id, expected_revision),
         Command::WorkspaceResolve {
             location_id,
             expected_revision,
@@ -1318,27 +1011,27 @@ fn execute_on_bridge_inner(
             ..
         } => workspace_catalog::execute_workspace_resolve(
             client,
-            *location_id,
-            *expected_revision,
-            relative_root,
+            location_id,
+            expected_revision,
+            &relative_root,
         ),
         Command::GoalRead {
             scope,
             activity_id,
             goal_id,
             ..
-        } => execute_goal_read(client, scope, *activity_id, *goal_id),
+        } => execute_goal_read(client, scope, activity_id, goal_id),
         Command::DagReadCurrent { scope, goal_id, .. } => {
-            dag_nodes::execute_dag_read(client, scope, *goal_id)
+            dag_nodes::execute_dag_read(client, scope, goal_id)
         }
         Command::NodeAssignmentRead {
             scope, node_scope, ..
-        } => dag_nodes::execute_node_assignment_read(client, scope, *node_scope),
+        } => dag_nodes::execute_node_assignment_read(client, scope, node_scope),
         Command::AgentAssignmentOfferSeal { request, .. } => {
-            assignment_offer_seal::execute_seal(client, request)
+            assignment_offer_seal::execute_seal(client, &request)
         }
         Command::AgentAssignmentOfferSealGet { request, .. } => {
-            assignment_offer_seal::execute_get(client, request)
+            assignment_offer_seal::execute_get(client, &request)
         }
         Command::NodeStart { request, .. } => dag_nodes::execute_node_start(client, request),
         Command::NodeSealCandidate { request, .. } => {
@@ -1351,81 +1044,49 @@ fn execute_on_bridge_inner(
             dag_revision,
             node_id,
             ..
-        } => dag_nodes::execute_node_workspace(client, scope, *goal_id, *dag_revision, *node_id),
-        Command::DagNodeReceiptGet { request, .. } => dag_node_receipt::execute(client, request),
+        } => dag_nodes::execute_node_workspace(client, scope, goal_id, dag_revision, node_id),
+        Command::DagNodeReceiptGet { request, .. } => dag_node_receipt::execute(client, &request),
         Command::DagNodeReceiptRefsListCurrent { request, .. } => {
             dag_node_receipt_refs::execute(client, request)
         }
         Command::DagSettle { request, .. } => dag_nodes::execute_dag_settle(client, request),
-        Command::DagRun { request, .. } => dag_run::execute(client, request),
-        Command::CommandList { request, .. } => execute_command_list(client, request),
-        Command::ExecutionBegin { request, .. } => {
-            execution::execute_begin(client, approval, backend_id, issuer, request)
-        }
-        Command::ExecutionCancel { request, .. } => execution::execute_cancel(execution, request),
-        Command::ExecutionRead { request, .. } | Command::ExecutionOutput { request, .. } => {
-            execution::execute_read(client, request)
-        }
-        Command::ExecutionGet { request, .. } => execution_evidence::execute_get(client, request),
-        Command::ExecutionWait { .. } => Err(ForgeError::invalid_input(
-            "execution.wait requires async admission",
-        )),
+        Command::DagRun { request, .. } => dag_run::execute(client, *request),
         Command::DiffRead { scope, diff_id, .. } => {
-            diff_read::execute_diff_read(client, scope, *diff_id)
+            diff_read::execute_diff_read(client, scope, diff_id)
         }
-        Command::WriterLeaseAcquire { request, .. } => lease::execute_acquire(client, request),
-        Command::WriterLeaseRenew { request, .. } => lease::execute_renew(client, request),
-        Command::WriterLeaseRelease { request, .. } => lease::execute_release(client, request),
-        Command::WriterLeaseGet { request, .. } => lease::execute_get(client, request),
-        Command::WriterLeaseList { request, .. } => lease::execute_list(client, request),
-        Command::GoalMutation { request, .. } => goals::execute_mutation(client, request),
-        Command::GoalMutationReadback { request, .. } => goals::execute_readback(client, request),
+        Command::WriterLeaseAcquire { request, .. } => lease::execute_acquire(client, *request),
+        Command::WriterLeaseRenew { request, .. } => lease::execute_renew(client, *request),
+        Command::WriterLeaseRelease { request, .. } => lease::execute_release(client, *request),
+        Command::WriterLeaseGet { request, .. } => lease::execute_get(client, *request),
+        Command::WriterLeaseList { request, .. } => lease::execute_list(client, *request),
+        Command::GoalMutation { request, .. } => goals::execute_mutation(client, *request),
+        Command::GoalMutationReadback { request, .. } => goals::execute_readback(client, *request),
         Command::GoalReview {
             scope,
             activity_id,
             goal_id,
             ..
-        } => goals::execute_review(client, scope, *activity_id, *goal_id),
-        Command::DagPlanCommit { request, .. } => dag_plan::execute_commit(client, request),
-        Command::DagPlanReadback { request, .. } => dag_plan::execute_readback(client, request),
+        } => goals::execute_review(client, scope, activity_id, goal_id),
+        Command::DagPlanCommit { request, .. } => dag_plan::execute_commit(client, *request),
+        Command::DagPlanReadback { request, .. } => dag_plan::execute_readback(client, &request),
         Command::LocationRegister { request, .. } => {
-            registry::execute_location_register(client, request)
+            registry::execute_location_register(client, *request)
         }
-        Command::LocationState { request, .. } => registry::execute_location_state(client, request),
+        Command::LocationState { request, .. } => {
+            registry::execute_location_state(client, *request)
+        }
         Command::WorkspaceDoctor { scope, .. } => registry::execute_workspace_doctor(client, scope),
-        Command::VerificationProjection { scope, .. } => {
-            registry::execute_verification_projection(client, scope)
-        }
-        Command::ExecutionInventory { command, .. } => {
-            execution_observation::execute_inventory(client, command)
-        }
-        Command::ExecutionObserve { command, .. } => {
-            execution_observation::execute_observe(client, command)
-        }
-        Command::ApprovalGet {
-            scope, approval_id, ..
-        } => observability::execute_approval_get(client, scope, *approval_id),
-        Command::ApprovalApproveOnce { request, .. } => {
-            approval::execute_approve_once(client, request)
-        }
-        Command::ApprovalReject { request, .. } => approval::execute_reject(client, request),
-        Command::ApprovalPending { scope, .. } => {
-            observability::execute_approval_pending(approval, scope)
-        }
         Command::DiffInventory {
             scope, activity_id, ..
-        } => diff_inventory::execute(client, scope, *activity_id),
+        } => diff_inventory::execute(client, scope, activity_id),
         Command::DiffList {
             scope, activity_id, ..
-        } => observability::execute_diff_list(client, scope, *activity_id),
+        } => observability::execute_diff_list(client, scope, activity_id),
         Command::DiffDoctor { scope, diff_id, .. } => {
-            observability::execute_diff_doctor(client, scope, *diff_id)
-        }
-        Command::DiffArtifactDoctor { scope, .. } => {
-            observability::execute_diff_artifact_doctor(client, scope)
+            observability::execute_diff_doctor(client, scope, diff_id)
         }
         Command::WriterLeaseRecoveryRelease { request, .. } => {
-            lease::execute_recovery_release(client, request)
+            lease::execute_recovery_release(client, *request)
         }
         Command::ActivitySuccessorCreate {
             scope,
@@ -1435,123 +1096,72 @@ fn execute_on_bridge_inner(
         } => agents::execute_activity_successor_create(
             client,
             forge_control::ActivitySuccessorCreateRequest {
-                scope: scope.clone(),
-                command: **command,
-                principal: *principal,
+                scope,
+                command: *command,
+                principal,
             },
         ),
         Command::ActivitySuccessorGet {
             scope,
             predecessor_activity_id,
             ..
-        } => agents::execute_activity_successor_get(client, scope, *predecessor_activity_id),
+        } => agents::execute_activity_successor_get(client, scope, predecessor_activity_id),
         Command::ActivityCoordinatorGet {
             scope, activity_id, ..
-        } => agents::execute_activity_coordinator_get(client, scope, *activity_id),
+        } => agents::execute_activity_coordinator_get(client, scope, activity_id),
         Command::ActivityCoordinatorActorGet {
             scope,
             activity_id,
             principal,
             ..
-        } => {
-            agents::execute_activity_coordinator_actor_get(client, scope, *activity_id, *principal)
-        }
+        } => agents::execute_activity_coordinator_actor_get(client, scope, activity_id, principal),
         Command::ActivityCoordinatorClaim { request, .. } => {
-            agents::execute_activity_coordinator_claim(client, (**request).clone())
+            agents::execute_activity_coordinator_claim(client, *request)
         }
         Command::AgentList {
             scope, activity_id, ..
-        } => agents::execute_agent_list(client, scope, *activity_id),
+        } => agents::execute_agent_list(client, scope, activity_id),
         Command::AgentGetContext {
             scope,
             activity_id,
             agent_id,
             ..
-        } => agents::execute_agent_get_context(client, scope, *activity_id, *agent_id),
+        } => agents::execute_agent_get_context(client, scope, activity_id, agent_id),
         Command::AgentCoordinationGet {
             scope, activity_id, ..
-        } => agents::execute_agent_coordination_get(client, scope, *activity_id),
+        } => agents::execute_agent_coordination_get(client, scope, activity_id),
         Command::AgentInboxList { request, .. } => {
-            agents::execute_agent_inbox_list(client, (**request).clone())
+            agents::execute_agent_inbox_list(client, *request)
         }
-        Command::AgentSetFocus { request, .. } => {
-            agents::execute_agent_set_focus(client, (**request).clone())
-        }
+        Command::AgentSetFocus { request, .. } => agents::execute_agent_set_focus(client, *request),
         Command::AgentPublishWork { request, .. } => {
-            agents::execute_agent_publish_work(client, (**request).clone())
+            agents::execute_agent_publish_work(client, *request)
         }
         Command::AgentAssignmentMutate { request, .. } => {
-            assignments::execute_agent_assignment_mutate(
-                client,
-                destination_id,
-                (**request).clone(),
-            )
+            assignments::execute_agent_assignment_mutate(client, destination_id, *request)
         }
         Command::AgentAssignmentGet { request, .. } => {
-            assignments::execute_agent_assignment_get(client, (**request).clone())
+            assignments::execute_agent_assignment_get(client, *request)
         }
         Command::AgentAssignmentList { request, .. } => {
-            assignments::execute_agent_assignment_list(client, (**request).clone())
-        }
-        Command::CommandSubmit { request, .. } => {
-            execution::execute_submission(client, execution, approval, runtime_instance_id, request)
+            assignments::execute_agent_assignment_list(client, *request)
         }
     }
 }
 
 fn execute_goal_read(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     activity_id: ActivityId,
     goal_id: GoalId,
 ) -> Result<serde_json::Value, ForgeError> {
     let goal = client
-        .goal_get(scope.clone(), activity_id, goal_id)
+        .goal_get(scope, activity_id, goal_id)
         .map_err(|error| forge_error_of_client(&error))?;
     Ok(match goal {
         Some(goal) => plan::goal_json(&goal),
         None => json!({ "found": false }),
     })
-}
-
-fn execute_command_list(
-    client: &ForgeControlClient,
-    request: &ProjectCommandListRequest,
-) -> Result<serde_json::Value, ForgeError> {
-    let result = client
-        .project_command_list(request.clone())
-        .map_err(|error| forge_error_of_client(&error))?;
-    let catalog_fingerprint = result.fingerprint().hash().into_bytes();
-    let commands = result
-        .commands()
-        .iter()
-        .map(|command| {
-            let request_digest = result
-                .request_digest(command.id())
-                .map_err(|error| ForgeError::from_control_view(&error.view()))?;
-            Ok(json!({
-                "id": command.id().as_str(),
-                "class": project_command_class_json(command.class()),
-                "request_digest": encode_hex(request_digest.as_bytes()),
-            }))
-        })
-        .collect::<Result<Vec<_>, ForgeError>>()?;
-    Ok(json!({
-        "activity_id": result.activity_id().into_uuid(),
-        "command_count": result.commands().len(),
-        "catalog_fingerprint": encode_hex(&catalog_fingerprint),
-        "commands": commands,
-    }))
-}
-
-/// Canonical per-command classification matching the sealed project-command
-/// catalog semantics (`verify` reads the Workspace for disposable CI output;
-/// `generated_package` emits a Forge-owned generated artifact).
-const fn project_command_class_json(value: forge_domain::ProjectCommandClass) -> &'static str {
-    match value {
-        forge_domain::ProjectCommandClass::Verify => "verify",
-        forge_domain::ProjectCommandClass::GeneratedPackage => "generated_package",
-    }
 }
 
 pub(super) fn forge_error_of_client(error: &forge_control::ControlClientError) -> ForgeError {
@@ -1623,30 +1233,6 @@ pub(crate) fn parse_content_hash(value: &str) -> Result<forge_domain::FileConten
         .map_err(|_| ForgeError::invalid_input("source content hash is invalid"))
 }
 
-fn decode_file_activity(
-    activity: &ActivityDto,
-) -> Result<forge_control::FileActivityScope, ForgeError> {
-    Ok(forge_control::FileActivityScope {
-        activity_id: ActivityId::from_uuid(activity.activity_id),
-        runtime_instance_id: forge_domain::RuntimeInstanceId::from_uuid(
-            activity.runtime_instance_id,
-        ),
-        observed_at: decode_timestamp(activity.observed_at_ms)?,
-    })
-}
-
-fn decode_approval_activity(
-    activity: &ActivityDto,
-) -> Result<forge_control::ApprovalActivityScope, ForgeError> {
-    Ok(forge_control::ApprovalActivityScope {
-        activity_id: ActivityId::from_uuid(activity.activity_id),
-        runtime_instance_id: forge_domain::RuntimeInstanceId::from_uuid(
-            activity.runtime_instance_id,
-        ),
-        observed_at: decode_timestamp(activity.observed_at_ms)?,
-    })
-}
-
 pub(super) fn decode_principal(
     principal: &PrincipalDto,
 ) -> Result<forge_domain::AuthenticatedPrincipal, ForgeError> {
@@ -1664,11 +1250,6 @@ pub(super) fn decode_goal_revision(value: i64) -> Result<GoalRevision, ForgeErro
         .map_err(|error| ForgeError::invalid_input(error.message()))
 }
 
-fn decode_grant_revision(value: i64) -> Result<ExecutionGrantRevision, ForgeError> {
-    ExecutionGrantRevision::new(value)
-        .map_err(|_| ForgeError::invalid_input("grant revision is invalid"))
-}
-
 pub(super) fn decode_dag_revision(value: i64) -> Result<DagRevisionNumber, ForgeError> {
     forge_wire::ops::decode_dag_revision(value)
         .map_err(|error| ForgeError::invalid_input(error.message()))
@@ -1683,19 +1264,16 @@ pub(super) fn decode_timestamp(value: i64) -> Result<TimestampMillis, ForgeError
         .map_err(|error| ForgeError::invalid_input(error.message()))
 }
 
-fn decode_sequence(value: u64) -> Result<forge_domain::ExecutionOutputSequence, ForgeError> {
-    forge_domain::ExecutionOutputSequence::new(value)
-        .map_err(|_| ForgeError::invalid_input("output sequence is invalid"))
-}
-
-fn decode_digest_hex(value: &str) -> Result<ExecutionRequestDigest, ForgeError> {
+fn decode_digest_hex(value: &str) -> Result<forge_domain::ExecutionRequestDigest, ForgeError> {
     let bytes = decode_hex(value)?;
-    let Ok(digest) = <[u8; ExecutionRequestDigest::BYTE_LEN]>::try_from(bytes.as_slice()) else {
+    let Ok(digest) =
+        <[u8; forge_domain::ExecutionRequestDigest::BYTE_LEN]>::try_from(bytes.as_slice())
+    else {
         return Err(ForgeError::invalid_input(
             "request digest must be 64 hex characters",
         ));
     };
-    Ok(ExecutionRequestDigest::from_bytes(digest))
+    Ok(forge_domain::ExecutionRequestDigest::from_bytes(digest))
 }
 
 fn decode_catalog_fingerprint(

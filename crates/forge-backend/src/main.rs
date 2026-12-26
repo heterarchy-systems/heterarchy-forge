@@ -17,25 +17,19 @@ use std::time::Duration;
 use forge_backend::config::BackendConfig;
 use forge_backend::http::{AppState, serve};
 use forge_backend::remote_authority::RemoteAgentSessionAuthority;
-use forge_control::{ForgeControl, ForgeControlWorker, ForgeExecutionCoordinator};
+use forge_control::{ForgeControl, ForgeControlWorker};
 use forge_domain::{ForgeBackendId, OrchestrationIssuerId, RuntimeInstanceId};
-use forge_execution::{
-    PACKAGE_V_MANIFEST_NAME, PACKAGE_V_SUBCOMMAND, PackageVExecutableCapability, PackageVResult,
-    validate_package_root,
-};
 use forge_persistence::GlobalRegistry;
 use forge_workspace::LocationService;
 use serde::Deserialize;
 use tokio::runtime::Builder;
 use uuid::Uuid;
 
-mod host_toolchain;
 mod relocation;
 
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
 const MAX_SECRET_BYTES: usize = 4 * 1024;
 const REMOTE_AUTHORITY_TIMEOUT: Duration = Duration::from_secs(5);
-const EXECUTION_CAPACITY: usize = 16;
 const SHUTDOWN_OBSERVATION_BUDGET: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Deserialize)]
@@ -43,7 +37,6 @@ const SHUTDOWN_OBSERVATION_BUDGET: Duration = Duration::from_secs(5);
 struct HostConfig {
     listen: SocketAddr,
     registry_path: PathBuf,
-    product_cache_root: PathBuf,
     node_worktrees_root: PathBuf,
     dag_run_worktrees_root: PathBuf,
     backend_id: Uuid,
@@ -52,7 +45,6 @@ struct HostConfig {
     api_bearer_file: PathBuf,
     session_authority: SocketAddr,
     session_bearer_file: PathBuf,
-    rust_ci: host_toolchain::HostRustCiMode,
 }
 
 #[derive(Debug)]
@@ -75,11 +67,6 @@ enum HostError {
     ControlWorkerShutdown,
     LeaseWorkerStart,
     LeaseWorkerShutdown,
-    ExecutionStart,
-    ExecutionShutdown,
-    ExecutionShutdownTask,
-    ApprovalStart,
-    ApprovalShutdown,
     BackendConfig,
     BackendAssemble,
     BackendServe,
@@ -89,8 +76,6 @@ enum HostError {
     HttpShutdownIncomplete,
     ControlShutdownIncomplete,
     StartupCleanupIncomplete,
-    HostToolchain(host_toolchain::HostToolchainError),
-    PackageVRejected,
     Relocation(relocation::RelocationError),
 }
 
@@ -125,11 +110,6 @@ impl fmt::Display for HostError {
             Self::ControlWorkerShutdown => "Forge control worker did not shut down cleanly",
             Self::LeaseWorkerStart => "Forge Activity lease worker could not be started",
             Self::LeaseWorkerShutdown => "Forge Activity lease worker did not shut down cleanly",
-            Self::ExecutionStart => "Forge execution coordinator could not be started",
-            Self::ExecutionShutdown => "Forge execution coordinator did not shut down cleanly",
-            Self::ExecutionShutdownTask => "execution coordinator shutdown task failed",
-            Self::ApprovalStart => "the approval coordinator could not be started",
-            Self::ApprovalShutdown => "the approval coordinator did not shut down cleanly",
             Self::BackendConfig => "backend configuration was rejected",
             Self::BackendAssemble => "backend composition failed",
             Self::BackendServe => "backend listener could not be started",
@@ -144,8 +124,6 @@ impl fmt::Display for HostError {
             Self::HttpShutdownIncomplete => "backend HTTP shutdown still owns resources",
             Self::ControlShutdownIncomplete => "Forge control shutdown reported unresolved work",
             Self::StartupCleanupIncomplete => "startup failed and owned cleanup was incomplete",
-            Self::HostToolchain(error) => return fmt::Display::fmt(error, formatter),
-            Self::PackageVRejected => "PackageV structural validation was rejected",
             Self::Relocation(error) => return fmt::Display::fmt(error, formatter),
         };
         formatter.write_str(message)
@@ -156,8 +134,6 @@ impl std::error::Error for HostError {}
 
 struct RunningHost {
     state: AppState,
-    execution: ForgeExecutionCoordinator,
-    approval: forge_control::ForgeApprovalCoordinator,
     control_worker: ForgeControlWorker,
     lease_worker: ForgeControlWorker,
     // Declared last: the fence releases only after every other owner stopped.
@@ -169,8 +145,6 @@ struct StartedHostWorkers {
     control_worker: ForgeControlWorker,
     lease_client: forge_control::ActivityLeaseClient,
     lease_worker: ForgeControlWorker,
-    execution: ForgeExecutionCoordinator,
-    approval: forge_control::ForgeApprovalCoordinator,
 }
 
 impl RunningHost {
@@ -180,38 +154,11 @@ impl RunningHost {
         // including an early error from cleanup.
         let _serve_fence = self.serve_fence;
         let state = self.state;
-        let mut execution = self.execution;
-        let mut approval = self.approval;
         let mut control_worker = self.control_worker;
         let mut lease_worker = self.lease_worker;
         // HTTP admission and its owned event/bridge resources drain first.
         state.stop_admission();
         let mut http_report = state.shutdown(budget).await;
-
-        // Approval drains pending decisions and cancels executions through
-        // both dependencies. Join it before closing execution or control.
-        let approval_result = match await_shutdown_worker(
-            tokio::task::spawn_blocking(move || approval.shutdown()),
-            "approval coordinator",
-            budget,
-        )
-        .await
-        {
-            Ok(result) => result.map_err(|_| HostError::ApprovalShutdown),
-            Err(_) => Err(HostError::ApprovalShutdown),
-        };
-
-        // Execution may synchronously read/write through the control client.
-        let execution_result = match await_shutdown_worker(
-            tokio::task::spawn_blocking(move || execution.shutdown()),
-            "execution coordinator",
-            budget,
-        )
-        .await
-        {
-            Ok(result) => result.map_err(|_| HostError::ExecutionShutdown),
-            Err(_) => Err(HostError::ExecutionShutdownTask),
-        };
 
         let lease_result = match await_shutdown_worker(
             tokio::task::spawn_blocking(move || lease_worker.shutdown_owned(Vec::new())),
@@ -253,8 +200,6 @@ impl RunningHost {
         if !http_report.is_successful() {
             return Err(HostError::HttpShutdownIncomplete);
         }
-        let _approval_report = approval_result?;
-        let _execution_report = execution_result?;
         lease_result?;
         control_result
     }
@@ -289,7 +234,6 @@ fn entrypoint() -> Result<(), HostError> {
     match parse_command()? {
         HostCommand::Serve(config_path) => serve_entrypoint(&config_path),
         HostCommand::InitRegistry(path) => init_registry_entrypoint(&path),
-        HostCommand::PackageVerify(manifest) => package_verify_entrypoint(&manifest),
         HostCommand::RelocateWorkspace(plan) => {
             relocation::run(&plan).map_err(HostError::Relocation)
         }
@@ -299,7 +243,6 @@ fn entrypoint() -> Result<(), HostError> {
 enum HostCommand {
     Serve(PathBuf),
     InitRegistry(PathBuf),
-    PackageVerify(PathBuf),
     RelocateWorkspace(PathBuf),
 }
 
@@ -333,42 +276,7 @@ fn parse_command() -> Result<HostCommand, HostError> {
             }
             Ok(HostCommand::RelocateWorkspace(PathBuf::from(plan)))
         }
-        PACKAGE_V_SUBCOMMAND => {
-            let manifest = arguments.next().ok_or(HostError::Usage)?;
-            if arguments.next().is_some() || manifest != PACKAGE_V_MANIFEST_NAME {
-                return Err(HostError::Usage);
-            }
-            Ok(HostCommand::PackageVerify(PathBuf::from(manifest)))
-        }
         _ => Err(HostError::Usage),
-    }
-}
-
-fn package_verify_entrypoint(manifest: &Path) -> Result<(), HostError> {
-    let capability =
-        PackageVExecutableCapability::prepare_current().map_err(|_| HostError::PackageVRejected)?;
-    capability
-        .revalidate()
-        .map_err(|_| HostError::PackageVRejected)?;
-    let root = env::current_dir().map_err(|_| HostError::PackageVRejected)?;
-    let result = match validate_package_root(&root, manifest) {
-        Ok(result) => result,
-        Err(_) => PackageVResult::invalid("PackageV structural validation failed"),
-    };
-    let valid = result.valid();
-    let output = result
-        .to_json_bytes()
-        .map_err(|_| HostError::PackageVRejected)?;
-    std::io::stdout()
-        .write_all(&output)
-        .map_err(|_| HostError::PackageVRejected)?;
-    std::io::stdout()
-        .write_all(b"\n")
-        .map_err(|_| HostError::PackageVRejected)?;
-    if valid {
-        Ok(())
-    } else {
-        Err(HostError::PackageVRejected)
     }
 }
 
@@ -450,9 +358,6 @@ fn validate_config_paths(config: &HostConfig) -> Result<(), HostError> {
     if config.destination_id.is_nil() {
         return Err(HostError::BackendConfig);
     }
-    if !config.product_cache_root.is_absolute() {
-        return Err(HostError::ConfigPathNotAbsolute("product_cache_root"));
-    }
     if !config.node_worktrees_root.is_absolute() {
         return Err(HostError::ConfigPathNotAbsolute("node_worktrees_root"));
     }
@@ -513,54 +418,33 @@ fn bootstrap_host(
 
     let (serve_fence, registry) = acquire_registry_owner(&config.registry_path)?;
     let boot_instance = RuntimeInstanceId::from_uuid(Uuid::now_v7());
-    let rust_ci_capability = prepare_host_toolchain(config, boot_instance)?;
-    let workers = start_host_workers(
-        runtime,
-        config,
-        session_secret,
-        registry,
-        rust_ci_capability,
-    )?;
+    let workers = start_host_workers(runtime, config, session_secret, registry)?;
 
-    // Crash recovery: classify executions and leases left unproven by a
+    // Crash recovery: classify leases left unproven by a
     // previous process before this one admits new work. Per-Workspace
     // failures are reported and never block the other scopes.
     log_startup_recovery(&workers.control_client, boot_instance);
 
-    let execution_client = workers.execution.client();
-    let approval_client = workers.approval.client();
     let StartedHostWorkers {
         control_client,
         control_worker,
         lease_client,
         lease_worker,
-        execution,
-        approval,
     } = workers;
     let Ok(state) = forge_backend::http::assemble(
         backend_config,
         forge_backend::http::BackendClients {
             control: &control_client,
-            execution: &execution_client,
-            approval: &approval_client,
             activity_leases: &lease_client,
             runtime_instance_id: boot_instance.into_uuid(),
-            product_cache_root: &config.product_cache_root,
             destination_id: config.destination_id,
         },
     ) else {
-        cleanup_startup(
-            Some(approval),
-            Some(execution),
-            Some(control_worker),
-            Some(lease_worker),
-        )?;
+        cleanup_startup(control_worker, Some(lease_worker))?;
         return Err(HostError::BackendAssemble);
     };
     let host = RunningHost {
         state,
-        execution,
-        approval,
         control_worker,
         lease_worker,
         serve_fence,
@@ -573,7 +457,6 @@ fn start_host_workers(
     config: &HostConfig,
     mut session_secret: String,
     registry: GlobalRegistry,
-    rust_ci_capability: Option<forge_execution::RustCiToolchainCapability>,
 ) -> Result<StartedHostWorkers, HostError> {
     let (control, lease_control) =
         prepare_control_pair(runtime, config, &session_secret, registry)?;
@@ -583,40 +466,14 @@ fn start_host_workers(
         ForgeControlWorker::start(control).map_err(|_| HostError::ControlWorkerStart)?;
     let Ok((lease_client, lease_worker)) = ForgeControlWorker::start_activity_lease(lease_control)
     else {
-        cleanup_startup(None, None, Some(control_worker), None)?;
+        cleanup_startup(control_worker, None)?;
         return Err(HostError::LeaseWorkerStart);
-    };
-    let rust_ci_mode = rust_ci_capability.map_or(
-        forge_control::RustCiRuntimeMode::Disabled,
-        forge_control::RustCiRuntimeMode::enabled,
-    );
-    let Ok(execution) = ForgeExecutionCoordinator::start_with_rust_ci_capability(
-        control_client.clone(),
-        EXECUTION_CAPACITY,
-        rust_ci_mode,
-    ) else {
-        cleanup_startup(None, None, Some(control_worker), Some(lease_worker))?;
-        return Err(HostError::ExecutionStart);
-    };
-    let execution_client = execution.client();
-    let Ok(approval) =
-        forge_control::ForgeApprovalCoordinator::start(control_client.clone(), execution_client)
-    else {
-        cleanup_startup(
-            None,
-            Some(execution),
-            Some(control_worker),
-            Some(lease_worker),
-        )?;
-        return Err(HostError::ApprovalStart);
     };
     Ok(StartedHostWorkers {
         control_client,
         control_worker,
         lease_client,
         lease_worker,
-        execution,
-        approval,
     })
 }
 
@@ -627,11 +484,10 @@ fn log_startup_recovery(
     let recovery = forge_backend::recovery::run_startup_recovery(control, boot_instance);
     let _ignored = writeln!(
         std::io::stderr(),
-        "forge-backend startup recovery: locations {} workspaces {} classified activities {} executions {} busy {} conflicts {} failures {}",
+        "forge-backend startup recovery: locations {} workspaces {} classified activities {} busy {} conflicts {} failures {}",
         recovery.locations_scanned,
         recovery.workspaces_scanned,
         recovery.classified_activities,
-        recovery.classified_executions,
         recovery.busy_workspaces,
         recovery.conflicts,
         recovery.failures.len(),
@@ -684,32 +540,6 @@ fn prepare_control_pair(
     ))
 }
 
-fn prepare_host_toolchain(
-    config: &HostConfig,
-    boot_instance: RuntimeInstanceId,
-) -> Result<Option<forge_execution::RustCiToolchainCapability>, HostError> {
-    let configuration = match &config.rust_ci {
-        host_toolchain::HostRustCiMode::Enabled(configuration) => configuration,
-        host_toolchain::HostRustCiMode::Disabled => {
-            let _ignored = writeln!(
-                std::io::stderr(),
-                "forge-backend Rust CI: explicitly disabled by config; non-PackageV project commands will fail closed"
-            );
-            return Ok(None);
-        }
-    };
-    let prepared =
-        host_toolchain::prepare(configuration, &config.product_cache_root, boot_instance)
-            .map_err(HostError::HostToolchain)?;
-    let _ignored = writeln!(
-        std::io::stderr(),
-        "forge-backend Rust CI storage: {:?}; failed SSD attempts {}",
-        prepared.selection,
-        prepared.ssd_failures
-    );
-    Ok(Some(prepared.capability))
-}
-
 async fn run_host(host: RunningHost) -> Result<(), HostError> {
     let Ok(address) = serve(host.state.clone()).await else {
         host.shutdown(SHUTDOWN_OBSERVATION_BUDGET)
@@ -738,36 +568,15 @@ async fn terminate_signal() -> std::io::Result<()> {
 }
 
 fn cleanup_startup(
-    approval: Option<forge_control::ForgeApprovalCoordinator>,
-    execution: Option<ForgeExecutionCoordinator>,
-    control_worker: Option<ForgeControlWorker>,
+    mut control_worker: ForgeControlWorker,
     lease_worker: Option<ForgeControlWorker>,
 ) -> Result<(), HostError> {
-    let approval_result = match approval {
-        Some(mut approval) => approval
-            .shutdown()
-            .map(|_| ())
-            .map_err(|_| HostError::ApprovalShutdown),
-        None => Ok(()),
-    };
-    let execution_result = match execution {
-        Some(mut execution) => execution
-            .shutdown()
-            .map(|_| ())
-            .map_err(|_| HostError::ExecutionShutdown),
-        None => Ok(()),
-    };
-    let control_result = match control_worker {
-        Some(mut worker) => match worker.shutdown_owned(Vec::new()) {
-            Ok(report)
-                if report.failures().is_empty() && report.committed_but_unconfirmed() == 0 =>
-            {
-                Ok(())
-            }
-            Ok(_) => Err(HostError::ControlShutdownIncomplete),
-            Err(_) => Err(HostError::ControlWorkerShutdown),
-        },
-        None => Ok(()),
+    let control_result = match control_worker.shutdown_owned(Vec::new()) {
+        Ok(report) if report.failures().is_empty() && report.committed_but_unconfirmed() == 0 => {
+            Ok(())
+        }
+        Ok(_) => Err(HostError::ControlShutdownIncomplete),
+        Err(_) => Err(HostError::ControlWorkerShutdown),
     };
     let lease_result = match lease_worker {
         Some(mut worker) => match worker.shutdown_owned(Vec::new()) {
@@ -780,11 +589,7 @@ fn cleanup_startup(
         },
         None => Ok(()),
     };
-    if approval_result.is_err()
-        || execution_result.is_err()
-        || control_result.is_err()
-        || lease_result.is_err()
-    {
+    if control_result.is_err() || lease_result.is_err() {
         return Err(HostError::StartupCleanupIncomplete);
     }
     Ok(())
@@ -853,9 +658,6 @@ mod tests {
                     forge_persistence::GlobalRegistry::open_existing(&registry)?,
                 ),
             )?;
-        let execution = forge_control::ForgeExecutionCoordinator::start(control.clone(), 2)?;
-        let approval =
-            forge_control::ForgeApprovalCoordinator::start(control.clone(), execution.client())?;
         let held = Arc::new(AtomicBool::new(false));
         let executor = FenceDropProbe {
             registry: registry.clone(),
@@ -877,14 +679,11 @@ mod tests {
             Arc::new(executor),
             forge_backend::http::LiveRuntimeHandles {
                 probe: Arc::new(control),
-                execution_fast_lane: Arc::new(execution.client()),
                 runtime_instance: uuid::Uuid::now_v7(),
             },
         );
         let host = super::RunningHost {
             state,
-            execution,
-            approval,
             control_worker: worker,
             lease_worker,
             serve_fence: forge_backend::ServeFence::acquire(&registry)?,

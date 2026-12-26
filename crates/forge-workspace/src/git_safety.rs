@@ -6,17 +6,18 @@ use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use thiserror::Error;
 
 /// Pinned Git executable used for all Forge-owned Git operations.
 ///
 /// macOS uses the Command Line Tools binary directly, avoiding the xcrun shim.
-/// Linux uses the system Git binary provisioned in the execution image.
+/// Linux uses the system Git binary provisioned in the container image.
 /// Neither platform resolves Git through the caller's PATH; every call keeps
 /// its environment explicitly bounded.
 #[cfg(not(target_os = "linux"))]
@@ -45,8 +46,6 @@ pub enum GitSafetyError {
     },
     #[error("Git operation {operation} exceeded the bounded timeout")]
     GitTimeout { operation: String },
-    #[error("Git operation {operation} was cancelled after dispatch")]
-    GitCancelled { operation: String },
     #[error("Git process group could not be terminated")]
     GitProcessCleanupFailed,
     #[error("Git {stream} exceeded the {maximum}-byte capture bound")]
@@ -81,41 +80,21 @@ pub(crate) struct GitOutput {
 }
 
 /// Bounded Git invocation specification shared by product-owned Git adapters.
-/// The caller owns the source/worktree identity fences; this helper owns only
-/// process isolation, bounded pipes, timeout, cancellation, and joining.
+/// This helper owns process isolation, bounded pipes, timeout, and joining.
 #[derive(Debug)]
 pub(crate) struct GitProcessSpec<'a> {
     pub(crate) operation: &'a str,
     pub(crate) current_dir: &'a Path,
     pub(crate) arguments: &'a [OsString],
     pub(crate) stdin: Option<&'a [u8]>,
-    pub(crate) extra_env: &'a [(&'a str, OsString)],
     pub(crate) output_limit: usize,
-    /// A caller-owned cancellation flag.
-    pub(crate) cancellation: Option<&'a AtomicBool>,
 }
 
-/// Run one bounded Git process with caller-supplied before/after identity
-/// fences. Errors after process dispatch remain typed so callers can retain
+/// Run one bounded Git process. Errors after process dispatch remain typed so callers can retain
 /// an unknown outcome and perform exact read-back instead of retrying blindly.
-pub(crate) fn run_bounded_git_process<Before, After>(
+pub(crate) fn run_bounded_git_process(
     spec: &GitProcessSpec<'_>,
-    before: Before,
-    after: After,
-) -> Result<GitOutput, GitSafetyError>
-where
-    Before: FnOnce() -> Result<(), GitSafetyError>,
-    After: FnOnce() -> Result<(), GitSafetyError>,
-{
-    before()?;
-    if spec
-        .cancellation
-        .is_some_and(|flag| flag.load(Ordering::Acquire))
-    {
-        return Err(GitSafetyError::GitCancelled {
-            operation: spec.operation.to_owned(),
-        });
-    }
+) -> Result<GitOutput, GitSafetyError> {
     let mut child = spawn_bounded_git_process(spec)?;
     let Some(stdout) = child.stdout.take() else {
         let cleanup_ok = terminate_git_process_group_and_reap(&mut child);
@@ -144,14 +123,8 @@ where
     } else {
         None
     };
-    let (stdout_result, stderr_result, timed_out, cancelled, mut cleanup_failed) =
-        capture_git_streams(
-            &mut child,
-            stdout,
-            stderr,
-            spec.output_limit,
-            spec.cancellation,
-        );
+    let (stdout_result, stderr_result, timed_out, mut cleanup_failed) =
+        capture_git_streams(&mut child, stdout, stderr, spec.output_limit);
     let input_error = input_thread.and_then(|thread| match thread.join() {
         Ok(Ok(())) => None,
         Ok(Err(source)) => Some(GitSafetyError::GitInputWrite {
@@ -167,17 +140,11 @@ where
         operation: spec.operation.to_owned(),
         source,
     })?;
-    after()?;
     if cleanup_failed {
         return Err(GitSafetyError::GitProcessCleanupFailed);
     }
     if timed_out {
         return Err(GitSafetyError::GitTimeout {
-            operation: spec.operation.to_owned(),
-        });
-    }
-    if cancelled {
-        return Err(GitSafetyError::GitCancelled {
             operation: spec.operation.to_owned(),
         });
     }
@@ -223,9 +190,6 @@ fn spawn_bounded_git_process(spec: &GitProcessSpec<'_>) -> Result<Child, GitSafe
         } else {
             Stdio::null()
         });
-    for (key, value) in spec.extra_env {
-        command.env(key, value);
-    }
     command
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -248,11 +212,11 @@ enum BoundedReadError {
     Io(io::Error),
 }
 
-// Terminate the dedicated Git process group with the macOS kill utility. The
-// negative PGID targets descendants as well as the Git leader.
+// Terminate the dedicated Git process group. Signalling the group targets
+// descendants as well as the Git leader.
 fn terminate_git_process_group(child: &mut Child) -> bool {
-    let pid = child.id();
-    let _term_sent = run_group_signal(pid, "-TERM");
+    let group = Pid::from_child(child);
+    let _term_sent = kill_process_group(group, Signal::TERM);
     let term_deadline = Instant::now() + Duration::from_millis(50);
     while Instant::now() < term_deadline {
         match child.try_wait() {
@@ -261,16 +225,23 @@ fn terminate_git_process_group(child: &mut Child) -> bool {
             Err(_) => return false,
         }
     }
-    let _kill_sent = run_group_signal(pid, "-KILL");
+    let _kill_sent = kill_process_group(group, Signal::KILL);
     let reap_deadline = Instant::now() + Duration::from_millis(500);
     while Instant::now() < reap_deadline {
-        if !run_group_signal(pid, "-0") {
+        // An exited leader keeps the group alive until it is reaped.
+        let _status = child.try_wait();
+        if process_group_is_gone(group) {
             return true;
         }
         thread::sleep(GIT_POLL_INTERVAL);
     }
     let _direct_kill = child.kill();
-    !run_group_signal(pid, "-0")
+    process_group_is_gone(group)
+}
+
+/// Only "no such process" proves absence; any other probe error does not.
+fn process_group_is_gone(group: Pid) -> bool {
+    test_kill_process_group(group) == Err(Errno::SRCH)
 }
 
 fn terminate_git_process_group_and_reap(child: &mut Child) -> bool {
@@ -279,45 +250,14 @@ fn terminate_git_process_group_and_reap(child: &mut Child) -> bool {
     cleanup_ok && wait_ok
 }
 
-fn run_group_signal(pid: u32, signal: &str) -> bool {
-    let group = format!("-{pid}");
-    let mut command = Command::new("/bin/kill");
-    command
-        .arg(signal)
-        .arg("--")
-        .arg(group)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let Ok(mut killer) = command.spawn() else {
-        return false;
-    };
-    let deadline = Instant::now() + Duration::from_millis(100);
-    loop {
-        match killer.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if Instant::now() < deadline => thread::sleep(GIT_POLL_INTERVAL),
-            Ok(None) | Err(_) => {
-                let _ignored = killer.kill();
-                let _ignored = killer.wait();
-                return false;
-            }
-        }
-    }
-}
-
 fn capture_git_streams(
     child: &mut Child,
     stdout: ChildStdout,
     stderr: ChildStderr,
     maximum: usize,
-    cancellation: Option<&AtomicBool>,
 ) -> (
     Result<BoundedCapture, BoundedReadError>,
     Result<BoundedCapture, BoundedReadError>,
-    bool,
     bool,
     bool,
 ) {
@@ -327,7 +267,6 @@ fn capture_git_streams(
         stderr,
         maximum,
         Instant::now() + GIT_PROCESS_TIMEOUT,
-        cancellation,
     )
 }
 
@@ -337,11 +276,9 @@ fn capture_git_streams_until(
     stderr: ChildStderr,
     maximum: usize,
     deadline: Instant,
-    cancellation: Option<&AtomicBool>,
 ) -> (
     Result<BoundedCapture, BoundedReadError>,
     Result<BoundedCapture, BoundedReadError>,
-    bool,
     bool,
     bool,
 ) {
@@ -359,15 +296,10 @@ fn capture_git_streams_until(
         let mut stderr_result = None;
         let mut terminated = false;
         let mut timed_out = false;
-        let mut cancelled = false;
         let mut cleanup_failed = false;
         while stdout_result.is_none() || stderr_result.is_none() {
             let now = Instant::now();
-            if cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) && !terminated {
-                cleanup_failed |= !terminate_git_process_group(child);
-                terminated = true;
-                cancelled = true;
-            } else if now >= deadline && !terminated {
+            if now >= deadline && !terminated {
                 cleanup_failed |= !terminate_git_process_group(child);
                 terminated = true;
                 timed_out = true;
@@ -415,7 +347,6 @@ fn capture_git_streams_until(
             stderr_result
                 .unwrap_or_else(|| Err(BoundedReadError::Io(io::Error::other("reader missing")))),
             timed_out,
-            cancelled,
             cleanup_failed,
         )
     })
@@ -464,31 +395,16 @@ fn map_capture_result(
 
 #[cfg(test)]
 mod tests {
-    use std::env;
-    use std::fs;
-
+    use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
 
     use super::*;
 
     const CAPTURE_LIMIT: usize = 64 * 1024;
 
-    const RUST_CI_SANDBOX_MARKER_ENV: &str = "HETERARCHY_FORGE_RUST_CI_SANDBOX";
-    const RUST_CI_SANDBOX_MARKER_VALUE: &str = "v1";
-    const RUST_CI_TEST_POLICY_ENV: &str = "HETERARCHY_FORGE_RUST_CI_TEST_POLICY";
-    const RUST_CI_TEST_POLICY_VALUE: &str = "outer-rust-ci-v1";
-
-    fn nested_sandbox_process_tests_are_unavailable() -> bool {
-        env::var(RUST_CI_SANDBOX_MARKER_ENV).as_deref() == Ok(RUST_CI_SANDBOX_MARKER_VALUE)
-            && env::var(RUST_CI_TEST_POLICY_ENV).as_deref() == Ok(RUST_CI_TEST_POLICY_VALUE)
-    }
-
     #[test]
     fn bounded_git_capture_kills_and_reaps_a_hanging_child()
     -> Result<(), Box<dyn std::error::Error>> {
-        if nested_sandbox_process_tests_are_unavailable() {
-            return Ok(());
-        }
         let mut child = Command::new("/bin/sleep")
             .arg("30")
             .process_group(0)
@@ -498,13 +414,12 @@ mod tests {
         let stdout = child.stdout.take().ok_or("missing stdout")?;
         let stderr = child.stderr.take().ok_or("missing stderr")?;
         let started = std::time::Instant::now();
-        let (_, _, timed_out, _cancelled, cleanup_failed) = capture_git_streams_until(
+        let (_, _, timed_out, cleanup_failed) = capture_git_streams_until(
             &mut child,
             stdout,
             stderr,
             CAPTURE_LIMIT,
             std::time::Instant::now() + Duration::from_millis(50),
-            None,
         );
         let _status = child.wait()?;
         assert!(timed_out);
@@ -514,55 +429,37 @@ mod tests {
     }
 
     #[test]
-    fn bounded_git_capture_cancellation_kills_and_reaps_running_group()
+    fn bounded_git_capture_kills_a_child_that_ignores_term()
     -> Result<(), Box<dyn std::error::Error>> {
-        if nested_sandbox_process_tests_are_unavailable() {
-            return Ok(());
-        }
-        let marker =
-            env::temp_dir().join(format!("forge-git-cancel-marker-{}", std::process::id()));
-        let _ignored = fs::remove_file(&marker);
-        let command = format!("touch {}; sleep 30", marker.display());
         let mut child = Command::new("/bin/sh")
             .arg("-c")
-            .arg(command)
+            .arg("trap '' TERM; echo ready; exec /bin/sleep 30")
             .process_group(0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !marker.exists() && Instant::now() < deadline {
-            thread::yield_now();
-        }
-        assert!(
-            marker.exists(),
-            "test child did not reach its running state"
-        );
-        let stdout = child.stdout.take().ok_or("missing stdout")?;
+        let mut stdout = child.stdout.take().ok_or("missing stdout")?;
         let stderr = child.stderr.take().ok_or("missing stderr")?;
-        let cancellation = AtomicBool::new(true);
-        let (_, _, timed_out, cancelled, cleanup_failed) = capture_git_streams_until(
+        stdout.read_exact(&mut [0_u8; 6])?;
+        let started = std::time::Instant::now();
+        let (_, _, timed_out, cleanup_failed) = capture_git_streams_until(
             &mut child,
             stdout,
             stderr,
             CAPTURE_LIMIT,
-            Instant::now() + Duration::from_secs(2),
-            Some(&cancellation),
+            std::time::Instant::now() + Duration::from_millis(50),
         );
-        let _status = child.wait()?;
-        assert!(!timed_out);
-        assert!(cancelled);
+        let status = child.wait()?;
+        assert!(timed_out);
         assert!(!cleanup_failed);
-        let _ignored = fs::remove_file(marker);
+        assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
+        assert!(started.elapsed() < Duration::from_secs(2));
         Ok(())
     }
 
     #[test]
     fn process_group_cleanup_kills_pipe_holding_shell_descendant()
     -> Result<(), Box<dyn std::error::Error>> {
-        if nested_sandbox_process_tests_are_unavailable() {
-            return Ok(());
-        }
         let mut child = Command::new("/bin/sh")
             .arg("-c")
             .arg("/bin/sleep 30 &")
@@ -570,22 +467,21 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let pid = child.id();
+        let group = Pid::from_child(&child);
         let stdout = child.stdout.take().ok_or("missing stdout")?;
         let stderr = child.stderr.take().ok_or("missing stderr")?;
         let started = std::time::Instant::now();
-        let (_, _, timed_out, _cancelled, cleanup_failed) = capture_git_streams_until(
+        let (_, _, timed_out, cleanup_failed) = capture_git_streams_until(
             &mut child,
             stdout,
             stderr,
             CAPTURE_LIMIT,
             std::time::Instant::now() + Duration::from_millis(50),
-            None,
         );
         let _status = child.wait()?;
         assert!(timed_out);
         assert!(!cleanup_failed);
-        assert!(!run_group_signal(pid, "-0"));
+        assert!(process_group_is_gone(group));
         assert!(started.elapsed() < Duration::from_secs(2));
         Ok(())
     }

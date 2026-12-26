@@ -12,7 +12,7 @@ use forge_domain::{
     GoalContractError, GoalEvidenceRef, GoalFailure, GoalHardCheck, GoalId, GoalListLimit,
     GoalObjective, GoalPublicReason, GoalReview, GoalRevision, GoalStatement, GoalStatus,
     GoalStatusKind, GoalTextError, GoalTimestamps, GoalTransitionError,
-    GoalVerificationRequirement, GoalWorkAttribution, RegisteredGoal, TimestampMillis, WorkspaceId,
+    GoalVerificationRequirement, RegisteredGoal, TimestampMillis, WorkspaceId,
     WorkspaceRelativePath,
 };
 #[cfg(test)]
@@ -25,10 +25,6 @@ use uuid::Uuid;
 
 use crate::workspace_dags;
 use crate::workspace_goal_creation_watermarks;
-
-use crate::workspace_semantic_events::{
-    self, SemanticEventAppend, SemanticEventKind, SemanticEventSubjects,
-};
 
 const MAX_GOAL_EVIDENCE: usize = 1_024;
 const ID_BYTES: usize = 16;
@@ -258,7 +254,6 @@ pub(crate) fn insert_goal_in_transaction(
     )? {
         return Err(GoalStoreError::CreationTimestampNotIncreasing { goal_id: goal.id() });
     }
-    append_goal_event(transaction, goal, SemanticEventKind::GoalCreated)?;
     get_goal_in_transaction(transaction, goal.id())?.ok_or(GoalStoreError::RecordMissing)
 }
 
@@ -270,32 +265,6 @@ pub(crate) fn get_goal(
         return Ok(None);
     };
     assemble_goal(connection, raw).map(Some)
-}
-
-/// Append one Goal lifecycle semantic event inside the caller-owned
-/// transition transaction.
-fn append_goal_event(
-    transaction: &Transaction<'_>,
-    goal: &RegisteredGoal,
-    kind: SemanticEventKind,
-) -> Result<(), GoalStoreError> {
-    workspace_semantic_events::append_semantic_event(
-        transaction,
-        &SemanticEventAppend::new(
-            kind,
-            goal.workspace_id(),
-            SemanticEventSubjects {
-                goal_id: Some(goal.id()),
-                ..SemanticEventSubjects::NONE
-            },
-            goal.revision().get(),
-            match kind {
-                SemanticEventKind::GoalCreated => goal.timestamps().created_at(),
-                _ => goal.timestamps().updated_at(),
-            },
-        ),
-    )?;
-    Ok(())
 }
 
 fn get_goal_in_transaction(
@@ -410,7 +379,6 @@ pub(crate) fn update_goal_in_transaction(
     if changed != 1 {
         return Err(GoalStoreError::RevisionConflict);
     }
-    append_goal_event(transaction, goal, SemanticEventKind::GoalUpdated)?;
     get_goal_in_transaction(transaction, goal.id())?.ok_or(GoalStoreError::RecordMissing)
 }
 
@@ -466,7 +434,6 @@ pub(crate) fn revise_goal_contract_in_transaction(
         params![goal.id().into_uuid().as_bytes()],
     )?;
     insert_contract(transaction, goal.id(), goal.contract())?;
-    append_goal_event(transaction, goal, SemanticEventKind::GoalUpdated)?;
     get_goal_in_transaction(transaction, goal.id())?.ok_or(GoalStoreError::RecordMissing)
 }
 
@@ -585,7 +552,6 @@ pub(crate) fn complete_goal_in_transaction(
     if changed != 1 {
         return Err(GoalStoreError::RevisionConflict);
     }
-    append_goal_event(transaction, goal, SemanticEventKind::GoalCompleted)?;
     get_goal_in_transaction(transaction, goal.id())?.ok_or(GoalStoreError::RecordMissing)
 }
 
@@ -598,112 +564,6 @@ fn ensure_current_dag_completed(
     } else {
         Ok(())
     }
-}
-
-#[cfg(test)]
-pub(crate) fn associate_evidence(
-    connection: &mut Connection,
-    goal_id: GoalId,
-    expected_revision: GoalRevision,
-    evidence: GoalEvidenceRef,
-    associated_at: TimestampMillis,
-) -> Result<GoalEvidenceRecord, GoalStoreError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let record = associate_evidence_in_transaction(
-        &transaction,
-        goal_id,
-        expected_revision,
-        evidence,
-        associated_at,
-    )?;
-    transaction.commit()?;
-    Ok(record)
-}
-
-pub(crate) fn associate_optional_evidence_in_transaction(
-    transaction: &Transaction<'_>,
-    attribution: Option<GoalWorkAttribution>,
-    evidence: GoalEvidenceRef,
-    associated_at: TimestampMillis,
-) -> Result<Option<GoalEvidenceRecord>, GoalStoreError> {
-    let Some(attribution) = attribution else {
-        if evidence_owner(transaction, evidence)?.is_some() {
-            return Err(GoalStoreError::EvidenceConflict);
-        }
-        return Ok(None);
-    };
-    associate_evidence_in_transaction(
-        transaction,
-        attribution.goal().goal_id(),
-        attribution.goal().expected_revision(),
-        evidence,
-        associated_at,
-    )
-    .map(Some)
-}
-
-fn associate_evidence_in_transaction(
-    transaction: &Transaction<'_>,
-    goal_id: GoalId,
-    expected_revision: GoalRevision,
-    evidence: GoalEvidenceRef,
-    associated_at: TimestampMillis,
-) -> Result<GoalEvidenceRecord, GoalStoreError> {
-    let goal =
-        get_goal_in_transaction(transaction, goal_id)?.ok_or(GoalStoreError::RecordMissing)?;
-    if goal.revision() != expected_revision {
-        return Err(GoalStoreError::RevisionConflict);
-    }
-    if !goal.accepts_new_evidence() {
-        return Err(GoalStoreError::EvidenceAssociationClosed);
-    }
-    if associated_at.get() < goal.timestamps().created_at().get() {
-        return Err(GoalStoreError::EvidenceTimestamp);
-    }
-    validate_evidence_source(transaction, goal.workspace_id(), evidence)?;
-    let (kind, id) = encode_evidence(evidence);
-    let existing = evidence_owner(transaction, evidence)?;
-    if let Some(existing) = existing {
-        if existing.as_slice() == goal_id.into_uuid().as_bytes() {
-            let record = get_evidence_record(transaction, goal_id, evidence)?
-                .ok_or(GoalStoreError::RecordMissing)?;
-            return Ok(record);
-        }
-        return Err(GoalStoreError::EvidenceConflict);
-    }
-    if evidence_count(transaction, goal_id)? >= MAX_GOAL_EVIDENCE {
-        return Err(GoalStoreError::EvidenceLimit {
-            maximum: MAX_GOAL_EVIDENCE,
-        });
-    }
-    transaction.execute(
-        "INSERT INTO goal_evidence_refs (goal_id, evidence_kind, evidence_id, associated_at_ms)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![
-            goal_id.into_uuid().as_bytes(),
-            kind,
-            id.as_slice(),
-            associated_at.get(),
-        ],
-    )?;
-    let record = get_evidence_record(transaction, goal_id, evidence)?
-        .ok_or(GoalStoreError::RecordMissing)?;
-    Ok(record)
-}
-
-fn evidence_owner(
-    connection: &Connection,
-    evidence: GoalEvidenceRef,
-) -> Result<Option<Vec<u8>>, GoalStoreError> {
-    let (kind, id) = encode_evidence(evidence);
-    connection
-        .query_row(
-            "SELECT goal_id FROM goal_evidence_refs WHERE evidence_kind = ?1 AND evidence_id = ?2",
-            params![kind, id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(GoalStoreError::from)
 }
 
 pub(crate) fn list_evidence(
@@ -1494,18 +1354,6 @@ fn validate_goal_transition_projection(
 
 pub(crate) const GOAL_EXECUTION_EVIDENCE_KIND: i64 = 1;
 
-pub(crate) fn encode_evidence(evidence: GoalEvidenceRef) -> (i64, Vec<u8>) {
-    match evidence {
-        GoalEvidenceRef::ChangeSet(id) => (0, id.into_uuid().as_bytes().to_vec()),
-        GoalEvidenceRef::Execution(id) => (
-            GOAL_EXECUTION_EVIDENCE_KIND,
-            id.into_uuid().as_bytes().to_vec(),
-        ),
-        GoalEvidenceRef::Approval(id) => (2, id.into_uuid().as_bytes().to_vec()),
-        GoalEvidenceRef::Checkpoint(id) => (3, id.into_uuid().as_bytes().to_vec()),
-    }
-}
-
 pub(crate) fn decode_evidence(kind: i64, id: &[u8]) -> Result<GoalEvidenceRef, GoalStoreError> {
     let id = decode_uuid("goal_evidence.id", id)?;
     match kind {
@@ -1515,79 +1363,6 @@ pub(crate) fn decode_evidence(kind: i64, id: &[u8]) -> Result<GoalEvidenceRef, G
         3 => Ok(GoalEvidenceRef::Checkpoint(CheckpointId::from_uuid(id))),
         _ => Err(GoalStoreError::CorruptRecord("goal_evidence.kind")),
     }
-}
-
-fn validate_evidence_source(
-    connection: &Connection,
-    workspace_id: WorkspaceId,
-    evidence: GoalEvidenceRef,
-) -> Result<(), GoalStoreError> {
-    if let GoalEvidenceRef::ChangeSet(id) = evidence {
-        let actual: Option<(Vec<u8>, i64)> = connection
-            .query_row(
-                "SELECT workspace_id, state
-                 FROM diff_evidence
-                 WHERE changeset_id = ?1",
-                params![id.into_uuid().as_bytes()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        return match actual {
-            Some((actual_workspace, 0..=3))
-                if actual_workspace.as_slice() == workspace_id.into_uuid().as_bytes() =>
-            {
-                Ok(())
-            }
-            Some((actual_workspace, 0..=3))
-                if actual_workspace.as_slice() != workspace_id.into_uuid().as_bytes() =>
-            {
-                Err(GoalStoreError::WorkspaceMismatch)
-            }
-            Some((_, 4 | 5)) => Err(GoalStoreError::EvidenceConflict),
-            Some((_, _)) => Err(GoalStoreError::CorruptRecord("diff.state")),
-            None => Err(GoalStoreError::EvidenceMissing),
-        };
-    }
-    let (table, column, id) = match evidence {
-        GoalEvidenceRef::ChangeSet(_) => unreachable!("ChangeSet handled above"),
-        GoalEvidenceRef::Execution(id) => ("executions", "execution_id", id.into_uuid()),
-        GoalEvidenceRef::Approval(id) => ("approval_requests", "approval_id", id.into_uuid()),
-        GoalEvidenceRef::Checkpoint(_) => return Err(GoalStoreError::EvidenceMissing),
-    };
-    let sql = format!("SELECT workspace_id FROM {table} WHERE {column} = ?1");
-    let actual: Option<Vec<u8>> = connection
-        .query_row(&sql, params![id.as_bytes()], |row| row.get(0))
-        .optional()?;
-    match actual {
-        Some(actual) if actual.as_slice() == workspace_id.into_uuid().as_bytes() => Ok(()),
-        Some(_) => Err(GoalStoreError::WorkspaceMismatch),
-        None => Err(GoalStoreError::EvidenceMissing),
-    }
-}
-
-fn get_evidence_record(
-    connection: &Connection,
-    goal_id: GoalId,
-    evidence: GoalEvidenceRef,
-) -> Result<Option<GoalEvidenceRecord>, GoalStoreError> {
-    let (kind, id) = encode_evidence(evidence);
-    connection
-        .query_row(
-            "SELECT associated_at_ms FROM goal_evidence_refs
-             WHERE goal_id = ?1 AND evidence_kind = ?2 AND evidence_id = ?3",
-            params![goal_id.into_uuid().as_bytes(), kind, id],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()?
-        .map(|associated_at| {
-            Ok(GoalEvidenceRecord {
-                goal_id,
-                evidence,
-                associated_at: TimestampMillis::new(associated_at)
-                    .map_err(|_| GoalStoreError::CorruptRecord("goal_evidence.associated_at"))?,
-            })
-        })
-        .transpose()
 }
 
 fn evidence_count(connection: &Connection, goal_id: GoalId) -> Result<usize, GoalStoreError> {
@@ -1837,15 +1612,6 @@ fn add_linked_state_blockers(
             GoalEvidenceRef::Approval(id) if facts.approvals.get(&id) == Some(&0) => {
                 blockers.push(GoalCompletionBlocker::PendingApproval(id));
             }
-            GoalEvidenceRef::Execution(id) => {
-                if facts
-                    .executions
-                    .get(&id)
-                    .is_some_and(|fact| fact.state == 0 || fact.state == 1)
-                {
-                    blockers.push(GoalCompletionBlocker::ActiveExecution(id));
-                }
-            }
             GoalEvidenceRef::ChangeSet(id) if facts.change_sets.get(&id) == Some(&0) => {
                 blockers.push(GoalCompletionBlocker::UnsealedEvidence(
                     GoalEvidenceRef::ChangeSet(id),
@@ -1857,6 +1623,7 @@ fn add_linked_state_blockers(
                 ));
             }
             GoalEvidenceRef::Approval(_)
+            | GoalEvidenceRef::Execution(_)
             | GoalEvidenceRef::ChangeSet(_)
             | GoalEvidenceRef::Checkpoint(_) => {}
         }
@@ -1885,8 +1652,6 @@ pub enum GoalStoreError {
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
-    SemanticEvents(#[from] crate::SemanticEventError),
-    #[error(transparent)]
     Contract(#[from] GoalContractError),
     #[error(transparent)]
     Text(#[from] GoalTextError),
@@ -1910,14 +1675,8 @@ pub enum GoalStoreError {
     CompletionBlocked,
     #[error("Goal completion review does not match")]
     ReviewMismatch,
-    #[error("Goal evidence association is closed")]
-    EvidenceAssociationClosed,
     #[error("Goal evidence is missing")]
     EvidenceMissing,
-    #[error("Goal evidence belongs to another Goal")]
-    EvidenceConflict,
-    #[error("Goal evidence timestamp precedes Goal creation")]
-    EvidenceTimestamp,
     #[error("Goal evidence exceeds the {maximum}-entry bound")]
     EvidenceLimit { maximum: usize },
     #[error("Goal or evidence belongs to another Workspace")]
@@ -2227,31 +1986,35 @@ mod tests {
         Ok(())
     }
 
+    /// Goal evidence rows are written by older Forges only.
+    fn stored_evidence(
+        connection: &Connection,
+        goal: &RegisteredGoal,
+        seeded: &SeededEvidence,
+    ) -> rusqlite::Result<()> {
+        for (kind, id) in [
+            (1_i64, seeded.execution.into_uuid()),
+            (2, seeded.approval.into_uuid()),
+            (0, seeded.changeset.into_uuid()),
+        ] {
+            connection.execute(
+                "INSERT INTO goal_evidence_refs
+                    (goal_id, evidence_kind, evidence_id, associated_at_ms)
+                 VALUES (?1, ?2, ?3, 20)",
+                params![goal.id().into_uuid().as_bytes(), kind, id.as_bytes()],
+            )?;
+        }
+        Ok(())
+    }
+
     #[test]
-    fn evidence_review_completion_and_uniqueness_are_durable()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn stored_evidence_review_and_completion_are_durable() -> Result<(), Box<dyn std::error::Error>>
+    {
         let mut connection = repository_connection()?;
         let seeded = seed_evidence_sources(&connection)?;
         let goal = goal(30, seeded_requirements(&seeded)?)?;
         let _ = insert_goal(&mut connection, &goal)?;
-        for (index, evidence) in [
-            GoalEvidenceRef::Execution(seeded.execution),
-            GoalEvidenceRef::Approval(seeded.approval),
-            GoalEvidenceRef::ChangeSet(seeded.changeset),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let observed_at = timestamp(20 + i64::try_from(index)?)?;
-            let record = associate_evidence(
-                &mut connection,
-                goal.id(),
-                goal.revision(),
-                evidence,
-                observed_at,
-            )?;
-            assert_eq!(record.evidence(), evidence);
-        }
+        stored_evidence(&connection, &goal, &seeded)?;
         assert_eq!(list_evidence(&connection, goal.id(), 10)?.len(), 3);
         let blocked = review_goal(&connection, goal.id())?;
         assert!(!blocked.can_complete());
@@ -2259,11 +2022,6 @@ mod tests {
             blocked
                 .blockers()
                 .contains(&GoalCompletionBlocker::PendingApproval(seeded.approval))
-        );
-        assert!(
-            blocked
-                .blockers()
-                .contains(&GoalCompletionBlocker::ActiveExecution(seeded.execution))
         );
         seal_evidence_sources(&connection, &seeded)?;
         let review = review_goal(&connection, goal.id())?;
@@ -2297,16 +2055,6 @@ mod tests {
             )?,
             completed
         );
-        assert!(matches!(
-            associate_evidence(
-                &mut connection,
-                completed.id(),
-                completed.revision(),
-                GoalEvidenceRef::Execution(seeded.execution),
-                timestamp(31)?,
-            ),
-            Err(GoalStoreError::EvidenceAssociationClosed)
-        ));
         connection.pragma_update(None, "foreign_keys", false)?;
         connection.execute(
             "UPDATE goals SET completion_review_id = ?1 WHERE goal_id = ?2",
@@ -2329,84 +2077,13 @@ mod tests {
     }
 
     #[test]
-    fn evidence_cannot_cross_workspace_or_goal_identity() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let mut connection = repository_connection()?;
-        let execution = ExecutionId::from_uuid(Uuid::from_u128(40));
-        let digest = ExecutionRequestDigest::from_bytes([4; ExecutionRequestDigest::BYTE_LEN]);
-        connection.execute(
-            "INSERT INTO executions (execution_id, workspace_id, request_digest, state)
-             VALUES (?1, ?2, ?3, 2)",
-            params![
-                execution.into_uuid().as_bytes(),
-                workspace_id().into_uuid().as_bytes(),
-                digest.as_bytes(),
-            ],
-        )?;
-        let first = goal(41, Vec::new())?;
-        let second = goal(42, Vec::new())?;
-        let _ = insert_goal(&mut connection, &first)?;
-        let _ = insert_goal(&mut connection, &second)?;
-        assert!(matches!(
-            associate_evidence(
-                &mut connection,
-                first.id(),
-                first.revision(),
-                GoalEvidenceRef::Execution(execution),
-                timestamp(9)?,
-            ),
-            Err(GoalStoreError::EvidenceTimestamp)
-        ));
-        associate_evidence(
-            &mut connection,
-            first.id(),
-            first.revision(),
-            GoalEvidenceRef::Execution(execution),
-            timestamp(20)?,
-        )?;
-        assert!(matches!(
-            associate_evidence(
-                &mut connection,
-                second.id(),
-                second.revision(),
-                GoalEvidenceRef::Execution(execution),
-                timestamp(20)?,
-            ),
-            Err(GoalStoreError::EvidenceConflict)
-        ));
-        assert!(matches!(
-            associate_evidence(
-                &mut connection,
-                second.id(),
-                second.revision(),
-                GoalEvidenceRef::Execution(ExecutionId::from_uuid(Uuid::from_u128(99))),
-                timestamp(20)?,
-            ),
-            Err(GoalStoreError::EvidenceMissing)
-        ));
-        Ok(())
-    }
-
-    #[test]
     fn completion_recomputes_durable_evidence_inside_the_write_transaction()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut connection = repository_connection()?;
         let seeded = seed_evidence_sources(&connection)?;
         let goal = goal(50, seeded_requirements(&seeded)?)?;
         let _ = insert_goal(&mut connection, &goal)?;
-        for evidence in [
-            GoalEvidenceRef::Execution(seeded.execution),
-            GoalEvidenceRef::Approval(seeded.approval),
-            GoalEvidenceRef::ChangeSet(seeded.changeset),
-        ] {
-            associate_evidence(
-                &mut connection,
-                goal.id(),
-                goal.revision(),
-                evidence,
-                timestamp(20)?,
-            )?;
-        }
+        stored_evidence(&connection, &goal, &seeded)?;
         seal_evidence_sources(&connection, &seeded)?;
         let stale_review = review_goal(&connection, goal.id())?;
         assert!(stale_review.can_complete());

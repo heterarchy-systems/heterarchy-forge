@@ -38,7 +38,8 @@ port. Use that actual numeric address in the Forge configuration:
 {
   "listen": "127.0.0.1:9102",
   "registry_path": "/absolute/path/registry.sqlite3",
-  "product_cache_root": "/absolute/product/cache/rust-ci",
+  "node_worktrees_root": "/absolute/path/node-worktrees",
+  "dag_run_worktrees_root": "/absolute/path/dag-run-worktrees",
   "backend_id": "00000000-0000-0000-0000-000000000001",
   "issuer_id": "00000000-0000-0000-0000-000000000002",
   "destination_id": "00000000-0000-0000-0000-000000000003",
@@ -49,7 +50,7 @@ port. Use that actual numeric address in the Forge configuration:
 ```
 
 Use the backend and issuer identities selected for the deployment. The values
-above illustrate the JSON shape; they do not establish approval authority.
+above illustrate the JSON shape; they do not grant authority.
 From the Forge checkout:
 
 ```sh
@@ -59,45 +60,10 @@ cargo run --locked -p forge-backend -- serve /absolute/path/backend.json
 Forge prints its bound numeric address. Both endpoints are loopback-only. The
 host accepts at most 64 KiB of configuration and 4 KiB per credential file, with
 an optional single trailing LF or CRLF. Registry and credential paths must be
-absolute; unknown configuration fields and nil identities are rejected. The required
-`product_cache_root` is the host-owned isolated Rust CI cache used by execution,
-alongside required absolute non-SSD `node_worktrees_root` and
-`dag_run_worktrees_root` paths. These roots are passed explicitly by the host
-and are never accepted in an HTTP command payload.
-
-Standalone Rust CI mode is required explicitly via `rust_ci`: either
-`{"mode": "disabled"}` or `{"mode": "enabled", ...}` with absolute `host_home`,
-`local_cache_root`, and an explicit `storage_policy` (`{"kind": "local_only"}`
-or `{"kind": "ssd_preferred", "ssd_root": "/absolute/ssd/root"}`). For example:
-
-```json
-"rust_ci": {
-  "mode": "enabled",
-  "host_home": "/Users/example",
-  "local_cache_root": "/Users/example/Library/Caches/forge/rust-ci",
-  "storage_policy": { "kind": "local_only" }
-}
-```
-
-When `ssd_preferred` is configured, the storage policy attempts that SSD root
-four times before selecting the local `rust-ci-1.98.0-local` sibling.
-`product_cache_root` must exactly match the selected canonical view; unavailable
-inputs or a mismatch stop startup. Preparation runs under the serve fence before
-admission. Capability reports `execution.rust_ci_available` and `/readyz`
-reports `checks.rust_ci.enabled`; enabling it does not issue approvals or
-grant execution authority. Commands still require the current session and grant.
-
-Verification retains its durable Workspace snapshot and runs a validated copy
-under the isolated execution cache, outside the live Workspace's Cargo ancestry.
-The sandbox denies source writes and live Workspace reads. The copy is checked
-against the retained manifest before and after execution, then removed through
-the existing runtime cleanup path after confirmed process-group termination.
-Replica directory modes match the sealed snapshot; cleanup changes those
-permissions only through the owned runtime descriptors after termination.
-An embedded host may carry an absent cleanup-root authority when its toolchain
-is unavailable. Package cleanup then remains pending with
-`product_cache_unavailable`, preserving the artifact until a known root is
-available; SQL-only and Workspace-local cleanup continue normally.
+absolute; unknown configuration fields and nil identities are rejected. The
+required absolute non-SSD `node_worktrees_root` and `dag_run_worktrees_root`
+paths are passed explicitly by the host and are never accepted in an HTTP
+command payload.
 
 ## Authority and lifecycle
 
@@ -119,19 +85,12 @@ The capability endpoint reports the current command surface:
 | `goal.review`, `goal.mutation_readback` | Inspect completion checks or the exact historical Goal mutation receipt. |
 | `dag.plan_commit`, `dag.plan_readback` | Commit a full bounded DAG draft or observe the existing planning ledger. |
 | `node.assignment_read` | Read exact Goal/DAG/node metadata, its active assignment and current DAG head in one SQLite snapshot. |
-| `dag.node_receipt.get` | Read version-1 request-bound node completion, exact Forge execution/Verification evidence, the host manifest delta, and a separately scoped Goal/DAG settlement observation. |
+| `dag.node_receipt.get` | Read version-1 request-bound node completion, any stored execution/Verification evidence, the host manifest delta, and a separately scoped Goal/DAG settlement observation. |
 | `agent.assignment_offer_seal`, `agent.assignment_offer_seal_get` | Seal future admission for one exact Activity/Assignment key and read back the seal plus the current global Assignment row. |
 | `node.start`, `node.complete` | Apply the existing authority-checked node transitions. |
-| `command.list` | Read the sealed command catalog and fingerprint. |
-| `command.submit` | Submit exact session-bound sealed project command requests through the host-owned approval coordinator. Submission is separate from an execution success receipt. |
-| `approval.get`, `approval.pending` | Read an exact approval audit or bounded pending projection; pending observation reconciles only elapsed authority through the existing owner. |
-| `execution.begin`, `execution.read`, `execution.output`, `execution.cancel` | Start preapproved execution through the approval application owner and execution admission owner, read bounded binary-safe output, and cancel with current session and provenance checks. |
-| `execution.get`, `execution.wait` | Read native execution metadata with generated evidence in one authorized snapshot, or wait asynchronously for bounded output/progress. |
 | `diff.read` | Read full durable Diff evidence and verified text content, or explicit missing/corrupt/summary health. |
 | `diff.inventory` | Read100 compact Activity-scoped GUI rows with exact scope, revision and aggregate metadata; selected full evidence remains in diff.read. |
-| `diff.list`, `diff.doctor`, `diff.artifact_doctor` | Read bounded Diff inventory and metadata/artifact diagnostics. |
-| `verification.projection` | Read bounded verification evidence and actual run disposition. |
-| `execution.inventory`, `execution.observe` | Issuer/operator read-only Activity/Goal-scoped execution metadata and actual Verification evidence; selected bounded output comes from the same SQLite snapshot. |
+| `diff.list`, `diff.doctor` | Read bounded Diff inventory and metadata/artifact diagnostics. |
 | `activity.bootstrap`, `activity.successor_create`, `activity.successor_get`, `activity.coordinator_get`, `activity.coordinator_claim` | Bootstrap and observe work Activities and manage session-fenced successor/Coordinator work facts. |
 | `activity.list` | Read server-timed, bounded Activity lifecycle/liveness projections for one exact Workspace locator, UUID and revision. |
 | `activity.get`, `activity.close` | Read one exact Activity or administratively close the current runtime-owned lease with exact owner/revision CAS and typed uncertain-outcome readback. |
@@ -142,15 +101,10 @@ The capability endpoint reports the current command surface:
 | `agent.operations.freeze`, `agent.operations.freeze_get`, `agent.operations.freeze_release` | Create or replay the source freeze, read its exact durable row, or release the pre-delegation fence with exact revision/timestamp CAS. |
 | `agent.binding.reserve`, `agent.binding.reservation_get` | Reserve an immutable future binding or observe its receipt under current session authority. Reservation creates no active Agent or work rights. |
 | `agent.binding.activate`, `agent.binding.activation_get` | Activate the reserved binding through the existing delegated owner or observe its immutable receipt. |
-| `agent.session.reconcile`, `agent.session.reconciliation_get` | Reconcile an existing Agent session with native revision fences or observe its immutable receipt. |
 | `agent.departure.reconcile`, `agent.departure.reconciliation_get` | Apply tagged detach/handoff through native session and Coordinator fences or observe its immutable receipt. |
 | `effect_fact.outbox` | Read the immutable destination-fenced work/effect fact outbox. |
-| `file.list`, `text.search`, `file.read_slice` | Perform bounded confined source reads through Forge control. |
 | `writer_lease.acquire`, `writer_lease.renew`, `writer_lease.release`, `writer_lease.get`, `writer_lease.list` | Manage revision-fenced Writer Leases and read bounded scope pages. |
 | `writer_lease.recovery_release` | Perform the control-owned expired/orphaned lease recovery with exact revision checks. |
-| `file.apply_patch` | Apply one bounded Add, Update or Delete through the existing source authority. |
-| `source_tree.apply`, `source_tree.readback` | Apply a bounded journaled tree mutation group and observe its historical result. |
-| `file.mutation_readback` | Observe the recorded outcome and Diff identity of one historical file mutation. |
 
 `node.complete` may include `execution_id` and `provider_snapshot_id`. The first is a Forge execution identity and is accepted only when its durable provenance matches the exact Workspace, Activity, Goal revision, DAG revision, node and active node revision and the execution is terminal. The second is a canonical non-nil UUID supplied by Orchestration as correlation only; Forge does not attest a provider model or resolve this ID to a provider attempt. Both values and the original command envelope `request_id` are bound into the durable receipt. Exact replay with a different identity conflicts.
 
@@ -170,15 +124,15 @@ Forge does not issue logical sessions or membership through these endpoints.
 Freeze references contain `migration_id` and `expected_freeze_revision`;
 delegation references also contain the exact 32-byte hex `manifest_digest`.
 Forge resolves its existing durable freeze/delegation and checks the Workspace,
-destination, revision and digest. The API cannot create a freeze or construct
+destination, revision and digest. The API cannot construct
 opaque authority from a caller-supplied status. Reserve, activate and reconcile,
 including their receipt reads, require current session/principal authority.
 Receipt reads return `found` with immutable fields when present. An absent
 receipt does not authorize retrying an uncertain mutation. Lost admitted replies
 carry operation-specific readback keys; callers retain their original principal
 and use those keys to inspect durable state before deciding what to do next.
-Departure closes or hands off the native binding; it does not implicitly cancel
-an execution or change logical membership.
+Departure closes or hands off the native binding; it does not change logical
+membership.
 
 The three source-migration operations are the bootstrap exception to the
 existing-freeze-only delegation boundary. They remain service-bearer and
@@ -202,7 +156,7 @@ candidate eligibility and physical fingerprint before initialization, then
 revalidates read-only after commit. A post-commit replacement never initializes
 the replacement directory. `status: "committed_but_unconfirmed"` and
 `confirmed: false` preserve the actual committed record while withholding a
-confirmed selection. They do not grant source or execution authority.
+confirmed selection. They do not grant source authority.
 Lost replies and potentially partial initialization/upgrade errors carry
 `UNKNOWN_OUTCOME` with original locator/proposal/fingerprint readback guidance;
 read current state and authority before retrying.
@@ -250,24 +204,13 @@ Commands use `POST /api/v1/commands/{op}` with the envelope
 `{"forge_api":1,"request_id":"<uuid>","op":"<op>","payload":{...}}`.
 The URL and envelope operation must match.
 
-Source-read payloads share `scope` and `activity`. Scope contains
-`workspace_id`, `workspace_revision`, and a `locator` object with `location_id`,
-`expected_revision`, and `relative_root`. Activity contains `activity_id`,
-`runtime_instance_id`, and `observed_at_ms`. Source results return the same
-scope shape. The existing control boundary revalidates the supplied scope and
-Open Activity; the transport does not access the filesystem directly.
-
-- `file.list`: optional `directory_base64`, `max_results`, `max_output_bytes`.
-- `text.search`: literal `query`, optional `root_base64`, `max_results`,
-  `max_output_bytes`.
-- `file.read_slice`: `path_base64`, one-based inclusive `start_line` and
-  `end_line`.
+`scope` contains `workspace_id`, `workspace_revision`, and a `locator` object
+with `location_id`, `expected_revision`, and `relative_root`. The existing
+control boundary revalidates the supplied scope; the transport does not access
+the filesystem directly.
 
 Path tokens use canonical URL-safe base64 without padding over native relative
 path bytes. Absolute, parent, empty, and noncanonical paths are rejected.
-Omitted read bounds use the existing domain defaults. Slice replies retain exact
-UTF-8 content, separate whole-file/range/line hashes, and EOL values
-`lf`, `crlf`, `cr`, `mixed`, or `none`. No lossy content conversion is used.
 
 Writer Lease mutations take `scope`, `activity_id`, `actor` (session/principal/
 agent IDs), and `writer_lease_id`. Acquire additionally takes `duration_ms` and
@@ -284,81 +227,9 @@ Each returned lease contains at most four scope entries and a
 `active` lease can already be expired according to `lease_until_ms` and remains
 a conflict fence until release/recovery. Observation does not grant write authority.
 
-`file.apply_patch` takes `scope`, `activity`, an `actor` with session/principal/
-workspace/Agent ID and expected Agent revision, exact Goal/DAG/node IDs and
-revisions, Writer Lease ID/revision, ChangeSet ID, mutation ID, and a tagged
-`operation`. Activity observation time is refreshed by the control worker after
-admission. The operation is one of:
-
-- `add`: `path_base64` and UTF-8 `content`.
-- `update`: `path_base64`, `expected_whole_file_hash`, and `hunks` containing
-  one-based inclusive `start_line`/`end_line`, `expected_range_hash`, and exact
-  UTF-8 `replacement` text.
-- `delete`: `path_base64` and `expected_whole_file_hash`.
-
-Hashes use the canonical domain format returned by `file.read_slice`. NUL text,
-noncanonical/conflicting paths and invalid/overlapping hunks are rejected.
-Compact JSON payloads are limited to 16 KiB before typed decoding; the outer
-HTTP envelope retains the configured 1 MiB transport ceiling. The domain also
-bounds source size to 1 MiB and hunks to 128. Hash and source-request conflicts
-return `SOURCE_CONFLICT` (HTTP 409) with source-read recovery guidance.
-Source-size/output limits return non-retryable `CAPACITY_EXCEEDED` (HTTP 503);
-reduce the requested work instead of retrying the same mutation.
-
-A successful command response preserves mutation status (`applied`,
-`already_applied`, `recovery_required`, or `terminal_failed`) and PRE/POST
-metadata. `ok` means the command returned a result; callers must inspect
-`status` to know whether the file effect applied. A committed-but-unconfirmed
-result becomes `UNKNOWN_OUTCOME`, carrying the exact mutation readback identity.
-No response grants automatic retry authority. In particular, replaying an
-Update is rejected because its original hunks/request digest are not persisted.
-
-`file.mutation_readback` takes current `scope` plus original `activity_id`,
-`change_set_id`, and `mutation_id`. It reads the journal and optional Diff
-metadata from one database snapshot without requiring the original lease to
-remain active. `retry_authorized` and `request_equivalence_proven` are false:
-the stored fields do not prove an identical resubmitted Update patch. A missing
-record does not establish that an admitted operation can never commit later.
-
-Unknown-outcome replies carry a tagged `readback` identity (`execution`,
-`writer_lease`, `file_mutation`, or `tree_change_set`) from the admitted request. A lease operation never receives a
-fabricated execution ID. Read the exact identity before deciding the next
-action; mutation requests are not automatically retried. The `file_mutation`
-hint contains Workspace, Activity, ChangeSet and mutation IDs; retain the
-original exact scope to call `file.mutation_readback`.
-
-`source_tree.apply` uses the same flat source-authority fields as
-`file.apply_patch`, with `change_set_id` and `mutations` instead of a single
-`mutation_id`/`operation`. The strict mutation kinds are `create_directory`,
-`create_file`, `update_file`, `patch_file`, `delete_file`, `move_file`,
-`move_directory`, and `delete_directory`. Each has a unique non-nil
-`mutation_id` and `path_base64`, or `source_base64`/`destination_base64` for
-moves. Hash and patch fields match the single-file operation. Whole-file
-create/update content is at most 8 KiB. There are at most 256 mutations, within
-the 1 MiB HTTP envelope/payload ceiling and existing domain aggregate bounds.
-
-The caller cannot supply a request digest. MCP and HTTP derive the same
-canonical digest from the ordered typed mutations through Forge control.
-Responses and `tree_change_set` unknown-outcome hints retain that digest with
-the Workspace/Activity/ChangeSet identity. Exact native replay still requires
-fresh current source authority; it is not an automatic retry policy.
-
-Tree effects are journaled individually; the operation does not promise an
-all-or-nothing filesystem rollback. `applied_mutations` contains journal-
-acknowledged progress. If a filesystem effect or its journal acknowledgement
-is uncertain, `uncertain_mutation` identifies that mutation and status remains
-`recovery_required`. A later durable observation can resolve that uncertainty.
-
-`source_tree.readback` takes current exact `scope`, original `activity_id` and
-`change_set_id`, plus optional `expected_request_digest` as 64 lowercase hex
-characters. ID-only observation supports a caller that lost the entire write
-response. A supplied digest must match. The read uses one SQLite snapshot for
-the persisted request/header, bounded mutation flags and optional Diff, then
-revalidates scope/root. It needs no live source lease or session and grants no
-retry authority. It reports journal-confirmed IDs, not inferred filesystem
-completion for unmarked rows. `found:false` means no supported source-tree
-request journal was observed; it does not prove a prior effect cannot commit or
-that an older generic tree ChangeSet never existed.
+Unknown-outcome replies carry a tagged `readback` identity (for example
+`writer_lease`) from the admitted request. Read the exact identity before deciding the next
+action; mutation requests are not automatically retried.
 
 Planning writes use nested `authority`: `scope`, `activity_id`, and `actor`
 with `session_id`, `principal`, `agent_id`, and `expected_coordinator_revision`.
@@ -373,8 +244,7 @@ expected revision and `review_id`, and obtains its own actual evidence review.
 Callers cannot provide a passing review or a request digest. `goal.review`
 returns current hard checks, blockers and manual-assessment information.
 
-Schema49 adds immutable request receipts in the same transaction as Goal state
-and semantic events. The canonical digest covers the full semantic command,
+Schema49 adds immutable request receipts in the same transaction as Goal state. The canonical digest covers the full semantic command,
 including actor, revisions, ordered contract fields and observation time.
 Exact replay needs the original unchanged command and current write authority;
 changed intent with the same request ID conflicts. Fresh request IDs do not
@@ -411,13 +281,11 @@ Forge resolves logical sessions afresh through
 `POST /internal/v1/sessions/resolve`. Closed sessions, unavailable authority,
 and mismatched identities cannot fall back to Forge's local session catalog.
 The remote request has a maximum five-second deadline and bounded headers/body.
-Forge's existing Workspace, Activity, Agent, Goal/DAG, approval, and lease
+Forge's existing Workspace, Activity, Agent, Goal/DAG, and lease
 checks remain authoritative for effects.
 
-Ctrl-C and SIGTERM stop HTTP admission and drain admitted work,
-then join the approval coordinator before stopping its execution dependency.
-Pending approval cleanup and execution cancellation retain the control worker.
-The control worker stops last. HTTP cleanup is observed again if work remained
+Ctrl-C and SIGTERM stop HTTP admission and drain admitted work. The control
+worker stops last. HTTP cleanup is observed again if work remained
 pending. A failed or incomplete cleanup produces a failing process exit.
 The five-second shutdown budget bounds each observation, not total process
 exit. A noncancellable blocking authority worker remains owned and is joined
@@ -445,8 +313,7 @@ deadline. Body deadline/size failures return 408/413 before application work
 and close the connection; shutdown also stops incomplete body acquisition.
 Admitted effects retain their existing unknown-outcome and readback semantics.
 The total connection cap is shared: a request's control route cannot be known
-before its headers arrive. The existing cancellation application lane remains
-independent of the command bridge; privileged acceptance during total socket
+before its headers arrive. Privileged acceptance during total socket
 saturation is not claimed.
 
 Output writes that make no progress for five seconds close their connection.
@@ -455,54 +322,7 @@ accept loop, gracefully closes each owned Hyper connection and joins all
 connection tasks. A pending root drain report keeps its server handle; it does
 not abort admitted work to manufacture a successful shutdown.
 
-This host does not provide public TLS ingress or proof of a complete
-Orchestration/GUI consumer cutover. The Forge MCP crate has been removed from
-the current worktree. The Forge desktop now has an explicit HTTP consumer mode
-for Location, Workspace, Activity, Goal/review, DAG and verified Diff observations. Its default
-mode still composes local control/execution/approval workers. Mutation and full verification evidence remain incomplete; those local owners cannot
-yet be retired on the strength of the observation path alone.
-
-Run the existing Slint surface with
-`forge-desktop --backend /absolute/path/client-config.json`. The strict client
-configuration is `{ "authority": "127.0.0.1:9102", "bearer_file": "/absolute/path/api.secret" }`.
-The authority must be loopback and the file contains the service credential.
-`--doctor` uses the same HTTP worker without opening a local Registry. A
-connection or configuration failure does not switch to local authority.
-Workspace selection rechecks its captured UUID, revision, root and fingerprint
-before requesting server-timed Activity projections. Refresh/selection replies
-are generation checked. Closing this mode joins its observation worker and
-does not issue server cancellation. Read-only observation I/O checks shutdown
-or a newer admitted generation at 100 ms polling intervals (connect remains
-bounded to three seconds). One 32-second deadline covers the complete refresh,
-including all Location inventories. Observation cancellation is unavailable
-for mutations; their existing unknown-outcome semantics remain intact.
-The native GUI smoke gate exercises the
-real window and checks that the server's opened Activity remains unchanged;
-it does not establish running-process, reconnect or mutation parity.
-
-Activity selection now loads `goal.list`; Goal selection loads the full Goal,
-completion review and current DAG, followed by a full Goal readback to reject
-changed contracts/lifecycle/revisions. The existing Goal rows and DAG readiness,
-dependency layout and evidence-count reducer are reused. Rows retain typed
-revisions, timestamps, verification requirements and lineage. `status.blocker_kind`
-preserves the durable Goal blocker category; it is null for other Goal states.
-No category is invented when reading a blocked Goal.
-
-Selection changes cancel obsolete observation I/O, clear descendant detail state
-and withhold stale replies. A failed Workspace refresh leaves no old selectable
-frame. Registration and runtime-owner controls stay unavailable
-in this mode until their actual command/session consumers are connected. Native
-planning smoke uses a real activated Coordinator fixture and checks displayed
-node readiness/waiting, exact edge endpoints and dependency columns. It does
-not prove an atomic Goal+DAG snapshot.
-Shared planning ScopeDto still requires a UTF-8 relative root; native locators
-that cannot be represented losslessly return an explicit error, never a lossy
-scope or local fallback. Full native-path transport parity remains outstanding.
-Client response bounds retain 2 MiB for ordinary operations, with 8 MiB for a
-full `goal.list` page and 16 MiB for `dag.read_current`. These accommodate the
-existing domain maxima without reducing the100-Goal/128-node limits. Header,
-framing, cancellation and aggregate deadline checks still apply; no unbounded
-response or mutation retry is enabled.
+This host does not provide public TLS ingress.
 
 `diff.inventory` consumes the existing100-record Activity query and returns a
 compact UI projection with exact Workspace scope, Activity and Diff/ChangeSet
@@ -511,69 +331,7 @@ line counts. It retains100 rows without serializing every path of every Diff.
 `diff.read` returns full entries, attribution, payload state, actual Base64
 artifact references, both hashes/sizes, renderer/redaction versions and verified
 text content when available. It preserves explicit missing/corrupt/summary or
-archived health instead of inventing content. The client validates scope, selected
-revision/metadata, content byte count and BLAKE3 digest before showing the dialog.
-Its full Diff reply limit is4MiB; inventory uses the ordinary2MiB bound.
-
-Workspace/Activity changes clear evidence state. Closing an in-flight Diff view
-supersedes only its observation and cannot cancel server work. Diff query errors
-do not clear healthy Goal/DAG observations. `verification.projection` is still
-workspace-wide latest-per-command; this Diff consumer does not present it as
-selected-Goal verification or claim a successful verification run.
-
-## Execution observations
-
-The service/operator observation API is distinct from Agent execution control.
-`execution.inventory` accepts `scope`, `activity_id`, optional `goal` with
-`goal_id`/`expected_revision`, and `limit` (1–256). It validates the Activity and
-current Goal revision in one read transaction, filters actual Goal execution
-refs before the limit, and returns compact metadata with `has_more`. It never
-loads stdout/stderr BLOBs into an inventory. The GUI response bound is8MiB for
-256 headers, native cwd metadata and up to32 exact requirement links each.
-
-`execution.observe` takes that same selection plus `execution_id`,
-`after_sequence`, `max_bytes` and `max_events`. It binds the selected execution
-and output cursor, returning immutable request/provenance, terminal counters,
-VerificationInput/Run/revision/output-integrity/fingerprint, requirement links
-and bounded binary-safe ledger events from one snapshot. A missing Verification
-is explicit. Historical/shared Goal evidence retains its original attribution;
-an accepted run describes its frozen input, not current Goal completion.
-
-These operations use the host's existing issuer credential for observation.
-They do not create an Agent/session, grant, acknowledgement, source mutation or
-server cancellation. Agent execution/get/read/control keep the full authority
-tuple described below. Observation does not transfer execution ownership;
-server work remains owned by the backend when an observer disconnects.
-
-The ignored native `standalone_native_rust_ci_project_command_reaches_verified_terminal`
-gate checks standalone admission, terminal execution, verification, observation,
-and source/cache retention with a real host toolchain and external Orchestration
-session-authority binary. `generated_package_execution_survives_location_disable`
-retains the backend lifecycle proof for a running generated-package execution.
-Neither gate requires the retired Forge Desktop or WindowServer. Their external
-prerequisites must be supplied before either can be reported as executed.
-
-Workspace-wide `verification.projection` remains unchanged for the Harness and
-must not be relabeled selected-Goal evidence. Goal review/completion semantics
-continue to use their existing linked evidence and request-digest checks.
-
-`execution.get` takes only the shared `authority` object. It returns execution,
-Workspace and Activity IDs, lowercase state/failure codes, revision/timestamps,
-terminal status and optional generated-package metadata. Current logical session,
-Agent and execution provenance are checked; record and manifest share one SQLite
-snapshot. The metadata response does not include artifact file bytes.
-
-`execution.wait` takes the same authority, `after_sequence`, `max_bytes`, and
-`max_events` as `execution.read`, plus required `timeout_ms` in `0..=30000`.
-The result includes bounded binary-safe events/cursor, state/revision, terminal,
-`changed` and `timed_out`. Native timeout performs a final durable read. Waits
-have their own HTTP admission bound (at most16, also limited by configured
-command capacity) and retain the existing native16-waiter bound. The request
-owns a cancellable native Future; no general command bridge worker is held
-while waiting. Dropping the request or server shutdown cancels this observation,
-not the underlying execution. A delivery watchdog allows the requested native
-wait budget plus the configured command response budget; expiry reports an
-unconfirmed observation with the original execution ID and no automatic retry.
+archived health instead of inventing content.
 
 `goal.list` takes `scope`, `activity_id` and `limit` (`1..=100`).
 
@@ -584,8 +342,7 @@ deleted by earlier versions.
 A newly created Goal using a previously observed UUID must have a strictly later
 creation timestamp; an unchanged existing Goal remains replayable. The server
 rejects a nonadvancing timestamp with `GOAL_CONFLICT` and does not silently replace
-the caller's time. Goal creation, watermark advancement and the GoalCreated event
-commit together.
+the caller's time. Goal creation and watermark advancement commit together.
 
 Migration preserves creation timestamps known from current Goals, pending cleanup
 records and retained GoalCreated events. Deleted pre-event lifetimes cannot be
@@ -675,7 +432,7 @@ Missing, reordered or inconsistent post-commit rows cannot become confirmed
 success. Known stale/foreign/batch conflicts have no unknown-outcome hint.
 
 In embedded composition, `assemble(config, BackendClients { ... })` requires
-the narrow client alongside control, execution and approval clients. Retain the
+the narrow client alongside the control client. Retain the
 native lease worker until HTTP owners drain and it is explicitly shut down.
 `AppState::new` remains a test port seam and does not establish host readiness.
 
@@ -689,27 +446,7 @@ expected_lease_revision}`. The configured issuer/operator credential authorizes
 runtime-lease administration; the supplied runtime ID is a selector and CAS
 fence, not caller authentication. The existing control owner closes the Activity
 and releases its lease atomically with server-assigned observation time.
-Execution cancellation remains its separate session/Agent/provenance operation.
 A lost reply or committed-but-unconfirmed result is HTTP202 `UNKNOWN_OUTCOME`
 with the exact `activity_lifecycle` readback tuple. Renew/close/release conversion
 preserves uncertainty even when a post-commit scope fence yields no Activity
 projection. A matching current row never proves which concurrent request won.
-
-`approval.pending` takes `{scope}` and returns `{pending, limit: 256, bounded: true}`.
-Each item carries Approval/Workspace/Activity/Execution IDs, action class, expiry
-and `local_payload_available`, which describes cached execution payload presence
-and does not grant approval authority. The owner reconciles one bounded page of
-elapsed approvals, unused grants and AutoScopes before reading pending rows.
-Server time and immutable before/after plans govern expiry; active nonexpired
-authority remains unchanged. The projection does not claim a full inventory or
-full reconciliation. Listing never attaches administrative cleanup ownership.
-Disable or revision drift blocks new expiry effects; uncertain results retain
-the original plan for exact owner readback before any identical retry. This is
-a live-owner protocol, not a durable causal stop or restart receipt.
-
-Approval/scheduling policy and grant issuance remain Orchestration-owned target
-contracts. Existing `command.submit` still traverses the transitional
-Forge-local approval coordinator; it does not establish completed ownership
-cutover. Approval decision/auto-policy mutation routes are not added as a parity
-shortcut. Native Agent binding/delegation/departure,
-Workspace removal and complete downstream HTTP caller parity remain open.

@@ -1,6 +1,6 @@
 # Forge standalone backend composition (development smoke environment).
 #
-# Scope: verify standalone startup, HTTP/JSON + SSE wiring, and dependency
+# Scope: verify standalone startup, HTTP/JSON wiring, and dependency
 # isolation with the existing strict JSON config contract only — no mock
 # Orchestration is included. The session authority address below is
 # deliberately unreachable inside the container; readiness and every
@@ -22,17 +22,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      # The execution-evidence RUN layers use --security=insecure so the
-      # bubblewrap-confined suite can create its namespaces; the outer
-      # container remains the trusted host.
-      privileged: true
     init: true
-    # The trusted host needs namespace setup rights; sandbox children drop
-    # all capabilities and cannot create further user namespaces.
-    cap_add: [SYS_ADMIN, NET_ADMIN]
     security_opt:
-      - seccomp=unconfined
-      - systempaths=unconfined
       - no-new-privileges=true
     stop_grace_period: 10s
     volumes:
@@ -46,7 +37,6 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        mkdir -p /state/product-cache
         if [ ! -f /state/registry.sqlite3 ]; then
           forge-backend init-registry /state/registry.sqlite3 || exit 1
         fi

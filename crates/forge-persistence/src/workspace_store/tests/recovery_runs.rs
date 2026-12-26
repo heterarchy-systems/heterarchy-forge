@@ -17,10 +17,7 @@ fn immutable_empty_recovery_history_reopens_and_corruption_fails_closed()
         binding.recovery_history_digest(),
         forge_domain::RecoveryLeaseDurationMillis::new(5_000)?,
         (timestamp(10)?, timestamp(10)?),
-        (
-            ActivityListLimit::DEFAULT,
-            forge_domain::ExecutionListLimit::DEFAULT,
-        ),
+        ActivityListLimit::DEFAULT,
     )?;
     let operation = store.run_recovery_request(&binding, &request)?;
     let crate::RecoveryRunOperation::Recorded { receipt, .. } = operation else {
@@ -103,5 +100,46 @@ fn recovery_history_v60_migration_is_empty_and_readonly_preserves_bytes()
     );
     drop(migrated);
     fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+/// The digest was computed by the binary that still recorded Executions. A
+/// stored receipt reads back only while the digest stays the same.
+#[test]
+fn a_receipt_stored_by_an_older_binary_keeps_its_digest() -> Result<(), Box<dyn std::error::Error>>
+{
+    let workspace_id = WorkspaceId::from_uuid(Uuid::from_u128(2));
+    let owner_id = RuntimeInstanceId::from_uuid(Uuid::from_u128(3));
+    let request = crate::RecoveryRunRequest::new(
+        (Uuid::from_u128(1), workspace_id, owner_id),
+        [0x61; 32],
+        [0x62; 32],
+        forge_domain::RecoveryLeaseDurationMillis::new(30_000)?,
+        (timestamp(10)?, timestamp(10)?),
+        ActivityListLimit::DEFAULT,
+    )?;
+    let lease = |owner, until, revision| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(forge_domain::RecoveryMaintenanceLease::from_parts(
+            workspace_id,
+            owner,
+            until,
+            forge_domain::RecoveryLeaseEpoch::new(1)?,
+            timestamp(10)?,
+            forge_domain::RecoveryLeaseRevision::new(revision)?,
+        )?)
+    };
+    let receipt = crate::RecoveryRunReceipt::new(
+        request,
+        lease(Some(owner_id), Some(timestamp(30_010)?), 2)?,
+        lease(None, None, 3)?,
+        Vec::new(),
+    )?;
+    assert_eq!(
+        receipt.receipt_digest(),
+        &[
+            204, 14, 152, 150, 33, 197, 79, 150, 130, 193, 210, 74, 214, 45, 100, 76, 181, 5, 243,
+            84, 103, 201, 181, 59, 72, 220, 236, 130, 145, 92, 185, 95
+        ]
+    );
     Ok(())
 }

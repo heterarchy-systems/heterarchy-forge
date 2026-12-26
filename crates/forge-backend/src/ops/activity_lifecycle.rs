@@ -272,7 +272,7 @@ mod tests {
             ActivityLifecycleRequest::Read(_)
         ));
 
-        let mut nil_activity = read_payload.clone();
+        let mut nil_activity = read_payload;
         nil_activity["activity_id"] = json!(Uuid::nil());
         assert!(parse(CommandOp::ActivityGet, &nil_activity).is_err());
 
@@ -286,7 +286,7 @@ mod tests {
             parse(CommandOp::ActivityClose, &close_payload)?,
             ActivityLifecycleRequest::Close(_)
         ));
-        let mut zero_revision = close_payload.clone();
+        let mut zero_revision = close_payload;
         zero_revision["expected_lease_revision"] = json!(0);
         assert!(parse(CommandOp::ActivityClose, &zero_revision).is_err());
         Ok(())

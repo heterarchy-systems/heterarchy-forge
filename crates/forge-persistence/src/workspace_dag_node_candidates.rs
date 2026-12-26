@@ -6,8 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use forge_domain::{
     ActivityId, DagNodeId, DagNodeRevision, DagRevisionNumber, ExecutionId, GoalId, GoalRevision,
-    TimestampMillis, VerificationInputFingerprint, VerificationInputId, WorkspaceId,
-    WorkspaceRevision,
+    TimestampMillis, VerificationInputId, WorkspaceId, WorkspaceRevision,
 };
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
@@ -384,40 +383,6 @@ pub struct DagNodeCandidateVerificationBinding {
 }
 
 impl DagNodeCandidateVerificationBinding {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        execution_id: ExecutionId,
-        candidate_request_id: Uuid,
-        verification_input_id: VerificationInputId,
-        verification_input_fingerprint: VerificationInputFingerprint,
-        candidate_commit_oid: String,
-        candidate_tree_blake3: String,
-        candidate_file_count: u64,
-        bound_at: TimestampMillis,
-    ) -> Result<Self, DagNodeCandidateStoreError> {
-        let fingerprint_hex = verification_input_fingerprint.to_string();
-        if execution_id.into_uuid().is_nil()
-            || candidate_request_id.is_nil()
-            || verification_input_id.into_uuid().is_nil()
-            || !valid_verification_input_fingerprint(&fingerprint_hex)
-            || !valid_commit_oid(&candidate_commit_oid)
-            || !valid_tree_digest(&candidate_tree_blake3)
-            || i64::try_from(candidate_file_count).is_err()
-        {
-            return Err(DagNodeCandidateStoreError::InvalidInput);
-        }
-        Ok(Self {
-            execution_id,
-            candidate_request_id,
-            verification_input_id,
-            verification_input_fingerprint: fingerprint_hex,
-            candidate_commit_oid,
-            candidate_tree_blake3,
-            candidate_file_count,
-            bound_at,
-        })
-    }
-
     pub const fn execution_id(&self) -> ExecutionId {
         self.execution_id
     }
@@ -804,57 +769,6 @@ pub(crate) fn record_candidate_in_transaction(
     )?;
     get_by_request_id(transaction, write.candidate_request_id)?.ok_or(
         DagNodeCandidateStoreError::CorruptRecord("dag_node_candidates.insert"),
-    )
-}
-
-pub(crate) fn bind_verification_in_transaction(
-    transaction: &Transaction<'_>,
-    binding: &DagNodeCandidateVerificationBinding,
-) -> Result<DagNodeCandidateVerificationBinding, DagNodeCandidateStoreError> {
-    if let Some(existing) = get_verification_binding(transaction, binding.execution_id)? {
-        return if existing.candidate_request_id == binding.candidate_request_id
-            && existing.verification_input_id == binding.verification_input_id
-            && existing.verification_input_fingerprint == binding.verification_input_fingerprint
-            && existing.candidate_commit_oid == binding.candidate_commit_oid
-            && existing.candidate_tree_blake3 == binding.candidate_tree_blake3
-            && existing.candidate_file_count == binding.candidate_file_count
-        {
-            Ok(existing)
-        } else {
-            Err(DagNodeCandidateStoreError::IdentityConflict)
-        };
-    }
-
-    let candidate = get_by_request_id(transaction, binding.candidate_request_id)?
-        .ok_or(DagNodeCandidateStoreError::NotFound)?;
-    if candidate.candidate_commit_oid != binding.candidate_commit_oid
-        || candidate.candidate_tree_blake3 != binding.candidate_tree_blake3
-        || candidate.candidate_file_count != binding.candidate_file_count
-    {
-        return Err(DagNodeCandidateStoreError::IdentityConflict);
-    }
-
-    let candidate_file_count = i64::try_from(binding.candidate_file_count)
-        .map_err(|_| DagNodeCandidateStoreError::InvalidInput)?;
-    transaction.execute(
-        "INSERT INTO dag_node_candidate_verifications (
-            execution_id, candidate_request_id, verification_input_id,
-            verification_input_fingerprint, candidate_commit_oid,
-            candidate_tree_blake3, candidate_file_count, bound_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            binding.execution_id.into_uuid().as_bytes(),
-            binding.candidate_request_id.as_bytes(),
-            binding.verification_input_id.into_uuid().as_bytes(),
-            binding.verification_input_fingerprint,
-            binding.candidate_commit_oid,
-            binding.candidate_tree_blake3,
-            candidate_file_count,
-            binding.bound_at.get(),
-        ],
-    )?;
-    get_verification_binding(transaction, binding.execution_id)?.ok_or(
-        DagNodeCandidateStoreError::CorruptRecord("dag_node_candidate_verifications.insert"),
     )
 }
 
@@ -1274,10 +1188,4 @@ fn valid_tree_digest(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn valid_verification_input_fingerprint(value: &str) -> bool {
-    value
-        .strip_prefix("blake3-256:")
-        .is_some_and(valid_tree_digest)
 }

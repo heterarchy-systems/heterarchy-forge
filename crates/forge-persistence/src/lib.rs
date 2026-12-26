@@ -32,8 +32,7 @@ mod workspace_goal_mutations;
 mod workspace_goals;
 mod workspace_recovery_runs;
 pub use workspace_recovery_runs::{
-    RecoveryActivityFact, RecoveryExecutionFact, RecoveryRunReceipt, RecoveryRunRequest,
-    RecoveryRunStoreError,
+    RecoveryActivityFact, RecoveryRunReceipt, RecoveryRunRequest, RecoveryRunStoreError,
 };
 
 pub use workspace_agent_assignments::{
@@ -68,15 +67,13 @@ pub use dag_run_settled::{
     DagRunSettledOutboxEntry, MAX_DAG_RUN_SETTLED_QUERY_LIMIT, enqueue_dag_run_settled,
     query_dag_run_settled,
 };
-pub use forge_domain::AuthorizedExecutionRead;
+
 pub use forge_domain::{AgentBindingRejectionReceipt, AgentBindingRejectionRequest};
 #[cfg(any(test, feature = "test-support"))]
 pub use global_registry::RegistryHealth;
 pub use global_registry::{GlobalRegistry, RegistryError};
 pub use workspace_activity_successors::ActivitySuccessorStoreError;
-pub use workspace_admission_envelopes::{
-    AdmissionConsumeOutcome, AdmissionEnvelopeConsumption, AdmissionEnvelopeError,
-};
+pub use workspace_admission_envelopes::AdmissionEnvelopeError;
 pub use workspace_agent_binding_activation::{
     AgentBindingActivation, AgentBindingActivationError, AgentBindingActivationRequest,
 };
@@ -97,12 +94,8 @@ pub use workspace_agent_migration::{
     AgentOperationsMigrationError,
 };
 pub use workspace_agents::AgentStoreError;
-pub use workspace_approvals::ExecutionAdmissionContext;
-pub use workspace_approvals::{
-    ApprovalAuthorityCleanupReport, ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId,
-    ApprovalCleanupMode, ApprovalCleanupPlan, ApprovalCleanupReadback, ApprovalCleanupRejection,
-    ApprovalCleanupSelector, ApprovalStoreError,
-};
+
+pub use workspace_approvals::ApprovalStoreError;
 pub use workspace_coordinators::CoordinatorStoreError;
 pub use workspace_dag_node_candidates::{
     DagNodeCandidateAcceptanceState, DagNodeCandidateRecord, DagNodeCandidateStoreError,
@@ -130,17 +123,14 @@ pub use workspace_effect_fact_outbox::{
     ExecutionTerminalEffectFact,
 };
 pub use workspace_executions::{
-    BeginExecutionRecord, BeginExecutionStatus, ExecutionEvidenceInventory, ExecutionEvidenceRead,
-    ExecutionEvidenceRecord, ExecutionStoreError,
+    ExecutionEvidenceRead, ExecutionEvidenceRecord, ExecutionStoreError,
 };
 pub use workspace_goals::{GoalCompletionReceipt, GoalEvidenceRecord, GoalStoreError};
 pub use workspace_queue_settings::WorkspaceQueueSettingsStoreError;
 pub use workspace_recovery::{
     RecoveryLeaseClaimResult, RecoveryLeaseClaimStatus, RecoveryStoreError,
 };
-pub use workspace_semantic_events::{
-    SemanticEventAppend, SemanticEventError, SemanticEventKind, SemanticEventSubjects,
-};
+pub use workspace_semantic_events::SemanticEventError;
 pub use workspace_store::{
     CurrentDagNodeReceiptRefScope, CurrentDagNodeReceiptRefsSnapshot, DagNodeCompletionReceiptRef,
     DagNodeCompletionReceiptRefIdentity, RecoveryRunOperation, WORKSPACE_APPLICATION_ID,
@@ -148,7 +138,7 @@ pub use workspace_store::{
     WorkspaceDoctorSourceObservation, WorkspaceJournalBinding, WorkspaceStateRemovalBlocker,
     WorkspaceStore, WorkspaceStoreError, WorkspaceStoreHealth,
 };
-pub use workspace_verification::{VerificationBeginResult, VerificationStoreError};
+pub use workspace_verification::VerificationStoreError;
 pub use workspace_writer_leases::{MAX_ACTIVE_WRITER_LEASES, WriterLeaseStoreError};
 
 pub use workspace_agent_binding_reservations::{
@@ -156,9 +146,6 @@ pub use workspace_agent_binding_reservations::{
 };
 
 pub use workspace_goal_mutations::{GoalMutationResult, GoalMutationStoreError};
-
-pub use workspace_executions::AuthorizedExecutionSnapshot;
-pub use workspace_executions::native_closure::ExecutionNativeClosureSnapshot;
 
 pub use workspace_store::CURRENT_SCHEMA_VERSION as CURRENT_WORKSPACE_SCHEMA_VERSION;
 

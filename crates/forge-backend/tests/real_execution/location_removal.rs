@@ -21,15 +21,8 @@ struct RemovalTarget {
 }
 
 fn backend_state(fixture: &Fixture) -> Result<forge_backend::AppState, Box<dyn std::error::Error>> {
-    let product_cache_root = fixture.root.join("product-cache-location-removal");
-    fs::create_dir_all(&product_cache_root)?;
     let destination_id = delegated_destination_id(fixture)?;
-    super::assemble_fixture(
-        backend_config()?,
-        fixture,
-        &product_cache_root,
-        destination_id,
-    )
+    super::assemble_fixture(backend_config()?, fixture, destination_id)
 }
 
 fn workspace_expected_state(target: &RemovalTarget) -> Value {

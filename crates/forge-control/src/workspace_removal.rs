@@ -414,7 +414,7 @@ mod tests {
     }
 
     impl RenameAfterDisableRegistry {
-        fn rename_after_disable(&mut self) -> Result<(), LocationRepositoryError> {
+        fn rename_after_disable(&self) -> Result<(), LocationRepositoryError> {
             fs::rename(&self.root, &self.moved_root).map_err(|source| {
                 LocationRepositoryError::Backend {
                     operation: "test rename committed Location root",

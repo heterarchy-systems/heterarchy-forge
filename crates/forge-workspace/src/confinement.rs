@@ -23,16 +23,8 @@ use thiserror::Error;
 use crate::diff_artifact::{DiffArtifactStore, DiffArtifactStoreParts};
 use crate::{ExistingWorkspaceStateLayout, WorkspaceStateExclusiveGate};
 
-mod verification_input;
-pub use verification_input::{
-    MAX_VERIFICATION_INPUT_MANIFEST_BYTES, PublishedVerificationInput, StagedVerificationInput,
-    VerificationInputError,
-};
-
 /// Maximum number of native path components walked for one request.
 pub const MAX_FILE_PATH_COMPONENTS: usize = 128;
-/// Maximum file bytes returned by the first control-plane read surface.
-pub const MAX_FILE_READ_BYTES: usize = 32 * 1024;
 /// Maximum existing target bytes hashed for CAS and recovery.
 pub const MAX_HASHED_FILE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -43,29 +35,6 @@ const STATE_DIRECTORY: &str = ".heterarchy-forge";
 const MUTATION_LOCK_FILE: &str = "file-mutation.lock";
 const MAX_STATE_REMOVAL_ENTRIES: usize = 65_536;
 const MAX_STATE_REMOVAL_DEPTH: usize = 64;
-
-const EXCLUDED_WORKSPACE_COMPONENTS: [&[u8]; 14] = [
-    b".git",
-    b".heterarchy-forge",
-    b"target",
-    b"dist",
-    b"build",
-    b"node_modules",
-    b".next",
-    b"coverage",
-    b".cache",
-    b".ruff_cache",
-    b"tmp",
-    b"__pycache__",
-    b".venv",
-    b"venv",
-];
-
-pub(crate) fn is_excluded_workspace_component(component: &[u8]) -> bool {
-    EXCLUDED_WORKSPACE_COMPONENTS
-        .iter()
-        .any(|excluded| component.eq_ignore_ascii_case(excluded))
-}
 
 /// Exact bytes and digest observed through one regular-file descriptor.
 #[must_use]
@@ -78,10 +47,6 @@ pub struct ConfinedFileRead {
 }
 
 impl ConfinedFileRead {
-    pub fn content(&self) -> &[u8] {
-        &self.content
-    }
-
     pub const fn state(&self) -> FilePathState {
         FilePathState::Regular {
             hash: self.hash,
@@ -178,37 +143,6 @@ impl ConfinedWorkspace {
             root_identity,
             root_fingerprint,
             state_identity,
-        })
-    }
-
-    /// Read one regular file without following any ancestor or leaf symlink.
-    pub fn read(
-        &self,
-        path: &WorkspaceRelativePath,
-    ) -> Result<ConfinedFileRead, ConfinedFilesystemError> {
-        self.ensure_root()?;
-        let (parent, basename) = self.open_parent(path)?;
-        let result = read_leaf(
-            &parent,
-            &basename,
-            MAX_FILE_READ_BYTES,
-            Some(MAX_FILE_READ_BYTES),
-        )?;
-        let Some(result) = result else {
-            return Err(ConfinedFilesystemError::NotFound);
-        };
-        let FilePathState::Regular { hash, size } = result.state else {
-            return Err(ConfinedFilesystemError::PostStateMismatch);
-        };
-        if !result.retained_complete {
-            return Err(ConfinedFilesystemError::PostStateMismatch);
-        }
-        self.ensure_root()?;
-        Ok(ConfinedFileRead {
-            content: result.retained,
-            hash,
-            size,
-            mode: result.mode,
         })
     }
 
@@ -492,17 +426,12 @@ impl ConfinedWorkspace {
     }
 
     fn ensure_root(&self) -> Result<(), ConfinedFilesystemError> {
-        self.ensure_root_with_committed(false)
-    }
-
-    fn ensure_root_with_committed(&self, committed: bool) -> Result<(), ConfinedFilesystemError> {
-        ensure_directory_identity(&self.root, self.root_identity, committed)?;
+        ensure_directory_identity(&self.root, self.root_identity, false)?;
         #[cfg(target_os = "macos")]
-        let reopened = reopen_workspace_root(&self.workspace_root, committed)?;
+        let reopened = reopen_workspace_root(&self.workspace_root, false)?;
         #[cfg(not(target_os = "macos"))]
-        let reopened =
-            reopen_workspace_root(&self.filesystem_root, &self.root_components, committed)?;
-        ensure_directory_identity(&reopened, self.root_identity, committed)?;
+        let reopened = reopen_workspace_root(&self.filesystem_root, &self.root_components, false)?;
+        ensure_directory_identity(&reopened, self.root_identity, false)?;
         let state = openat(
             &self.root,
             STATE_DIRECTORY,
@@ -511,10 +440,10 @@ impl ConfinedWorkspace {
         )
         .map_err(|source| ConfinedFilesystemError::Syscall {
             operation: FilesystemOperation::OpenStateDirectory,
-            committed,
+            committed: false,
             source,
         })?;
-        ensure_directory_identity(&state, self.state_identity, committed)
+        ensure_directory_identity(&state, self.state_identity, false)
     }
 }
 
@@ -1112,13 +1041,6 @@ fn file_entry_kind(file_type: FileType) -> FileEntryKind {
     }
 }
 
-pub(crate) fn sync_file(file: &File) -> Result<(), Errno> {
-    fsync(file)?;
-    #[cfg(target_os = "macos")]
-    rustix::fs::fcntl_fullfsync(file)?;
-    Ok(())
-}
-
 fn pre_syscall(source: Errno) -> ConfinedFilesystemError {
     ConfinedFilesystemError::Syscall {
         operation: FilesystemOperation::InspectDescriptor,
@@ -1147,14 +1069,6 @@ pub enum FilesystemOperation {
     OpenDiffDirectory,
     OpenMutationLock,
     LockMutation,
-    CreateDirectory,
-    CreateTemporary,
-    SetTemporaryMode,
-    WriteTemporary,
-    SyncTemporary,
-    PublishTemporary,
-    CleanupTemporary,
-    SyncParent,
     OpenDirectoryStream,
     ReadDirectory,
     InspectDirectoryEntry,
@@ -1273,7 +1187,7 @@ impl ConfinedFilesystemError {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::ffi::OsStringExt;
+
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1359,29 +1273,6 @@ mod tests {
         drop(second_layout);
         fs::remove_dir_all(first_root)?;
         fs::remove_dir_all(second_root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn read_hashes_native_unicode_regular_files_without_loss()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = root("read-native")?;
-        let (_layout, confined) = confined(&root)?;
-        let native = OsString::from_vec(b"native-\xC3\xA9.txt".to_vec());
-        fs::write(root.join(&native), b"hello")?;
-        let path = WorkspaceRelativePath::new(PathBuf::from(native))?;
-        let read = confined.read(&path)?;
-        let content_pointer = read.content().as_ptr();
-        assert_eq!(
-            read.state().hash(),
-            Some(FileContentHash::from_bytes(
-                *blake3::hash(b"hello").as_bytes()
-            ))
-        );
-        let content = read.content;
-        assert_eq!(content.as_ptr(), content_pointer);
-        assert_eq!(content, b"hello");
-        fs::remove_dir_all(root)?;
         Ok(())
     }
 

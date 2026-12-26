@@ -247,52 +247,52 @@ pub(super) fn parse_list(value: &Value) -> Result<WriterLeaseListRequest, ForgeE
 
 pub(super) fn execute_acquire(
     client: &ForgeControlClient,
-    request: &WriterLeaseAcquireRequest,
+    request: WriterLeaseAcquireRequest,
 ) -> Result<Value, ForgeError> {
-    let scope = &request.scope;
+    let scope = request.scope.clone();
     let session_id = request.command.session_id();
     let lease = client
-        .writer_lease_acquire(request.clone())
+        .writer_lease_acquire(request)
         .map_err(|error| super::forge_error_of_client(&error))?;
-    lease_json(&lease, Some(session_id), scope, 0)
+    lease_json(&lease, Some(session_id), &scope, 0)
 }
 
 pub(super) fn execute_renew(
     client: &ForgeControlClient,
-    request: &WriterLeaseRenewRequest,
+    request: WriterLeaseRenewRequest,
 ) -> Result<Value, ForgeError> {
-    let scope = &request.scope;
+    let scope = request.scope.clone();
     let session_id = request.command.session_id();
     let lease = client
-        .writer_lease_renew(request.clone())
+        .writer_lease_renew(request)
         .map_err(|error| super::forge_error_of_client(&error))?;
-    lease_json(&lease, Some(session_id), scope, 0)
+    lease_json(&lease, Some(session_id), &scope, 0)
 }
 
 pub(super) fn execute_release(
     client: &ForgeControlClient,
-    request: &WriterLeaseReleaseRequest,
+    request: WriterLeaseReleaseRequest,
 ) -> Result<Value, ForgeError> {
-    let scope = &request.scope;
+    let scope = request.scope.clone();
     let session_id = request.command.session_id();
     let lease = client
-        .writer_lease_release(request.clone())
+        .writer_lease_release(request)
         .map_err(|error| super::forge_error_of_client(&error))?;
-    lease_json(&lease, Some(session_id), scope, 0)
+    lease_json(&lease, Some(session_id), &scope, 0)
 }
 
 pub(super) fn execute_get(
     client: &ForgeControlClient,
-    command: &LeaseGetCommand,
+    command: LeaseGetCommand,
 ) -> Result<Value, ForgeError> {
-    let scope = &command.request.scope;
+    let scope = command.request.scope.clone();
     let result = client
-        .writer_lease_get(command.request.clone())
+        .writer_lease_get(command.request)
         .map_err(|error| super::forge_error_of_client(&error))?;
     let Some((lease, session_id)) = result else {
         return Ok(json!({ "found": false }));
     };
-    let mut output = lease_json(&lease, session_id, scope, command.scope_offset)?;
+    let mut output = lease_json(&lease, session_id, &scope, command.scope_offset)?;
     if let Value::Object(object) = &mut output {
         object.insert("found".to_owned(), Value::Bool(true));
     }
@@ -301,15 +301,15 @@ pub(super) fn execute_get(
 
 pub(super) fn execute_list(
     client: &ForgeControlClient,
-    request: &WriterLeaseListRequest,
+    request: WriterLeaseListRequest,
 ) -> Result<Value, ForgeError> {
-    let scope = &request.scope;
+    let scope = request.scope.clone();
     let (leases, next_cursor) = client
-        .writer_lease_list(request.clone())
+        .writer_lease_list(request)
         .map_err(|error| super::forge_error_of_client(&error))?;
     let leases = leases
         .iter()
-        .map(|(lease, session_id)| lease_json(lease, *session_id, scope, 0))
+        .map(|(lease, session_id)| lease_json(lease, *session_id, &scope, 0))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({
         "leases": leases,
@@ -525,10 +525,11 @@ pub(super) fn parse_recovery_release(
 
 pub(super) fn execute_recovery_release(
     client: &ForgeControlClient,
-    request: &WriterLeaseRecoveryReleaseRequest,
+    request: WriterLeaseRecoveryReleaseRequest,
 ) -> Result<Value, ForgeError> {
+    let scope = request.scope.clone();
     let lease = client
-        .writer_lease_release_for_recovery(request.clone())
+        .writer_lease_release_for_recovery(request)
         .map_err(|error| super::forge_error_of_client(&error))?;
-    lease_json(&lease, None, &request.scope, 0)
+    lease_json(&lease, None, &scope, 0)
 }

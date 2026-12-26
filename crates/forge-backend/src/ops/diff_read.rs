@@ -28,14 +28,11 @@ pub(super) fn parse_diff_read(request_id: Uuid, payload: &serde_json::Value) -> 
 
 pub(super) fn execute_diff_read(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     diff_id: forge_domain::DiffId,
 ) -> Result<serde_json::Value, ForgeError> {
     let result = client
-        .diff_read(forge_control::DiffReadRequest {
-            scope: scope.clone(),
-            diff_id,
-        })
+        .diff_read(forge_control::DiffReadRequest { scope, diff_id })
         .map_err(|error| forge_error_of_client(&error))?;
     Ok(json!({
         "diff_id": result.evidence().id().into_uuid(),

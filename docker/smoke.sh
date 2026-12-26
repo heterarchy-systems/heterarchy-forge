@@ -4,8 +4,8 @@
 # Steps: build → up → /healthz → /readyz → capability → location.register
 # (container path) → location.list → typed duplicate-root conflict → down.
 #
-# This driver covers the HTTP service surface. Native Linux confinement and
-# admitted execution have separate build-stage gates in Dockerfile.
+# This driver covers the HTTP service surface. The real_execution
+# suite runs in the Dockerfile build stage.
 #
 # Project isolation: every run gets a unique compose project name, so the
 # cleanup `down -v` can only ever remove this run's own containers, networks
@@ -14,12 +14,6 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-
-# Execution-evidence layers use --security=insecure; route the build through
-# the builder whose daemon allows that entitlement (created via
-# `docker buildx create --buildkitd-flags '--allow-insecure-entitlement
-# security.insecure'`). Overridable for environments with another setup.
-export BUILDX_BUILDER="${BUILDX_BUILDER:-forge-insecure}"
 
 COMPOSE_PROJECT_NAME="forge-smoke-$(date +%Y%m%d%H%M%S)-$$"
 export COMPOSE_PROJECT_NAME

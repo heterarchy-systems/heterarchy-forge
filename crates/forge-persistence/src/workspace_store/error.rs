@@ -106,16 +106,6 @@ pub enum WorkspaceStoreError {
         source: Box<WorkspaceStoreError>,
         rollback: rusqlite::Error,
     },
-    #[error("execution journal committed, but its live binding could not be confirmed")]
-    ExecutionJournalCommittedUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
-    #[error("approval cleanup commit requires exact target readback")]
-    ApprovalCleanupCommittedUnconfirmed {
-        #[source]
-        source: Box<WorkspaceStoreError>,
-    },
     #[error(transparent)]
     StateGate(#[from] WorkspaceStateGateError),
     #[error("Workspace state belongs to Location {actual}, not requested Location {expected}")]
@@ -318,15 +308,6 @@ pub enum WorkspaceStoreError {
     WorkspaceRootBindingConflict {
         expected: WorkspaceRootFingerprint,
         observed: WorkspaceRootFingerprint,
-    },
-    #[error("Workspace journal binding paths do not match the observed state layout")]
-    WorkspaceJournalBindingPathMismatch,
-    #[error(
-        "Workspace journal binding Workspace identity mismatch: expected {expected}, actual {actual}"
-    )]
-    WorkspaceJournalBindingWorkspaceMismatch {
-        expected: WorkspaceId,
-        actual: WorkspaceId,
     },
     #[error("existing Workspace binding does not match the observed state layout")]
     ExistingWorkspaceBindingMismatch {

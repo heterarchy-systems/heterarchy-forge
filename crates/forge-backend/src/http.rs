@@ -7,8 +7,6 @@
 //!
 //! The order is observable through [`ShutdownPhase`] and covered by a test.
 
-mod execution_cancel;
-mod execution_wait;
 mod ingress;
 mod listener;
 mod shutdown;
@@ -57,7 +55,6 @@ pub enum ShutdownPhase {
 #[derive(Debug, Clone)]
 pub struct LiveRuntimeHandles {
     pub probe: Arc<forge_control::ForgeControlClient>,
-    pub execution_fast_lane: Arc<forge_control::ForgeExecutionCoordinatorClient>,
     pub runtime_instance: Uuid,
 }
 
@@ -68,10 +65,8 @@ pub struct AppState {
     issuer: Arc<IssuerAuth>,
     executor: Arc<dyn CommandExecutor>,
     runtime: LiveRuntimeHandles,
-    cancel_permits: Arc<tokio::sync::Semaphore>,
     ready_probe: Arc<tokio::sync::Semaphore>,
     ready_cache: Arc<std::sync::Mutex<Option<(std::time::Instant, bool, String)>>>,
-    execution_waits: Arc<tokio::sync::Semaphore>,
     phase: Arc<std::sync::RwLock<ShutdownPhase>>,
     shutdown: CancellationToken,
     server_task: Arc<tokio::sync::Mutex<shutdown::OwnedServer>>,
@@ -87,9 +82,6 @@ impl AppState {
         runtime: LiveRuntimeHandles,
     ) -> Self {
         Self {
-            execution_waits: Arc::new(tokio::sync::Semaphore::new(
-                config.max_inflight_commands().min(16),
-            )),
             issuer: Arc::new(config.issuer_auth().clone()),
             phase: Arc::new(std::sync::RwLock::new(ShutdownPhase::Admitting)),
             shutdown: CancellationToken::new(),
@@ -100,9 +92,6 @@ impl AppState {
             config: Arc::new(config),
             executor,
             runtime,
-            cancel_permits: Arc::new(tokio::sync::Semaphore::new(
-                execution_cancel::CANCEL_FAST_LANE_PERMITS,
-            )),
             ready_probe: Arc::new(tokio::sync::Semaphore::new(1)),
             ready_cache: Arc::new(std::sync::Mutex::new(None)),
         }
@@ -203,11 +192,8 @@ pub async fn serve(state: AppState) -> Result<SocketAddr, std::io::Error> {
 #[derive(Debug, Clone, Copy)]
 pub struct BackendClients<'a> {
     pub control: &'a forge_control::ForgeControlClient,
-    pub execution: &'a forge_control::ForgeExecutionCoordinatorClient,
-    pub approval: &'a forge_control::ForgeApprovalCoordinatorClient,
     pub activity_leases: &'a forge_control::ActivityLeaseClient,
     pub runtime_instance_id: Uuid,
-    pub product_cache_root: &'a std::path::Path,
     pub destination_id: Uuid,
 }
 
@@ -217,23 +203,12 @@ pub fn assemble(
 ) -> Result<AppState, std::io::Error> {
     let BackendClients {
         control: client,
-        execution,
-        approval,
         activity_leases,
         runtime_instance_id,
-        product_cache_root,
         destination_id,
     } = clients;
     let lease_bridge = crate::lease_bridge::ActivityLeaseBridge::start(activity_leases)?;
-    let bridge = ControlBridge::start(
-        client,
-        execution,
-        approval,
-        forge_domain::RuntimeInstanceId::from_uuid(runtime_instance_id),
-        &config,
-        product_cache_root,
-        destination_id,
-    )?;
+    let bridge = ControlBridge::start(client, &config, destination_id)?;
     let executor =
         crate::lease_bridge::RoutingExecutor::new(Arc::new(bridge), Arc::new(lease_bridge));
     let state = AppState::new(
@@ -241,7 +216,6 @@ pub fn assemble(
         Arc::new(executor),
         LiveRuntimeHandles {
             probe: Arc::new(client.clone()),
-            execution_fast_lane: Arc::new(execution.clone()),
             runtime_instance: runtime_instance_id,
         },
     );
@@ -277,7 +251,6 @@ fn reject(request_id: Option<Uuid>, error: &ForgeError) -> Response {
         crate::error::ErrorCode::UnknownOutcome => StatusCode::ACCEPTED,
         crate::error::ErrorCode::ForgeUnavailable
         | crate::error::ErrorCode::WorkspaceConfinementDenied
-        | crate::error::ErrorCode::WorkspaceScopeOverlap
         | crate::error::ErrorCode::WorkspaceRootConflict
         | crate::error::ErrorCode::WorkspaceIdentityConflict
         | crate::error::ErrorCode::WorkspaceRemovalBlocked
@@ -312,14 +285,8 @@ const READY_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 /// stays true, so Orchestration outage never removes the process from
 /// supervision — only from traffic.
 async fn readyz(State(state): State<AppState>) -> Response {
-    let rust_ci_available = state.runtime.execution_fast_lane.rust_ci_available();
     if state.phase() != ShutdownPhase::Admitting {
-        return readyz_body(
-            false,
-            "the backend is shutting down",
-            None,
-            rust_ci_available,
-        );
+        return readyz_body(false, "the backend is shutting down", None);
     }
     let probe = &state.runtime.probe;
     // One probe at a time; concurrent callers fall back to a fresh cached
@@ -328,12 +295,7 @@ async fn readyz(State(state): State<AppState>) -> Response {
         // Serialize admission with shutdown so a late probe cannot appear
         // after the root owner has closed and drained its task tracker.
         let Ok(_admission) = state.admission_read() else {
-            return readyz_body(
-                false,
-                "the backend is shutting down",
-                None,
-                rust_ci_available,
-            );
+            return readyz_body(false, "the backend is shutting down", None);
         };
         state
             .ready_probe
@@ -349,9 +311,9 @@ async fn readyz(State(state): State<AppState>) -> Response {
         });
         return match cached {
             Some((at, ready, detail)) if at.elapsed() < READY_CACHE_TTL => {
-                readyz_body(ready, &detail, Some(at), rust_ci_available)
+                readyz_body(ready, &detail, Some(at))
             }
-            _ => readyz_body(false, "readiness probe is busy", None, rust_ci_available),
+            _ => readyz_body(false, "readiness probe is busy", None),
         };
     };
     let probe = Arc::clone(probe);
@@ -384,15 +346,10 @@ async fn readyz(State(state): State<AppState>) -> Response {
     if let Ok(mut cache) = state.ready_cache.lock() {
         *cache = Some((started, ready, detail.clone()));
     }
-    readyz_body(ready, &detail, Some(started), rust_ci_available)
+    readyz_body(ready, &detail, Some(started))
 }
 
-fn readyz_body(
-    ready: bool,
-    detail: &str,
-    observed_at: Option<std::time::Instant>,
-    rust_ci_available: bool,
-) -> Response {
+fn readyz_body(ready: bool, detail: &str, observed_at: Option<std::time::Instant>) -> Response {
     let body = json!({
         "ready": ready,
         "checks": {
@@ -401,9 +358,6 @@ fn readyz_body(
                 "detail": detail,
                 "observed_age_ms": observed_at
                     .map(|at| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX)),
-            },
-            "rust_ci": {
-                "enabled": rust_ci_available,
             },
         },
     });
@@ -429,7 +383,6 @@ async fn capability(State(state): State<AppState>) -> Response {
             "overload": "close excess connection before request admission",
         },
         "runtime_instance": state.runtime.runtime_instance,
-        "execution": {"rust_ci_available": state.runtime.execution_fast_lane.rust_ci_available()},
         "supported_ops": CommandOp::ALL
             .iter()
             .map(|op| json!({
@@ -437,10 +390,6 @@ async fn capability(State(state): State<AppState>) -> Response {
                 "session_bound": op.requires_session_authority(),
             }))
             .collect::<Vec<_>>(),
-        "execution_cancel": {
-            "fast_lane_permits": execution_cancel::CANCEL_FAST_LANE_PERMITS,
-            "bypasses_command_queue": true,
-        },
         "bounds": {
             "max_body_bytes": crate::config::MAX_BODY_BYTES,
         },
@@ -490,14 +439,6 @@ async fn commands(
         Ok(command) => command,
         Err(error) => return reject(Some(request_id), &error),
     };
-    if let crate::ops::Command::ExecutionWait { request, .. } = &command {
-        return execution_wait::handle(&state, request_id, request).await;
-    }
-    // Cancellation is a control instruction: it takes the dedicated
-    // coordinator fast lane and never queues behind the command bridge.
-    if let crate::ops::Command::ExecutionCancel { request, .. } = command {
-        return execution_cancel::handle(&state, request_id, request).await;
-    }
     let readback = command.readback_hint();
     // Admission is the bounded queue submit; the control authority performs
     // current session and exact effect checks on the worker.
@@ -521,9 +462,9 @@ async fn commands(
             }
             Err(error) => reject(Some(request_id), &error),
         },
-        // The admitted command owns its durable identity. Neither an unknown
-        // bridge result nor a lost reply proves non-execution.
-        Ok(Ok(BridgeOutcome::UnknownOutcome) | Err(_)) | Err(_) => {
+        // The admitted command owns its durable identity. Neither a lost reply
+        // nor a deadline proves non-execution.
+        Ok(Err(_)) | Err(_) => {
             let error = ForgeError::unknown_outcome(readback);
             reject(Some(request_id), &error)
         }

@@ -72,13 +72,10 @@ pub(super) fn parse_activity_list(request_id: Uuid, payload: &Value) -> ParseRes
 
 pub(super) fn execute_activity_list(
     client: &ForgeControlClient,
-    request: &WorkspaceActivityProjectionRequest,
+    request: WorkspaceActivityProjectionRequest,
 ) -> Result<Value, ForgeError> {
     let now = server_timestamp_now()?;
-    let request = WorkspaceActivityProjectionRequest {
-        now,
-        ..request.clone()
-    };
+    let request = WorkspaceActivityProjectionRequest { now, ..request };
     let projection = client
         .list_workspace_activity_projections(request)
         .map_err(|error| forge_error_of_client(&error))?;

@@ -6,10 +6,10 @@ use forge_domain::{
     AgentSessionId, ChangeSetId, ChangeSetRevision, ChangeSetState, DagNodeId, DagNodeRevision,
     DagRevisionNumber, DagRunId, DiffEvidenceState, DiffId, DiffRevision, ExecutionId,
     ExecutionRevision, ExecutionState, FileMutationFailureCode, GoalEvidenceRef, GoalId,
-    GoalRevision, MAX_AGENT_ASSIGNMENT_SOURCES, RegisteredAgentAssignment, RegisteredExecution,
-    RuntimeInstanceId, TimestampMillis, VerificationInputFingerprint, VerificationInputId,
-    VerificationOutputFingerprint, VerificationOutputIntegrity, VerificationRun,
-    VerificationRunDisposition, WorkCreditBudget, WorkspaceId, WorkspaceRevision,
+    GoalRevision, MAX_AGENT_ASSIGNMENT_SOURCES, RegisteredAgentAssignment, RuntimeInstanceId,
+    TimestampMillis, VerificationInputFingerprint, VerificationInputId,
+    VerificationOutputFingerprint, VerificationOutputIntegrity, VerificationRunDisposition,
+    WorkCreditBudget, WorkspaceId, WorkspaceRevision,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -32,12 +32,6 @@ pub const MAX_DAG_RUN_SETTLED_QUERY_LIMIT: u32 = 64;
 pub enum EffectFactValidationError {
     #[error("effect fact outbox record is corrupt: {0}")]
     CorruptRecord(&'static str),
-    #[error("execution is not in a terminal state")]
-    ExecutionNotTerminal,
-    #[error("verification run does not match the execution identity")]
-    VerificationIdentityConflict,
-    #[error("verification run is not in a terminal state")]
-    VerificationNotTerminal,
     #[error("assignment is not in an accepted or rejected terminal state")]
     AssignmentNotReviewed,
     #[error("assignment is not in the offered state")]
@@ -123,20 +117,6 @@ impl EffectFactVerificationEvidence {
         }
     }
 
-    #[doc(hidden)]
-    pub fn from_run(run: &VerificationRun) -> Result<Self, EffectFactValidationError> {
-        let status = run
-            .terminal_status()
-            .ok_or(EffectFactValidationError::VerificationNotTerminal)?;
-        Ok(Self {
-            input_id: run.input_id(),
-            input_fingerprint: run.input_fingerprint(),
-            disposition: status.disposition(),
-            output_integrity: status.output_integrity(),
-            output_fingerprint: status.output_fingerprint(),
-        })
-    }
-
     pub const fn input_id(self) -> VerificationInputId {
         self.input_id
     }
@@ -212,45 +192,6 @@ impl ExecutionTerminalEffectFact {
             node_revision,
             verification,
         }
-    }
-
-    #[doc(hidden)]
-    pub fn from_execution(
-        execution: &RegisteredExecution,
-        verification: Option<&VerificationRun>,
-    ) -> Result<Option<Self>, EffectFactValidationError> {
-        if !execution.state().is_terminal() {
-            return Err(EffectFactValidationError::ExecutionNotTerminal);
-        }
-        let Some(provenance) = execution.provenance() else {
-            return Ok(None);
-        };
-        if let Some(run) = verification
-            && (run.execution_id() != execution.id()
-                || run.workspace_id() != execution.workspace_id())
-        {
-            return Err(EffectFactValidationError::VerificationIdentityConflict);
-        }
-        let attribution = provenance.attribution();
-        let verification = verification
-            .map(EffectFactVerificationEvidence::from_run)
-            .transpose()?;
-        Ok(Some(Self {
-            execution_id: execution.id(),
-            activity_id: execution.activity_id(),
-            execution_revision: execution.revision(),
-            state: execution.state(),
-            observed_at: execution.timestamps().updated_at(),
-            agent_id: provenance.agent_id(),
-            agent_revision: provenance.agent_revision(),
-            session_id: provenance.session_id(),
-            goal_id: attribution.goal_id(),
-            goal_revision: attribution.expected_goal_revision(),
-            dag_revision: attribution.dag_revision(),
-            node_id: attribution.node_id(),
-            node_revision: attribution.expected_node_revision(),
-            verification,
-        }))
     }
 
     pub const fn execution_id(self) -> ExecutionId {

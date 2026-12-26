@@ -840,56 +840,6 @@ pub fn validate_node_workspace_candidate_write_scope(
     Ok(NodeWorkspaceWriteScopeCheck::Confined)
 }
 
-/// Check out one exact sealed candidate commit into `target_dir` and verify
-/// that the materialized tree matches the sealed candidate BLAKE3 and file count.
-#[allow(clippy::too_many_arguments)]
-pub fn checkout_node_workspace_candidate_to_dir(
-    layout: &ExistingWorkspaceStateLayout,
-    goal_id: GoalId,
-    dag_revision: DagRevisionNumber,
-    node_id: DagNodeId,
-    expected_input_commit_oid: &str,
-    expected_candidate_commit_oid: &str,
-    expected_candidate_tree_blake3: &str,
-    expected_candidate_file_count: u64,
-    target_dir: &Path,
-) -> Result<(), NodeWorkspaceError> {
-    let (_, _, _, output_manifest) = load_verified_candidate_manifests(
-        layout,
-        goal_id,
-        dag_revision,
-        node_id,
-        expected_input_commit_oid,
-        expected_candidate_commit_oid,
-        expected_candidate_tree_blake3,
-        expected_candidate_file_count,
-    )?;
-    if target_dir.exists() {
-        fs::remove_dir_all(target_dir).map_err(|source| NodeWorkspaceError::Io {
-            context: "cleaning candidate verification checkout directory",
-            source,
-        })?;
-    }
-    fs::create_dir_all(target_dir).map_err(|source| NodeWorkspaceError::Io {
-        context: "creating candidate verification checkout directory",
-        source,
-    })?;
-    if !output_manifest.entries.is_empty() {
-        checkout_commit_to_dir(layout, expected_candidate_commit_oid, target_dir)?;
-    }
-    let materialized = scan_tree_entries(target_dir)?;
-    let materialized_count = u64::try_from(materialized.entries.len()).unwrap_or(u64::MAX);
-    if materialized.tree_blake3 != expected_candidate_tree_blake3
-        || materialized_count != expected_candidate_file_count
-    {
-        return Err(NodeWorkspaceError::CorruptManifest {
-            path: target_dir.to_path_buf(),
-            reason: "checked-out candidate tree did not match sealed candidate manifest",
-        });
-    }
-    Ok(())
-}
-
 /// Promote one exact verified sealed candidate commit to the node's final
 /// `completed.manifest` and `refs/forge/dag/.../node/<node_id>` without
 /// re-scanning the mutable node worktree and without provisioning downstreams.
@@ -1354,7 +1304,7 @@ pub fn settle_dag_revision_workspace(
         terminal_sink_node_ids: sorted_sinks,
         baseline_commit_oid: baseline.base_commit_oid,
         candidate_commit_oid: candidate_commit_oid.clone(),
-        baseline_tree_blake3: baseline.manifest.tree_blake3.clone(),
+        baseline_tree_blake3: baseline.manifest.tree_blake3,
         settled_tree_blake3: candidate_manifest.tree_blake3.clone(),
         settled_file_count: u64::try_from(candidate_manifest.entries.len()).unwrap_or(u64::MAX),
         upserted_paths,

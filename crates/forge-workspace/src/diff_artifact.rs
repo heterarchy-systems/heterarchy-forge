@@ -6,14 +6,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use base64::Engine;
 use forge_domain::{
-    DeleteOrphanDiffArtifact, DiffArtifactHealth, DiffArtifactInvalidInventoryEntry,
-    DiffArtifactInvalidReason, DiffArtifactInventoryEntry, DiffArtifactInventoryKind,
-    DiffArtifactInventoryLimit, DiffArtifactInventoryName, DiffByteCount, DiffId, DiffPayloadHash,
-    FileEntryKind, WorkspaceRelativePath,
+    DiffArtifactHealth, DiffArtifactInvalidInventoryEntry, DiffArtifactInvalidReason,
+    DiffArtifactInventoryEntry, DiffArtifactInventoryLimit, DiffArtifactInventoryName,
+    DiffByteCount, DiffId, DiffPayloadHash, FileEntryKind,
 };
-use rustix::fs::{AtFlags, Mode, OFlags, fstat, fsync, openat, unlinkat};
+use rustix::fs::{Mode, OFlags, fstat, openat};
 use rustix::io::Errno;
 use thiserror::Error;
 
@@ -57,12 +55,6 @@ impl std::fmt::Debug for DiffArtifactStore {
             .field("diffs_identity", &self.diffs_identity)
             .finish_non_exhaustive()
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DiffArtifactDeleteStatus {
-    Deleted,
-    AlreadyMissing,
 }
 
 /// Bounded deterministic directory inventory for orphan diagnosis.
@@ -125,22 +117,13 @@ impl DiffArtifactStore {
         self.doctor_named(&pending_name(expected.id()), expected)
     }
 
-    /// Delete the exact published artifact after verifying its compressed and
-    /// uncompressed metadata. Missing is idempotent for crash recovery.
-    pub fn delete_published(
-        &self,
-        expected: &DiffArtifactExpectation,
-    ) -> Result<DiffArtifactDeleteStatus, DiffArtifactStoreError> {
-        self.delete_expected_named(&final_name(expected.id()), expected)
-    }
-
     /// Enumerate bounded regular Diff-directory entries from a freshly opened
     /// descriptor, retaining only native name/hash/size metadata.
     pub fn inventory(
         &self,
         limit: DiffArtifactInventoryLimit,
     ) -> Result<DiffArtifactInventory, DiffArtifactStoreError> {
-        self.ensure_scope(false)?;
+        self.ensure_scope()?;
         self.ensure_diff_path_identity()?;
         let maximum =
             usize::try_from(limit.get()).map_err(|_| DiffArtifactStoreError::SizeOverflow)?;
@@ -167,14 +150,13 @@ impl DiffArtifactStore {
             let name = file_name.as_os_str().as_bytes();
             let inventory_name = DiffArtifactInventoryName::new(name.to_vec())
                 .map_err(|_| DiffArtifactStoreError::InvalidInventoryName)?;
-            let (kind, diff_id) = classify_inventory_name(name);
+            let diff_id = inventory_diff_id(name);
             let bytes = match self.read_named(OsStr::from_bytes(name), MAX_DIFF_COMPRESSED_BYTES) {
                 Ok(bytes) => bytes,
                 Err(DiffArtifactStoreError::Missing) => continue,
                 Err(DiffArtifactStoreError::Scope(ConfinedFilesystemError::SymlinkRejected)) => {
                     invalid_entries.push(DiffArtifactInvalidInventoryEntry::new(
                         inventory_name,
-                        kind,
                         diff_id,
                         DiffArtifactInvalidReason::Symlink,
                     ));
@@ -183,7 +165,6 @@ impl DiffArtifactStore {
                 Err(DiffArtifactStoreError::Scope(ConfinedFilesystemError::NonRegularLeaf)) => {
                     invalid_entries.push(DiffArtifactInvalidInventoryEntry::new(
                         inventory_name,
-                        kind,
                         diff_id,
                         DiffArtifactInvalidReason::NonRegular,
                     ));
@@ -201,7 +182,6 @@ impl DiffArtifactStore {
                     };
                     invalid_entries.push(DiffArtifactInvalidInventoryEntry::new(
                         inventory_name,
-                        kind,
                         diff_id,
                         reason,
                     ));
@@ -210,7 +190,6 @@ impl DiffArtifactStore {
                 Err(DiffArtifactStoreError::Scope(ConfinedFilesystemError::HardlinkRejected)) => {
                     invalid_entries.push(DiffArtifactInvalidInventoryEntry::new(
                         inventory_name,
-                        kind,
                         diff_id,
                         DiffArtifactInvalidReason::Hardlink,
                     ));
@@ -220,7 +199,6 @@ impl DiffArtifactStore {
             };
             entries.push(DiffArtifactInventoryEntry::new(
                 inventory_name,
-                kind,
                 diff_id,
                 payload_hash(&bytes),
                 byte_count(bytes.len())?,
@@ -229,7 +207,7 @@ impl DiffArtifactStore {
         entries.sort_by(|left, right| left.name().as_bytes().cmp(right.name().as_bytes()));
         invalid_entries.sort_by(|left, right| left.name().as_bytes().cmp(right.name().as_bytes()));
         self.ensure_diff_path_identity()?;
-        self.ensure_scope(false)?;
+        self.ensure_scope()?;
         Ok(DiffArtifactInventory {
             entries,
             invalid_entries,
@@ -237,31 +215,12 @@ impl DiffArtifactStore {
         })
     }
 
-    /// Delete one hash-bound orphan entry. The caller must hold the Workspace
-    /// writer guard and recheck `SQLite` ownership immediately before calling.
-    pub fn delete_orphan(
-        &self,
-        command: &DeleteOrphanDiffArtifact,
-    ) -> Result<DiffArtifactDeleteStatus, DiffArtifactStoreError> {
-        self.ensure_scope(false)?;
-        let name = OsStr::from_bytes(command.name().as_bytes());
-        let bytes = match self.read_named(name, MAX_DIFF_COMPRESSED_BYTES) {
-            Ok(bytes) => bytes,
-            Err(DiffArtifactStoreError::Missing) => {
-                return Ok(DiffArtifactDeleteStatus::AlreadyMissing);
-            }
-            Err(error) => return Err(error),
-        };
-        verify_bytes(&bytes, command.expected_hash(), command.expected_size())?;
-        self.unlink_and_sync(name)
-    }
-
     fn read_expected_named(
         &self,
         name: &OsStr,
         expected: &DiffArtifactExpectation,
     ) -> Result<Vec<u8>, DiffArtifactStoreError> {
-        self.ensure_scope(false)?;
+        self.ensure_scope()?;
         let compressed = self.read_named(name, MAX_DIFF_COMPRESSED_BYTES)?;
         verify_bytes(
             &compressed,
@@ -275,44 +234,8 @@ impl DiffArtifactStore {
             expected.uncompressed_size(),
         )?;
         std::str::from_utf8(&rendered).map_err(|_| DiffArtifactStoreError::CorruptPayload)?;
-        self.ensure_scope(false)?;
+        self.ensure_scope()?;
         Ok(rendered)
-    }
-
-    fn delete_expected_named(
-        &self,
-        name: &OsStr,
-        expected: &DiffArtifactExpectation,
-    ) -> Result<DiffArtifactDeleteStatus, DiffArtifactStoreError> {
-        match self.read_expected_named(name, expected) {
-            Ok(_) => self.unlink_and_sync(name),
-            Err(DiffArtifactStoreError::Missing) => Ok(DiffArtifactDeleteStatus::AlreadyMissing),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn unlink_and_sync(
-        &self,
-        name: &OsStr,
-    ) -> Result<DiffArtifactDeleteStatus, DiffArtifactStoreError> {
-        match unlinkat(&self.diffs, name, AtFlags::empty()) {
-            Ok(()) => {}
-            Err(source) if source == Errno::NOENT => {
-                return Ok(DiffArtifactDeleteStatus::AlreadyMissing);
-            }
-            Err(source) => {
-                return Err(DiffArtifactStoreError::Syscall {
-                    operation: DiffArtifactOperation::DeleteArtifact,
-                    source,
-                });
-            }
-        }
-        fsync(&self.diffs).map_err(|source| DiffArtifactStoreError::Syscall {
-            operation: DiffArtifactOperation::SyncDiffDirectory,
-            source,
-        })?;
-        self.ensure_scope(false)?;
-        Ok(DiffArtifactDeleteStatus::Deleted)
     }
 
     /// Observe artifact availability without changing durable metadata.
@@ -346,19 +269,18 @@ impl DiffArtifactStore {
         }
     }
 
-    fn ensure_scope(&self, committed: bool) -> Result<(), DiffArtifactStoreError> {
-        ensure_directory_identity(&self.root, self.root_identity, committed)
+    fn ensure_scope(&self) -> Result<(), DiffArtifactStoreError> {
+        ensure_directory_identity(&self.root, self.root_identity, false)
             .map_err(DiffArtifactStoreError::Scope)?;
         #[cfg(target_os = "macos")]
-        let reopened_root = reopen_workspace_root(&self.workspace_root, committed)
+        let reopened_root = reopen_workspace_root(&self.workspace_root, false)
             .map_err(DiffArtifactStoreError::Scope)?;
         #[cfg(not(target_os = "macos"))]
-        let reopened_root =
-            walk_directories(&self.filesystem_root, &self.root_components, committed)
-                .map_err(DiffArtifactStoreError::Scope)?;
-        ensure_directory_identity(&reopened_root, self.root_identity, committed)
+        let reopened_root = walk_directories(&self.filesystem_root, &self.root_components, false)
             .map_err(DiffArtifactStoreError::Scope)?;
-        ensure_directory_identity(&self.state, self.state_identity, committed)
+        ensure_directory_identity(&reopened_root, self.root_identity, false)
+            .map_err(DiffArtifactStoreError::Scope)?;
+        ensure_directory_identity(&self.state, self.state_identity, false)
             .map_err(DiffArtifactStoreError::Scope)?;
         let reopened_state = openat(
             &self.root,
@@ -370,9 +292,9 @@ impl DiffArtifactStore {
             operation: DiffArtifactOperation::OpenStateDirectory,
             source,
         })?;
-        ensure_directory_identity(&reopened_state, self.state_identity, committed)
+        ensure_directory_identity(&reopened_state, self.state_identity, false)
             .map_err(DiffArtifactStoreError::Scope)?;
-        ensure_directory_identity(&self.diffs, self.diffs_identity, committed)
+        ensure_directory_identity(&self.diffs, self.diffs_identity, false)
             .map_err(DiffArtifactStoreError::Scope)?;
         let reopened_diffs = openat(
             &reopened_state,
@@ -384,7 +306,7 @@ impl DiffArtifactStore {
             operation: DiffArtifactOperation::OpenDiffDirectory,
             source,
         })?;
-        ensure_directory_identity(&reopened_diffs, self.diffs_identity, committed)
+        ensure_directory_identity(&reopened_diffs, self.diffs_identity, false)
             .map_err(DiffArtifactStoreError::Scope)
     }
 
@@ -592,28 +514,20 @@ fn final_name(id: DiffId) -> OsString {
     OsString::from(format!("diff_{id}.diff.zst"))
 }
 
-fn classify_inventory_name(value: &[u8]) -> (DiffArtifactInventoryKind, Option<DiffId>) {
-    let original = value;
-    let Ok(value) = std::str::from_utf8(original) else {
-        return (DiffArtifactInventoryKind::Unknown, None);
-    };
-    if let Some(id) = value
-        .strip_prefix(".diff-")
-        .and_then(|value| value.strip_suffix(".pending"))
-        .and_then(|value| DiffId::from_str(value).ok())
-        && pending_name(id).as_bytes() == original
-    {
-        return (DiffArtifactInventoryKind::Pending, Some(id));
-    }
-    if let Some(id) = value
-        .strip_prefix("diff_")
-        .and_then(|value| value.strip_suffix(".diff.zst"))
-        .and_then(|value| DiffId::from_str(value).ok())
-        && final_name(id).as_bytes() == original
-    {
-        return (DiffArtifactInventoryKind::Final, Some(id));
-    }
-    (DiffArtifactInventoryKind::Unknown, None)
+/// The Diff a pending or final artifact name belongs to.
+fn inventory_diff_id(value: &[u8]) -> Option<DiffId> {
+    let name = std::str::from_utf8(value).ok()?;
+    let (id, canonical): (_, fn(DiffId) -> OsString) =
+        if let Some(rest) = name.strip_prefix(".diff-") {
+            (rest.strip_suffix(".pending")?, pending_name)
+        } else {
+            (
+                name.strip_prefix("diff_")?.strip_suffix(".diff.zst")?,
+                final_name,
+            )
+        };
+    let id = DiffId::from_str(id).ok()?;
+    (canonical(id).as_bytes() == value).then_some(id)
 }
 
 /// Stable artifact I/O operation tag with no absolute path disclosure.
@@ -626,8 +540,6 @@ pub enum DiffArtifactOperation {
     ReadArtifact,
     ReadDiffDirectory,
     InspectDiffDirectoryPath,
-    DeleteArtifact,
-    SyncDiffDirectory,
 }
 
 /// Typed bounded Diff artifact failure.
@@ -663,20 +575,6 @@ pub enum DiffArtifactStoreError {
     DirectoryPathChanged,
 }
 
-/// Lossless human-safe label for a native Workspace-relative path.
-pub fn diff_path_label(path: &WorkspaceRelativePath) -> String {
-    let native = path.as_path().as_os_str();
-    if let Some(value) = native.to_str()
-        && !value.chars().any(char::is_control)
-    {
-        return value.to_owned();
-    }
-    format!(
-        ".native/{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(native.as_bytes())
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -709,8 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn read_doctor_inventory_and_hash_bound_deletion_are_bounded_and_idempotent()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn read_doctor_and_inventory_are_bounded() -> Result<(), Box<dyn std::error::Error>> {
         let root = workspace_root("inventory-delete")?;
         let layout = WorkspaceStateLayout::inspect_existing(&root)?.ok_or("missing layout")?;
         let confined = ConfinedWorkspace::open(&layout)?;
@@ -728,14 +625,7 @@ mod tests {
         let pending_inventory = store.inventory(DiffArtifactInventoryLimit::new(10)?)?;
         assert!(!pending_inventory.truncated());
         assert_eq!(pending_inventory.entries().len(), 1);
-        assert_eq!(
-            pending_inventory.entries()[0].kind(),
-            DiffArtifactInventoryKind::Pending
-        );
-        assert_eq!(
-            store.doctor_pending(&expected)?,
-            DiffArtifactHealth::Available
-        );
+        assert_eq!(pending_inventory.entries()[0].diff_id(), Some(id));
         fs::rename(
             layout.diffs().join(pending_name(id)),
             layout.diffs().join(final_name(id)),
@@ -744,46 +634,7 @@ mod tests {
         assert_eq!(store.doctor(&expected)?, DiffArtifactHealth::Available);
         let final_inventory = store.inventory(DiffArtifactInventoryLimit::new(10)?)?;
         assert_eq!(final_inventory.entries().len(), 1);
-        assert_eq!(
-            final_inventory.entries()[0].kind(),
-            DiffArtifactInventoryKind::Final
-        );
         assert_eq!(final_inventory.entries()[0].diff_id(), Some(id));
-        assert_eq!(
-            store.delete_published(&expected)?,
-            DiffArtifactDeleteStatus::Deleted
-        );
-        assert_eq!(
-            store.delete_published(&expected)?,
-            DiffArtifactDeleteStatus::AlreadyMissing
-        );
-
-        let orphan_bytes = b"bounded orphan bytes";
-        fs::write(layout.diffs().join("unexpected.orphan"), orphan_bytes)?;
-        let inventory = store.inventory(DiffArtifactInventoryLimit::new(10)?)?;
-        let orphan = &inventory.entries()[0];
-        let wrong = DeleteOrphanDiffArtifact::new(
-            orphan.name().clone(),
-            DiffPayloadHash::from_bytes([9; 32]),
-            orphan.compressed_size(),
-        );
-        assert!(matches!(
-            store.delete_orphan(&wrong),
-            Err(DiffArtifactStoreError::CorruptPayload)
-        ));
-        let delete = DeleteOrphanDiffArtifact::new(
-            orphan.name().clone(),
-            orphan.compressed_hash(),
-            orphan.compressed_size(),
-        );
-        assert_eq!(
-            store.delete_orphan(&delete)?,
-            DiffArtifactDeleteStatus::Deleted
-        );
-        assert_eq!(
-            store.delete_orphan(&delete)?,
-            DiffArtifactDeleteStatus::AlreadyMissing
-        );
         fs::write(layout.diffs().join("orphan-a"), b"a")?;
         fs::write(layout.diffs().join("orphan-b"), b"b")?;
         let truncated = store.inventory(DiffArtifactInventoryLimit::new(1)?)?;

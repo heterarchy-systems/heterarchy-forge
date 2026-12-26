@@ -31,7 +31,6 @@ async fn real_http_current_receipt_refs_are_known_or_absent_for_exact_generation
     let state = assemble_fixture(
         backend_config()?,
         &fixture,
-        &fixture.root.join("product-cache"),
         delegated_destination_id(&fixture)?,
     )?;
     let address = serve(state.clone()).await?;

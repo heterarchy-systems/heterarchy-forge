@@ -527,7 +527,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::filesystem::{FileActivityScope, source_write_test_support::seed_applied_file_diff};
+    use crate::filesystem::source_write_test_support::seed_applied_file_diff;
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(1);
 
@@ -843,18 +843,12 @@ mod tests {
             admitted_at,
             lease_until,
         )?;
-        let activity_scope = FileActivityScope {
-            activity_id,
-            runtime_instance_id: runtime_id,
-            observed_at: timestamp(20)?,
-        };
         let change_set_id = ChangeSetId::from_uuid(Uuid::from_u128(0xF102));
         assert!(activity.activity().is_some());
         seed_applied_file_diff(
             &fixture.control,
             &fixture.scope,
-            activity_scope,
-            None,
+            activity_id,
             change_set_id,
             FileMutationId::from_uuid(Uuid::from_u128(0xF103)),
             &WorkspaceRelativePath::new("doctor-diff.txt".into())?,

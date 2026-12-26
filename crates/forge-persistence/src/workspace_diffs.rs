@@ -5,11 +5,10 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use forge_domain::{
-    ActivityId, BeginDiffPurge, ChangeSetId, CompleteDiffPurge, DiffArtifactInventoryName,
-    DiffArtifactRelativePath, DiffAttribution, DiffByteCount, DiffChangeKind, DiffContractVersions,
-    DiffEntrySubject, DiffEntrySummary, DiffEvidenceState, DiffEvidenceTimestamps, DiffId,
-    DiffLineCount, DiffListLimit, DiffOrigin, DiffPayloadHash, DiffPayloadProjection,
-    DiffPurgeRecord, DiffPurgeStatus, DiffRedactionPolicyVersion, DiffRenderKind,
+    ActivityId, ChangeSetId, DiffArtifactInventoryName, DiffArtifactRelativePath, DiffAttribution,
+    DiffByteCount, DiffChangeKind, DiffContractVersions, DiffEntrySubject, DiffEntrySummary,
+    DiffEvidenceState, DiffEvidenceTimestamps, DiffId, DiffLineCount, DiffListLimit, DiffOrigin,
+    DiffPayloadHash, DiffPayloadProjection, DiffRedactionPolicyVersion, DiffRenderKind,
     DiffRendererVersion, DiffRevision, FileMutationId, RegisteredDiffEvidence, TimestampMillis,
     WorkspaceId, WorkspaceRelativePath,
 };
@@ -505,189 +504,6 @@ fn doctor_artifact_reference(
         uncompressed_hash,
         uncompressed_size,
     })
-}
-
-pub(crate) fn begin_purge(
-    transaction: &Transaction<'_>,
-    command: BeginDiffPurge,
-) -> Result<DiffPurgeRecord, DiffStoreError> {
-    let current = get_by_id(transaction, command.id())?.ok_or(DiffStoreError::RecordMissing)?;
-    ensure_not_goal_linked(transaction, current.change_set_id())?;
-    if command.observed_at().get() < current.created_at().get() {
-        return Err(DiffStoreError::TimestampOrder);
-    }
-    match current.state() {
-        DiffEvidenceState::Ready => mark_purge_pending(transaction, &current, command),
-        DiffEvidenceState::PurgePending
-            if revision_matches_retry(current.revision(), command.expected_revision(), 1) =>
-        {
-            Ok(DiffPurgeRecord::new(
-                current,
-                DiffPurgeStatus::AlreadyPending,
-            ))
-        }
-        DiffEvidenceState::Tombstoned
-            if revision_matches_retry(current.revision(), command.expected_revision(), 2) =>
-        {
-            Ok(DiffPurgeRecord::new(
-                current,
-                DiffPurgeStatus::AlreadyTombstoned,
-            ))
-        }
-        DiffEvidenceState::Intent
-        | DiffEvidenceState::SummaryOnly
-        | DiffEvidenceState::Abandoned
-        | DiffEvidenceState::PurgePending
-        | DiffEvidenceState::Tombstoned => Err(DiffStoreError::InvalidTransition),
-    }
-}
-
-fn mark_purge_pending(
-    transaction: &Transaction<'_>,
-    current: &RegisteredDiffEvidence,
-    command: BeginDiffPurge,
-) -> Result<DiffPurgeRecord, DiffStoreError> {
-    if current.revision() != command.expected_revision() {
-        return Err(DiffStoreError::RevisionConflict);
-    }
-    let DiffPayloadProjection::Ready {
-        relative_path,
-        compressed_hash,
-        uncompressed_hash,
-        compressed_size,
-        uncompressed_size,
-    } = current.payload()
-    else {
-        return Err(DiffStoreError::InvalidTransition);
-    };
-    let next_revision = current
-        .revision()
-        .checked_next()
-        .map_err(|_| DiffStoreError::RevisionOverflow)?;
-    let diff_id = command.id().into_uuid().into_bytes();
-    let changed = transaction.execute(
-        "UPDATE diff_evidence SET state = 4, updated_at_ms = ?1, revision = ?2
-         WHERE diff_id = ?3 AND state = 1 AND revision = ?4",
-        params![
-            command.observed_at().get(),
-            next_revision.get(),
-            diff_id.as_slice(),
-            command.expected_revision().get(),
-        ],
-    )?;
-    if changed != 1 {
-        return Err(DiffStoreError::RevisionConflict);
-    }
-    let updated = get_by_id(transaction, command.id())?.ok_or(DiffStoreError::RecordMissing)?;
-    if !matches!(
-        updated.payload(),
-        DiffPayloadProjection::PurgePending {
-            relative_path: updated_path,
-            compressed_hash: updated_compressed_hash,
-            uncompressed_hash: updated_uncompressed_hash,
-            compressed_size: updated_compressed_size,
-            uncompressed_size: updated_uncompressed_size,
-        } if updated_path == relative_path
-            && updated_compressed_hash == compressed_hash
-            && updated_uncompressed_hash == uncompressed_hash
-            && updated_compressed_size == compressed_size
-            && updated_uncompressed_size == uncompressed_size
-    ) {
-        return Err(DiffStoreError::CorruptRecord("diff.purge_payload"));
-    }
-    Ok(DiffPurgeRecord::new(
-        updated,
-        DiffPurgeStatus::MarkedPending,
-    ))
-}
-
-pub(crate) fn complete_purge(
-    transaction: &Transaction<'_>,
-    command: CompleteDiffPurge,
-) -> Result<DiffPurgeRecord, DiffStoreError> {
-    let current = get_by_id(transaction, command.id())?.ok_or(DiffStoreError::RecordMissing)?;
-    ensure_not_goal_linked(transaction, current.change_set_id())?;
-    if command.observed_at().get() < current.created_at().get() {
-        return Err(DiffStoreError::TimestampOrder);
-    }
-    match current.state() {
-        DiffEvidenceState::PurgePending => {
-            if current.revision() != command.expected_revision() {
-                return Err(DiffStoreError::RevisionConflict);
-            }
-            let next_revision = current
-                .revision()
-                .checked_next()
-                .map_err(|_| DiffStoreError::RevisionOverflow)?;
-            let diff_id = command.id().into_uuid().into_bytes();
-            let changed = transaction.execute(
-                "UPDATE diff_evidence
-                 SET state = 5, pending_relative_path = NULL, artifact_relative_path = NULL,
-                     compressed_hash = NULL, uncompressed_hash = NULL,
-                     compressed_size = NULL, uncompressed_size = NULL,
-                     updated_at_ms = ?1, revision = ?2
-                 WHERE diff_id = ?3 AND state = 4 AND revision = ?4",
-                params![
-                    command.observed_at().get(),
-                    next_revision.get(),
-                    diff_id.as_slice(),
-                    command.expected_revision().get(),
-                ],
-            )?;
-            if changed != 1 {
-                return Err(DiffStoreError::RevisionConflict);
-            }
-            let updated =
-                get_by_id(transaction, command.id())?.ok_or(DiffStoreError::RecordMissing)?;
-            Ok(DiffPurgeRecord::new(updated, DiffPurgeStatus::Tombstoned))
-        }
-        DiffEvidenceState::Tombstoned
-            if revision_matches_retry(current.revision(), command.expected_revision(), 1) =>
-        {
-            Ok(DiffPurgeRecord::new(
-                current,
-                DiffPurgeStatus::AlreadyTombstoned,
-            ))
-        }
-        DiffEvidenceState::Intent
-        | DiffEvidenceState::Ready
-        | DiffEvidenceState::SummaryOnly
-        | DiffEvidenceState::Abandoned
-        | DiffEvidenceState::Tombstoned => Err(DiffStoreError::InvalidTransition),
-    }
-}
-
-fn ensure_not_goal_linked(
-    connection: &Connection,
-    change_set_id: ChangeSetId,
-) -> Result<(), DiffStoreError> {
-    let goal_linked: bool = connection.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM goal_evidence_refs
-            WHERE evidence_kind = 0 AND evidence_id = ?1
-         )",
-        params![change_set_id.into_uuid().as_bytes()],
-        |row| row.get(0),
-    )?;
-    if goal_linked {
-        Err(DiffStoreError::RetentionProtected)
-    } else {
-        Ok(())
-    }
-}
-
-fn revision_matches_retry(current: DiffRevision, expected: DiffRevision, advances: u8) -> bool {
-    let mut candidate = expected;
-    for _ in 0..=advances {
-        if current == candidate {
-            return true;
-        }
-        let Ok(next) = candidate.checked_next() else {
-            return false;
-        };
-        candidate = next;
-    }
-    false
 }
 
 fn query_one(
@@ -1444,18 +1260,6 @@ fn validate_foreign_keys(
 pub enum DiffStoreError {
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
-    #[error("Diff record is missing")]
-    RecordMissing,
-    #[error("Diff Evidence revision is stale")]
-    RevisionConflict,
-    #[error("Diff Evidence revision overflowed")]
-    RevisionOverflow,
-    #[error("Diff Evidence timestamp precedes its durable intent")]
-    TimestampOrder,
-    #[error("Diff Evidence payload transition is invalid")]
-    InvalidTransition,
-    #[error("Diff Evidence is protected by a durable Goal association")]
-    RetentionProtected,
     #[error("Diff byte count exceeds SQLite integer range")]
     SizeOverflow,
     #[error("corrupt Diff Evidence field {0}")]

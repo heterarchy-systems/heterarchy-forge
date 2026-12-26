@@ -17,8 +17,6 @@ use crate::error::ForgeError;
 
 use super::{Command, ParseResult, PrincipalDto, ScopeDto, decode_principal, decode_scope};
 
-const DEFAULT_ASSIGNMENT_LIST_LIMIT: u32 = 64;
-
 fn assignment_id_from_wire(value: Uuid) -> AgentAssignmentId {
     AgentAssignmentId::from_uuid(value)
 }
@@ -164,7 +162,9 @@ pub(super) fn parse_agent_assignment_list(request_id: Uuid, payload: &Value) -> 
         limit: Option<u32>,
     }
     let body: Body = super::parse_body(payload, "agent.assignment.list payload is invalid")?;
-    let limit = body.limit.unwrap_or(DEFAULT_ASSIGNMENT_LIST_LIMIT);
+    let limit = body
+        .limit
+        .unwrap_or(forge_control::MAX_ASSIGNMENT_LIST_RESULTS);
     if limit == 0 || limit > forge_control::MAX_ASSIGNMENT_LIST_RESULTS {
         return Err(ForgeError::invalid_input(
             "the assignment list limit is out of range",

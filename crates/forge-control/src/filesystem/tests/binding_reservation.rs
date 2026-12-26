@@ -32,7 +32,7 @@ fn reserved_binding_cannot_acquire_effect_authority_and_rechecks_closed_session(
         freeze,
         reservation: AgentBindingReservationRequest::new(
             id(0xBC05),
-            fixture.activity.activity_id,
+            fixture.activity_id,
             forge_domain::AgentInstanceId::from_uuid(id(0xBC06)),
             session.session().id(),
             principal,
@@ -53,13 +53,13 @@ fn reserved_binding_cannot_acquire_effect_authority_and_rechecks_closed_session(
         .clone();
     let lease = WriterLeaseAcquireRequest {
         scope: fixture.scope.clone(),
-        activity_id: fixture.activity.activity_id,
+        activity_id: fixture.activity_id,
         agent_id: request.reservation.agent_id(),
         principal,
         command: AcquireWriterLease::new(
             WriterLeaseId::from_uuid(id(0xBC07)),
             fixture.scope.workspace_id(),
-            fixture.activity.activity_id,
+            fixture.activity_id,
             request.reservation.agent_id(),
             scope,
             WriterLeaseDurationMillis::new(1000)?,

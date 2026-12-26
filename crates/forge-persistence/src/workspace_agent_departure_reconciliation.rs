@@ -289,11 +289,6 @@ fn apply_detach(
         current.id(),
         detach.activity_id(),
     )?;
-    workspace_coordinators::ensure_no_active_execution(
-        transaction,
-        current.id(),
-        detach.activity_id(),
-    )?;
 
     let updated =
         workspace_agents::detach_in_transaction(transaction, &current, detach.observed_at())?;
@@ -394,16 +389,6 @@ fn apply_handoff(
         actor.activity_id(),
     )?;
     workspace_coordinators::ensure_no_active_writer_lease(
-        transaction,
-        target.id(),
-        actor.activity_id(),
-    )?;
-    workspace_coordinators::ensure_no_active_execution(
-        transaction,
-        source.id(),
-        actor.activity_id(),
-    )?;
-    workspace_coordinators::ensure_no_active_execution(
         transaction,
         target.id(),
         actor.activity_id(),

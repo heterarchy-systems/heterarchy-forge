@@ -1224,20 +1224,6 @@ pub(crate) fn map_state_layout_error(error: forge_workspace::StateLayoutError) -
 }
 
 pub(crate) fn map_store_error(error: WorkspaceStoreError) -> ControlError {
-    if matches!(
-        &error,
-        WorkspaceStoreError::ExecutionJournalCommittedUnconfirmed { .. }
-            | WorkspaceStoreError::ApprovalCleanupCommittedUnconfirmed { .. }
-            | WorkspaceStoreError::Approval(
-                forge_persistence::ApprovalStoreError::CleanupCommittedUnconfirmed { .. }
-                    | forge_persistence::ApprovalStoreError::CleanupRollbackUnconfirmed { .. }
-            )
-            | WorkspaceStoreError::Execution(
-                forge_persistence::ExecutionStoreError::CommittedUnconfirmed { .. }
-            )
-    ) {
-        return ControlError::committed();
-    }
     let code = match &error {
         WorkspaceStoreError::OutdatedSchema { .. }
         | WorkspaceStoreError::UnsupportedForReadOnly { .. } => {
@@ -1312,86 +1298,13 @@ fn validate_activity_observation_ids(ids: &[ActivityId]) -> Result<(), ControlEr
 
 pub(crate) fn map_activity_store_error(error: WorkspaceStoreError) -> ControlError {
     match error {
-        WorkspaceStoreError::ApprovalCleanupCommittedUnconfirmed { .. }
-        | WorkspaceStoreError::Approval(
-            forge_persistence::ApprovalStoreError::CleanupCommittedUnconfirmed { .. }
-            | forge_persistence::ApprovalStoreError::CleanupRollbackUnconfirmed { .. },
-        )
-        | WorkspaceStoreError::ExecutionJournalCommittedUnconfirmed { .. }
-        | WorkspaceStoreError::Execution(
-            forge_persistence::ExecutionStoreError::CommittedUnconfirmed { .. },
-        ) => ControlError::committed(),
-        WorkspaceStoreError::Dag(source)
-        | WorkspaceStoreError::Approval(forge_persistence::ApprovalStoreError::Dag(source)) => {
-            crate::dag::map_dag_store_error(WorkspaceStoreError::Dag(source))
-        }
-        WorkspaceStoreError::Approval(forge_persistence::ApprovalStoreError::Goal(source)) => {
-            crate::goal::map_goal_store_error(WorkspaceStoreError::Goal(source))
-        }
-        WorkspaceStoreError::Approval(forge_persistence::ApprovalStoreError::Execution(source)) => {
-            map_activity_store_error(WorkspaceStoreError::Execution(source))
-        }
+        WorkspaceStoreError::Dag(_) => crate::dag::map_dag_store_error(error),
         error => map_activity_store_code(error),
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "one closed error-family mapping preserves conflict, expiry and unknown-outcome distinctions"
-)]
 fn map_activity_store_code(error: WorkspaceStoreError) -> ControlError {
     let code = match &error {
-        WorkspaceStoreError::Approval(
-            forge_persistence::ApprovalStoreError::ApprovalMissing
-            | forge_persistence::ApprovalStoreError::GrantMissing,
-        ) => ControlErrorCode::ApprovalNotFound,
-        WorkspaceStoreError::Approval(forge_persistence::ApprovalStoreError::InvalidExpiry) => {
-            ControlErrorCode::ApprovalExpired
-        }
-        WorkspaceStoreError::Approval(
-            forge_persistence::ApprovalStoreError::IdentityConflict
-            | forge_persistence::ApprovalStoreError::WorkspaceMismatch
-            | forge_persistence::ApprovalStoreError::PolicyRevisionConflict
-            | forge_persistence::ApprovalStoreError::RevisionConflict
-            | forge_persistence::ApprovalStoreError::InvalidTransition
-            | forge_persistence::ApprovalStoreError::GrantMismatch
-            | forge_persistence::ApprovalStoreError::GrantReplay
-            | forge_persistence::ApprovalStoreError::CleanupPlanMismatch,
-        ) => ControlErrorCode::ApprovalConflict,
-        WorkspaceStoreError::Approval(
-            forge_persistence::ApprovalStoreError::CleanupLimitExceeded,
-        ) => ControlErrorCode::InvalidInput,
-        WorkspaceStoreError::Approval(
-            forge_persistence::ApprovalStoreError::AdmissionEnvelope(source),
-        ) => match source {
-            forge_persistence::AdmissionEnvelopeError::Invalid(
-                forge_domain::ExecutionAdmissionError::Expired,
-            ) => ControlErrorCode::ApprovalExpired,
-            forge_persistence::AdmissionEnvelopeError::Sqlite(_)
-            | forge_persistence::AdmissionEnvelopeError::DamagedSchema(_)
-            | forge_persistence::AdmissionEnvelopeError::CorruptRecord => {
-                ControlErrorCode::PersistenceFailure
-            }
-            forge_persistence::AdmissionEnvelopeError::Invalid(_)
-            | forge_persistence::AdmissionEnvelopeError::IdentityConflict => {
-                ControlErrorCode::ExecutionConflict
-            }
-        },
-        WorkspaceStoreError::Approval(
-            forge_persistence::ApprovalStoreError::AdmissionEnvelopeMismatch,
-        )
-        | WorkspaceStoreError::Execution(
-            forge_persistence::ExecutionStoreError::IdentityConflict
-            | forge_persistence::ExecutionStoreError::AgentAuthorityConflict
-            | forge_persistence::ExecutionStoreError::GeneratedArtifactConflict
-            | forge_persistence::ExecutionStoreError::NativeClosureAlreadyExists
-            | forge_persistence::ExecutionStoreError::NativeClosureConflict
-            | forge_persistence::ExecutionStoreError::NativeClosureOutputConflict
-            | forge_persistence::ExecutionStoreError::NativeClosureArtifactConflict
-            | forge_persistence::ExecutionStoreError::Terminal
-            | forge_persistence::ExecutionStoreError::InvalidTransition
-            | forge_persistence::ExecutionStoreError::RevisionConflict,
-        ) => ControlErrorCode::ExecutionConflict,
         WorkspaceStoreError::ActivityNotFound(_) => ControlErrorCode::ActivityNotFound,
         WorkspaceStoreError::GoalDeletion(
             forge_persistence::GoalDeletionStoreError::DamagedSchema(_),

@@ -7,8 +7,7 @@
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, AgentAttachmentProjection, AgentContextProjection,
     AgentFocus, AgentInstanceId, AgentInstanceRevision, AgentListLimit, AgentWorkUpdate,
-    AuthenticatedPrincipal, ExecutionAgentProvenance, ExecutionCommandId, ExecutionId,
-    GoalNodeAttribution, RegisteredAgentInstance, SetAgentFocus, TimestampMillis,
+    AuthenticatedPrincipal, RegisteredAgentInstance, SetAgentFocus, TimestampMillis,
 };
 use forge_persistence::{AgentStoreError, WorkspaceStore, WorkspaceStoreError};
 
@@ -29,35 +28,6 @@ pub struct AgentFocusRequest {
     pub expected_revision: AgentInstanceRevision,
     pub focus: AgentFocus,
     pub observed_at: TimestampMillis,
-}
-
-/// Exact Agent work authority required before an agent-originated execution
-/// may enter the approval/execution pipeline.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentExecutionAuthorityRequest {
-    pub session_id: forge_domain::AgentSessionId,
-    pub scope: ResolvedWorkspaceScope,
-    pub activity_id: ActivityId,
-    pub agent_id: AgentInstanceId,
-    pub expected_revision: AgentInstanceRevision,
-    pub principal: AuthenticatedPrincipal,
-    pub attribution: GoalNodeAttribution,
-    pub command_id: ExecutionCommandId,
-}
-
-impl AgentExecutionAuthorityRequest {
-    pub(crate) fn provenance(&self, execution_id: ExecutionId) -> ExecutionAgentProvenance {
-        ExecutionAgentProvenance::new(
-            execution_id,
-            self.agent_id,
-            self.expected_revision,
-            self.principal,
-            self.attribution,
-            self.command_id.clone(),
-            self.session_id,
-        )
-    }
 }
 
 /// Request to append one bounded operator-safe public work update.
@@ -214,56 +184,6 @@ impl ForgeControl {
         Ok(result)
     }
 
-    /// Verify the exact attached Agent and Goal/DAG/node focus before an
-    /// agent-originated process request is allowed to enter approval.
-    pub fn verify_agent_execution_authority(
-        &self,
-        request: &AgentExecutionAuthorityRequest,
-    ) -> Result<(), ControlError> {
-        let _session = self.agent_session_resolve(crate::AgentSessionResolveRequest {
-            session_id: request.session_id,
-            principal: request.principal,
-        })?;
-        let (scope, store) = self.open_exact_workspace(&request.scope)?;
-        let agent = store
-            .get_agent(request.agent_id)
-            .map_err(map_agent_store_error)?
-            .ok_or_else(|| ControlError::new(ControlErrorCode::AgentNotFound))?;
-        if agent.workspace_id() != scope.workspace_id()
-            || agent.activity_id() != request.activity_id
-            || agent.revision() != request.expected_revision
-            || agent.principal() != request.principal
-            || agent.session_id() != Some(request.session_id)
-            || !agent.attachment_state().is_attached()
-        {
-            return Err(ControlError::new(ControlErrorCode::AgentConflict));
-        }
-
-        let focus = agent.focus();
-        let goal = focus
-            .goal()
-            .ok_or_else(|| ControlError::new(ControlErrorCode::AgentFocusConflict))?;
-        let dag_revision = focus
-            .dag_revision()
-            .ok_or_else(|| ControlError::new(ControlErrorCode::AgentFocusConflict))?;
-        let node = focus
-            .node()
-            .ok_or_else(|| ControlError::new(ControlErrorCode::AgentFocusConflict))?;
-        let attribution = request.attribution;
-        if goal.goal_id() != attribution.goal_id()
-            || goal.expected_revision() != attribution.expected_goal_revision()
-            || dag_revision != attribution.dag_revision()
-            || node.node_id() != attribution.node_id()
-            || node.expected_revision() != attribution.expected_node_revision()
-        {
-            return Err(ControlError::new(ControlErrorCode::AgentFocusConflict));
-        }
-        if !self.committed_scope_matches_with_store(&scope, &store) {
-            return Err(ControlError::new(ControlErrorCode::WorkspaceRootConflict));
-        }
-        Ok(())
-    }
-
     pub(crate) fn confirm_agent_read(
         &self,
         scope: &ResolvedWorkspaceScope,
@@ -367,10 +287,9 @@ mod tests {
     use forge_domain::{
         AgentDeclaredRole, AgentDisplayName, AgentInstanceId, AgentListLimit, AgentSessionId,
         AgentSessionOpenRequestId, AgentTransportKind, AgentWorkPhase, AgentWorkSummary,
-        AgentWorkUpdate, AgentWorkUpdateId, AgentWorkUpdateSequence, DagNodeId, DagNodeRevision,
-        DagRevisionNumber, DirectTokenId, EstablishWorkspace, ExecutionCommandId, GoalId,
-        GoalNodeAttribution, GoalRevision, LocationId, LocationRevision, OpenAgentSession,
-        RuntimeInstanceId, WorkspaceId, WorkspaceRoot,
+        AgentWorkUpdate, AgentWorkUpdateId, AgentWorkUpdateSequence, DirectTokenId,
+        EstablishWorkspace, LocationId, LocationRevision, OpenAgentSession, RuntimeInstanceId,
+        WorkspaceId, WorkspaceRoot,
     };
     use forge_persistence::{AgentSessionCatalog, GlobalRegistry, WorkspaceStore};
     use forge_workspace::{LocationService, WorkspaceStateLayout};
@@ -673,7 +592,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
     fn closed_session_fences_focus_work_update_and_execution_authority()
     -> Result<(), Box<dyn std::error::Error>> {
         let fixture = fixture()?;
@@ -767,27 +685,6 @@ mod tests {
             Err(error) if error.code() == ControlErrorCode::AgentSessionClosed
         ));
 
-        let authority = AgentExecutionAuthorityRequest {
-            session_id,
-            scope: fixture.scope,
-            activity_id: fixture.activity_id,
-            agent_id: attached.id(),
-            expected_revision: attached.revision(),
-            principal: AuthenticatedPrincipal::TrustedStdio,
-            attribution: GoalNodeAttribution::new(
-                GoalId::from_uuid(Uuid::from_u128(0xB00B)),
-                GoalRevision::INITIAL,
-                DagRevisionNumber::INITIAL,
-                DagNodeId::from_uuid(Uuid::from_u128(0xB00C)),
-                DagNodeRevision::INITIAL,
-            ),
-            command_id: ExecutionCommandId::new("make:ci".to_owned())?,
-        };
-        let execution_error = fixture.control.verify_agent_execution_authority(&authority);
-        assert!(matches!(
-            execution_error,
-            Err(error) if error.code() == ControlErrorCode::AgentSessionClosed
-        ));
         fs::remove_dir_all(fixture.root)?;
         Ok(())
     }

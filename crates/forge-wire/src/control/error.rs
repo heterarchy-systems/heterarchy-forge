@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fmt;
 
-use forge_domain::{ActivityId, ApprovalRequestId, ExecutionId, FileEntryKind, WriterLeaseId};
+use forge_domain::{ActivityId, FileEntryKind, WriterLeaseId};
 
 const PROJECTION_RESYNC_REQUIRED_SUMMARY: &str = "the operational projection cannot continue from its durable source cursor and requires resynchronization";
 
@@ -16,7 +16,6 @@ const PROJECTION_RESYNC_REQUIRED_SUMMARY: &str = "the operational projection can
 pub enum ControlErrorCode {
     InvalidInput = 1000,
     AuthorizationRequired = 1004,
-    RequestCancelled = 1005,
     ToolUnavailable = 1006,
     LocationNotFound = 1001,
     LocationRevisionConflict = 1002,
@@ -28,7 +27,6 @@ pub enum ControlErrorCode {
     WorkspaceRevisionConflict = 1104,
     WorkspaceRootConflict = 1105,
     WorkspaceSchemaOutdated = 1106,
-    WorkspaceQueueSettingsConflict = 1107,
     WorkspaceRemovalBlocked = 1108,
     ActivityNotFound = 1200,
     ActivityConflict = 1201,
@@ -39,7 +37,6 @@ pub enum ControlErrorCode {
     CapacityExceeded = 1400,
     WorkerClosed = 1401,
     WorkerShuttingDown = 1402,
-    WorkspaceScopeOverlap = 1500,
     FilePathDenied = 1501,
     FileNotFound = 1502,
     FileConflict = 1503,
@@ -48,15 +45,6 @@ pub enum ControlErrorCode {
     InvalidPathKind = 1509,
     DiffNotFound = 1600,
     DiffUnavailable = 1601,
-    ExecutionNotFound = 1700,
-    ExecutionConflict = 1701,
-    RustCiToolchainUnavailable = 1702,
-    ExecutionProvenanceConflict = 1703,
-    /// The server-owned project command catalog changed after discovery.
-    CommandCatalogChanged = 1704,
-    ApprovalNotFound = 1800,
-    ApprovalConflict = 1801,
-    ApprovalExpired = 1802,
     GoalNotFound = 1850,
     GoalConflict = 1851,
     GoalCompletionBlocked = 1852,
@@ -92,7 +80,6 @@ impl ControlErrorCode {
         match self {
             Self::InvalidInput => "CONTROL_INVALID_INPUT",
             Self::AuthorizationRequired => "CONTROL_AUTHORIZATION_REQUIRED",
-            Self::RequestCancelled => "CONTROL_REQUEST_CANCELLED",
             Self::ToolUnavailable => "CONTROL_TOOL_UNAVAILABLE",
             Self::LocationNotFound => "CONTROL_LOCATION_NOT_FOUND",
             Self::LocationRevisionConflict => "CONTROL_LOCATION_REVISION_CONFLICT",
@@ -104,7 +91,6 @@ impl ControlErrorCode {
             Self::WorkspaceRevisionConflict => "CONTROL_WORKSPACE_REVISION_CONFLICT",
             Self::WorkspaceRootConflict => "CONTROL_WORKSPACE_ROOT_CONFLICT",
             Self::WorkspaceSchemaOutdated => "CONTROL_WORKSPACE_SCHEMA_OUTDATED",
-            Self::WorkspaceQueueSettingsConflict => "CONTROL_WORKSPACE_QUEUE_SETTINGS_CONFLICT",
             Self::WorkspaceRemovalBlocked => "CONTROL_WORKSPACE_REMOVAL_BLOCKED",
             Self::ActivityNotFound => "CONTROL_ACTIVITY_NOT_FOUND",
             Self::ActivityConflict => "CONTROL_ACTIVITY_CONFLICT",
@@ -115,7 +101,6 @@ impl ControlErrorCode {
             Self::CapacityExceeded => "CONTROL_CAPACITY_EXCEEDED",
             Self::WorkerClosed => "CONTROL_WORKER_CLOSED",
             Self::WorkerShuttingDown => "CONTROL_WORKER_SHUTTING_DOWN",
-            Self::WorkspaceScopeOverlap => "CONTROL_WORKSPACE_SCOPE_OVERLAP",
             Self::FilePathDenied => "CONTROL_FILE_PATH_DENIED",
             Self::FileNotFound => "CONTROL_FILE_NOT_FOUND",
             Self::FileConflict => "CONTROL_FILE_CONFLICT",
@@ -123,14 +108,6 @@ impl ControlErrorCode {
             Self::InvalidPathKind => "CONTROL_INVALID_PATH_KIND",
             Self::DiffNotFound => "CONTROL_DIFF_NOT_FOUND",
             Self::DiffUnavailable => "CONTROL_DIFF_UNAVAILABLE",
-            Self::ExecutionNotFound => "CONTROL_EXECUTION_NOT_FOUND",
-            Self::ExecutionConflict => "CONTROL_EXECUTION_CONFLICT",
-            Self::RustCiToolchainUnavailable => "CONTROL_RUST_CI_TOOLCHAIN_UNAVAILABLE",
-            Self::ExecutionProvenanceConflict => "CONTROL_EXECUTION_PROVENANCE_CONFLICT",
-            Self::CommandCatalogChanged => "CONTROL_COMMAND_CATALOG_CHANGED",
-            Self::ApprovalNotFound => "CONTROL_APPROVAL_NOT_FOUND",
-            Self::ApprovalConflict => "CONTROL_APPROVAL_CONFLICT",
-            Self::ApprovalExpired => "CONTROL_APPROVAL_EXPIRED",
             Self::GoalNotFound => "CONTROL_GOAL_NOT_FOUND",
             Self::GoalConflict => "CONTROL_GOAL_CONFLICT",
             Self::GoalCompletionBlocked => "CONTROL_GOAL_COMPLETION_BLOCKED",
@@ -164,7 +141,6 @@ impl ControlErrorCode {
         match self {
             Self::InvalidInput => "control input was invalid",
             Self::AuthorizationRequired => "authentication is required for this request",
-            Self::RequestCancelled => "the control request was cancelled",
             Self::ToolUnavailable => "the requested tool is unavailable",
             Self::LocationNotFound => "the requested Location was not found",
             Self::LocationRevisionConflict => "the Location revision is stale",
@@ -176,9 +152,6 @@ impl ControlErrorCode {
             Self::WorkspaceRevisionConflict => "the Workspace revision is stale",
             Self::WorkspaceRootConflict => "the Workspace root no longer matches",
             Self::WorkspaceSchemaOutdated => "the Workspace schema is outdated and unsupported",
-            Self::WorkspaceQueueSettingsConflict => {
-                "the Workspace queue preference changed; reload before saving again"
-            }
             Self::WorkspaceRemovalBlocked => {
                 "durable work or a maintenance fence blocks state removal"
             }
@@ -193,7 +166,6 @@ impl ControlErrorCode {
             Self::CapacityExceeded => "the control queue is at capacity",
             Self::WorkerClosed => "the control worker is closed",
             Self::WorkerShuttingDown => "the control worker is shutting down",
-            Self::WorkspaceScopeOverlap => "the Workspace effect scope overlaps another scope",
             Self::FilePathDenied => "the requested file path is denied",
             Self::FileNotFound => "the requested file was not found",
             Self::FileConflict => "the requested file effect conflicts with current state",
@@ -201,18 +173,6 @@ impl ControlErrorCode {
             Self::InvalidPathKind => "the requested source path has an unexpected object kind",
             Self::DiffNotFound => "the requested Diff Evidence was not found",
             Self::DiffUnavailable => "the requested Diff Evidence is unavailable",
-            Self::ExecutionNotFound => "the requested execution was not found",
-            Self::ExecutionConflict => "the execution conflicts with durable state",
-            Self::RustCiToolchainUnavailable => "the required Rust CI toolchain is unavailable",
-            Self::ExecutionProvenanceConflict => {
-                "the execution authority does not match durable provenance"
-            }
-            Self::CommandCatalogChanged => {
-                "the server-owned project command catalog changed after discovery"
-            }
-            Self::ApprovalNotFound => "the requested approval was not found",
-            Self::ApprovalConflict => "the approval conflicts with durable state",
-            Self::ApprovalExpired => "the approval is expired",
             Self::GoalNotFound => "the requested Goal was not found",
             Self::GoalConflict => "the Goal conflicts with durable state",
             Self::GoalCompletionBlocked => "the Goal is blocked by required verification",
@@ -258,7 +218,6 @@ impl ControlErrorCode {
 pub enum ControlErrorCategory {
     InputValidation,
     Authentication,
-    Cancellation,
     WorkspaceState,
     RevisionConflict,
     Lease,
@@ -268,8 +227,6 @@ pub enum ControlErrorCategory {
     PathConfinement,
     SourcePrecondition,
     Evidence,
-    Execution,
-    Approval,
     WorkState,
     RecoveryRequired,
     Authority,
@@ -281,7 +238,6 @@ impl ControlErrorCategory {
         match self {
             Self::InputValidation => "input_validation",
             Self::Authentication => "authentication",
-            Self::Cancellation => "cancellation",
             Self::WorkspaceState => "workspace_state",
             Self::RevisionConflict => "revision_conflict",
             Self::Lease => "lease",
@@ -291,8 +247,6 @@ impl ControlErrorCategory {
             Self::PathConfinement => "path_confinement",
             Self::SourcePrecondition => "source_precondition",
             Self::Evidence => "evidence",
-            Self::Execution => "execution",
-            Self::Approval => "approval",
             Self::WorkState => "work_state",
             Self::RecoveryRequired => "recovery_required",
             Self::Authority => "authority",
@@ -306,7 +260,6 @@ impl ControlErrorCategory {
 pub enum ControlRecoveryAction {
     CorrectInput,
     Authenticate,
-    DoNotRetry,
     WaitForCapacity,
     ReduceRequest,
     Reconnect,
@@ -314,16 +267,12 @@ pub enum ControlRecoveryAction {
     InspectWorkspace,
     RefreshWork,
     ReadSource,
-    InspectAdmission,
     InspectActivity,
     InspectLease,
-    InspectExecution,
-    InspectApproval,
     InspectEvidence,
     InspectSession,
     InspectReplay,
     RefreshCapabilities,
-    InspectRuntime,
     ReadBack,
 }
 
@@ -332,7 +281,6 @@ impl ControlRecoveryAction {
         match self {
             Self::CorrectInput => "correct_input",
             Self::Authenticate => "authenticate",
-            Self::DoNotRetry => "do_not_retry",
             Self::WaitForCapacity => "wait_for_capacity",
             Self::ReduceRequest => "reduce_request",
             Self::Reconnect => "reconnect",
@@ -340,16 +288,12 @@ impl ControlRecoveryAction {
             Self::InspectWorkspace => "inspect_workspace",
             Self::RefreshWork => "refresh_work",
             Self::ReadSource => "read_source",
-            Self::InspectAdmission => "inspect_admission",
             Self::InspectActivity => "inspect_activity",
             Self::InspectLease => "inspect_lease",
-            Self::InspectExecution => "inspect_execution",
-            Self::InspectApproval => "inspect_approval",
             Self::InspectEvidence => "inspect_evidence",
             Self::InspectSession => "inspect_session",
             Self::InspectReplay => "inspect_replay",
             Self::RefreshCapabilities => "refresh_capabilities",
-            Self::InspectRuntime => "inspect_runtime",
             Self::ReadBack => "read_back",
         }
     }
@@ -364,9 +308,6 @@ impl ControlRecoveryAction {
             }
             Self::Authenticate => {
                 "Authenticate the current connection through its normal supported login flow."
-            }
-            Self::DoNotRetry => {
-                "The request was cancelled. Inspect its current state before deciding on new work."
             }
             Self::WaitForCapacity => {
                 "Wait for admission capacity and inspect current state before deciding on a new request."
@@ -389,20 +330,11 @@ impl ControlRecoveryAction {
             Self::ReadSource => {
                 "Read current source hashes and the durable mutation result before preparing a genuinely new edit."
             }
-            Self::InspectAdmission => {
-                "Inspect the command_run result or pending Approval with approval_get; do not assume an Execution exists."
-            }
             Self::InspectActivity => {
                 "Read the predecessor Activity and its successor relation with the exact Activity IDs before retrying."
             }
             Self::InspectLease => {
                 "Inspect current lease ownership. Renew or recover only through the authorized lifecycle; do not take over live ownership."
-            }
-            Self::InspectExecution => {
-                "Read the existing execution and its result before submitting more work."
-            }
-            Self::InspectApproval => {
-                "Read the current approval and policy state before requesting a new approval."
             }
             Self::InspectEvidence => {
                 "Read the referenced evidence and its current work attribution before changing associations."
@@ -416,9 +348,6 @@ impl ControlRecoveryAction {
             Self::RefreshCapabilities => {
                 "Refresh the connector tool catalog and compare the server build and tool-set revision before choosing a supported operation."
             }
-            Self::InspectRuntime => {
-                "Inspect the configured execution runtime and required toolchain before resubmitting the original command intent."
-            }
             Self::ReadBack => {
                 "Read back durable state and inspect recovery status before any further write; the previous outcome is not confirmed."
             }
@@ -429,7 +358,6 @@ impl ControlRecoveryAction {
 /// What this error proves about the requested operation's admission and outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlOperationOutcome {
-    NotAdmitted,
     Unknown,
     CommittedButUnconfirmed,
 }
@@ -449,13 +377,6 @@ pub enum ControlErrorDetails {
     WriterLeaseConflict {
         lease_id: WriterLeaseId,
     },
-    ApprovalTarget {
-        approval_id: ApprovalRequestId,
-        execution_id: ExecutionId,
-    },
-    ExecutionTarget {
-        execution_id: ExecutionId,
-    },
     ActivitySuccessorTarget {
         predecessor_activity_id: ActivityId,
         successor_activity_id: ActivityId,
@@ -465,7 +386,6 @@ pub enum ControlErrorDetails {
 impl ControlOperationOutcome {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::NotAdmitted => "not_admitted",
             Self::Unknown => "unknown",
             Self::CommittedButUnconfirmed => "committed_but_unconfirmed",
         }
@@ -477,10 +397,7 @@ impl ControlErrorCode {
         match self {
             Self::InvalidInput => ControlErrorCategory::InputValidation,
             Self::AuthorizationRequired => ControlErrorCategory::Authentication,
-            Self::RequestCancelled => ControlErrorCategory::Cancellation,
-            Self::ToolUnavailable | Self::RustCiToolchainUnavailable => {
-                ControlErrorCategory::CapabilitySurface
-            }
+            Self::ToolUnavailable => ControlErrorCategory::CapabilitySurface,
             Self::LocationNotFound
             | Self::LocationUnavailable
             | Self::WorkspaceNotFound
@@ -492,7 +409,6 @@ impl ControlErrorCode {
             | Self::WorkspaceSchemaOutdated => ControlErrorCategory::WorkspaceState,
             Self::LocationRevisionConflict
             | Self::WorkspaceRevisionConflict
-            | Self::WorkspaceQueueSettingsConflict
             | Self::ActivityConflict
             | Self::GoalConflict
             | Self::DagConflict
@@ -510,21 +426,12 @@ impl ControlErrorCode {
                 ControlErrorCategory::RuntimeAvailability
             }
             Self::AgentSessionAuthorityUnavailable => ControlErrorCategory::RuntimeAvailability,
-            Self::WorkspaceScopeOverlap | Self::FilePathDenied | Self::InvalidPathKind => {
-                ControlErrorCategory::PathConfinement
-            }
+            Self::FilePathDenied | Self::InvalidPathKind => ControlErrorCategory::PathConfinement,
             Self::FileNotFound | Self::FileConflict => ControlErrorCategory::SourcePrecondition,
             Self::DiffNotFound
             | Self::DiffUnavailable
             | Self::GoalEvidenceConflict
             | Self::AgentEvidenceConflict => ControlErrorCategory::Evidence,
-            Self::ExecutionNotFound
-            | Self::ExecutionConflict
-            | Self::ExecutionProvenanceConflict => ControlErrorCategory::Execution,
-            Self::CommandCatalogChanged => ControlErrorCategory::CapabilitySurface,
-            Self::ApprovalNotFound | Self::ApprovalConflict | Self::ApprovalExpired => {
-                ControlErrorCategory::Approval
-            }
             Self::ActivityNotFound
             | Self::GoalNotFound
             | Self::GoalCompletionBlocked
@@ -545,16 +452,11 @@ impl ControlErrorCode {
 
     pub const fn recovery_action(self) -> ControlRecoveryAction {
         match self {
-            Self::InvalidInput
-            | Self::FilePathDenied
-            | Self::WorkspaceScopeOverlap
-            | Self::InvalidPathKind => ControlRecoveryAction::CorrectInput,
-            Self::AuthorizationRequired => ControlRecoveryAction::Authenticate,
-            Self::RequestCancelled => ControlRecoveryAction::DoNotRetry,
-            Self::ToolUnavailable | Self::CommandCatalogChanged => {
-                ControlRecoveryAction::RefreshCapabilities
+            Self::InvalidInput | Self::FilePathDenied | Self::InvalidPathKind => {
+                ControlRecoveryAction::CorrectInput
             }
-            Self::RustCiToolchainUnavailable => ControlRecoveryAction::InspectRuntime,
+            Self::AuthorizationRequired => ControlRecoveryAction::Authenticate,
+            Self::ToolUnavailable => ControlRecoveryAction::RefreshCapabilities,
             Self::CapacityExceeded => ControlRecoveryAction::WaitForCapacity,
             Self::FileCapacityExceeded => ControlRecoveryAction::ReduceRequest,
             Self::WorkerClosed
@@ -563,8 +465,7 @@ impl ControlErrorCode {
             Self::LocationNotFound
             | Self::LocationRevisionConflict
             | Self::WorkspaceNotFound
-            | Self::WorkspaceRevisionConflict
-            | Self::WorkspaceQueueSettingsConflict => ControlRecoveryAction::RefreshWorkspace,
+            | Self::WorkspaceRevisionConflict => ControlRecoveryAction::RefreshWorkspace,
             Self::LocationUnavailable
             | Self::WorkspaceNotInitialized
             | Self::WorkspaceStateUnavailable
@@ -591,13 +492,6 @@ impl ControlErrorCode {
             | Self::WriterLeaseNotFound
             | Self::WriterLeaseConflict
             | Self::WriterLeaseRecoveryRequired => ControlRecoveryAction::InspectLease,
-            Self::ExecutionNotFound => ControlRecoveryAction::InspectAdmission,
-            Self::ExecutionConflict | Self::ExecutionProvenanceConflict => {
-                ControlRecoveryAction::InspectAdmission
-            }
-            Self::ApprovalNotFound | Self::ApprovalConflict | Self::ApprovalExpired => {
-                ControlRecoveryAction::InspectApproval
-            }
             Self::DiffNotFound
             | Self::DiffUnavailable
             | Self::GoalEvidenceConflict
@@ -628,7 +522,6 @@ pub struct ControlErrorView {
     code: ControlErrorCode,
     committed: bool,
     outcome: ControlOperationOutcome,
-    retryable: bool,
     details: ControlErrorDetails,
 }
 
@@ -644,50 +537,14 @@ impl ControlErrorView {
             } else {
                 ControlOperationOutcome::Unknown
             },
-            retryable: false,
             details: ControlErrorDetails::None,
         }
-    }
-
-    /// Use only when the caller proves rejection before request admission.
-    pub const fn not_admitted(code: ControlErrorCode) -> Self {
-        if matches!(code, ControlErrorCode::CommittedButUnconfirmed) {
-            return Self::from_service(code, true);
-        }
-        Self {
-            code,
-            committed: false,
-            outcome: ControlOperationOutcome::NotAdmitted,
-            retryable: false,
-            details: ControlErrorDetails::None,
-        }
-    }
-
-    /// A failed queue send proves that this request was not admitted.
-    pub const fn retryable_admission() -> Self {
-        Self {
-            code: ControlErrorCode::CapacityExceeded,
-            committed: false,
-            outcome: ControlOperationOutcome::NotAdmitted,
-            retryable: true,
-            details: ControlErrorDetails::None,
-        }
-    }
-
-    pub const fn unknown(code: ControlErrorCode) -> Self {
-        Self::from_service(code, false)
     }
 
     #[must_use]
     pub const fn with_details(mut self, details: ControlErrorDetails) -> Self {
         self.details = details;
         self
-    }
-
-    /// An inner admission failure cannot prove that earlier outer steps had no effect.
-    #[must_use]
-    pub const fn after_admission(self) -> Self {
-        Self::from_service(self.code, self.committed).with_details(self.details)
     }
 
     pub const fn code(self) -> ControlErrorCode {
@@ -698,9 +555,6 @@ impl ControlErrorView {
     }
     pub const fn category(self) -> ControlErrorCategory {
         self.code.category()
-    }
-    pub const fn retryable(self) -> bool {
-        self.retryable
     }
     pub const fn outcome(self) -> ControlOperationOutcome {
         self.outcome
@@ -720,7 +574,6 @@ impl ControlErrorView {
                     ControlErrorCode::WorkerClosed
                         | ControlErrorCode::WorkerShuttingDown
                         | ControlErrorCode::CapacityExceeded
-                        | ControlErrorCode::RequestCancelled
                 ))
         {
             ControlRecoveryAction::ReadBack
@@ -728,12 +581,6 @@ impl ControlErrorView {
             match self.details {
                 ControlErrorDetails::WorkspaceRegistrationUnknown => {
                     ControlRecoveryAction::ReadBack
-                }
-                ControlErrorDetails::ApprovalTarget { .. } => {
-                    ControlRecoveryAction::InspectApproval
-                }
-                ControlErrorDetails::ExecutionTarget { .. } => {
-                    ControlRecoveryAction::InspectExecution
                 }
                 ControlErrorDetails::ActivitySuccessorTarget { .. } => {
                     ControlRecoveryAction::InspectActivity
@@ -746,13 +593,7 @@ impl ControlErrorView {
     }
 
     pub const fn recovery_hint(self) -> &'static str {
-        if self.retryable {
-            "The request was not admitted. Retry the same request identity and intent after bounded backoff when capacity is available."
-        } else if matches!(self.code, ControlErrorCode::CommandCatalogChanged) {
-            "The command catalog fingerprint changed. Refresh command_list, submit a new intent with a new execution ID, or read the existing pending Approval with approval_get before deciding."
-        } else {
-            self.recovery_action().hint()
-        }
+        self.recovery_action().hint()
     }
 }
 
@@ -800,17 +641,6 @@ impl ControlError {
             committed: true,
             details: ControlErrorDetails::None,
             source: None,
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn committed_with_source<E>(source: E) -> Self
-    where
-        E: Error + Send + Sync + 'static,
-    {
-        Self {
-            source: Some(Box::new(source)),
-            ..Self::committed()
         }
     }
 

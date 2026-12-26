@@ -4,17 +4,14 @@
 
 use std::fs;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use forge_backend::config::BackendConfig;
 use forge_backend::http::{assemble, serve};
-use forge_control::{
-    ForgeApprovalCoordinator, ForgeControl, ForgeControlClient, ForgeControlWorker,
-    ForgeExecutionCoordinator, ResolvedWorkspaceScope,
-};
+use forge_control::{ForgeControl, ForgeControlClient, ForgeControlWorker, ResolvedWorkspaceScope};
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, AgentInstanceId, AgentSessionId,
     AgentSessionOpenRequestId, AuthenticatedPrincipal, OpenAgentSession, RuntimeInstanceId,
@@ -49,8 +46,6 @@ struct Fixture {
     root: PathBuf,
     workspace: WorkspaceSlot,
     worker: ForgeControlWorker,
-    execution: ForgeExecutionCoordinator,
-    approval: ForgeApprovalCoordinator,
     deadline_server: SocketAddr,
     read_server: SocketAddr,
 }
@@ -148,14 +143,9 @@ async fn build_fixture(
         add_millis(now, 100)?,
         true,
     )?;
-    let execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;
-    let approval = ForgeApprovalCoordinator::start(client.clone(), execution.client())?;
     let (activity_leases, lease_worker) = ForgeControlWorker::start_activity_lease(
         ForgeControl::for_test(GlobalRegistry::open_existing(&registry_path)?),
     )?;
-    let execution_client = execution.client();
-    let approval_client = approval.client();
-    let product_cache = root.join("product-cache");
     let mut write_config = base_config(0)?;
     if let Some(deadline) = command_deadline {
         write_config = write_config.with_command_deadline(deadline);
@@ -164,11 +154,8 @@ async fn build_fixture(
         write_config,
         backend_clients(
             &client,
-            &execution_client,
-            &approval_client,
             &activity_leases,
             runtime_instance_id.into_uuid(),
-            &product_cache,
             Uuid::from_u128(0xE003),
         ),
     )?;
@@ -177,11 +164,8 @@ async fn build_fixture(
         base_config(0)?,
         backend_clients(
             &client,
-            &execution_client,
-            &approval_client,
             &activity_leases,
             runtime_instance_id.into_uuid(),
-            &product_cache,
             Uuid::from_u128(0xE003),
         ),
     )?;
@@ -191,8 +175,6 @@ async fn build_fixture(
         root,
         workspace: slot,
         worker,
-        execution,
-        approval,
         deadline_server,
         read_server,
     })
@@ -201,14 +183,8 @@ async fn build_fixture(
 impl Fixture {
     fn shutdown(self) -> Result<(), Box<dyn std::error::Error>> {
         let Fixture {
-            root,
-            mut worker,
-            mut execution,
-            mut approval,
-            ..
+            root, mut worker, ..
         } = self;
-        let _ = approval.shutdown();
-        let _ = execution.shutdown();
         worker.shutdown()?;
         fs::remove_dir_all(root)?;
         Ok(())
@@ -217,20 +193,14 @@ impl Fixture {
 
 fn backend_clients<'a>(
     client: &'a ForgeControlClient,
-    execution: &'a forge_control::ForgeExecutionCoordinatorClient,
-    approval: &'a forge_control::ForgeApprovalCoordinatorClient,
     activity_leases: &'a forge_control::ActivityLeaseClient,
     runtime_instance_id: Uuid,
-    product_cache_root: &'a Path,
     destination_id: Uuid,
 ) -> forge_backend::http::BackendClients<'a> {
     forge_backend::http::BackendClients {
         control: client,
-        execution,
-        approval,
         activity_leases,
         runtime_instance_id,
-        product_cache_root,
         destination_id,
     }
 }
@@ -465,8 +435,6 @@ struct OutageGuards {
     root: PathBuf,
     worker: ForgeControlWorker,
     lease_worker: ForgeControlWorker,
-    execution: ForgeExecutionCoordinator,
-    approval: ForgeApprovalCoordinator,
     state: forge_backend::AppState,
 }
 
@@ -538,17 +506,12 @@ async fn build_outage_fixture()
         add_millis(now, 100)?,
         false,
     )?;
-    let execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;
-    let approval = ForgeApprovalCoordinator::start(client.clone(), execution.client())?;
     let state = assemble(
         base_config(0)?,
         forge_backend::http::BackendClients {
             control: &client,
-            execution: &execution.client(),
-            approval: &approval.client(),
             activity_leases: &activity_leases,
             runtime_instance_id: runtime_instance_id.into_uuid(),
-            product_cache_root: &root.join("product-cache"),
             destination_id: Uuid::from_u128(0xE003),
         },
     )?;
@@ -561,8 +524,6 @@ async fn build_outage_fixture()
             root,
             worker,
             lease_worker,
-            execution,
-            approval,
             state,
         },
     ))

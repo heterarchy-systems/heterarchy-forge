@@ -11,8 +11,6 @@ const AGENT_INDEX_SQL: &str = "CREATE INDEX approval_agent_provenance_agent_idx 
 const NO_UPDATE_SQL: &str = "CREATE TRIGGER approval_agent_provenance_no_update BEFORE UPDATE ON approval_agent_provenance BEGIN SELECT RAISE(ABORT,'approval agent provenance is immutable'); END";
 const NO_DIRECT_DELETE_SQL: &str = "CREATE TRIGGER approval_agent_provenance_no_direct_delete BEFORE DELETE ON approval_agent_provenance WHEN EXISTS(SELECT 1 FROM approval_requests WHERE approval_id=OLD.approval_id) BEGIN SELECT RAISE(ABORT,'approval agent provenance is immutable'); END";
 
-pub(crate) const MAX_PAYLOAD_BYTES: usize = 300;
-
 pub(crate) fn schema_objects() -> [(&'static str, &'static str, &'static str); 5] {
     [
         ("table", "approval_agent_provenance", TABLE_SQL),

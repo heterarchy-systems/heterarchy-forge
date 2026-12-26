@@ -1184,7 +1184,7 @@ fn scoped_candidate_admission_isolated_replay_and_authority_fenced()
             mode: DagRunWorkspaceMode::Inherit,
             candidate_commit_oid: None,
             observed_at: now_ts()?,
-            scoped_source: Some(scoped_source.clone()),
+            scoped_source: Some(scoped_source),
         })?;
     let stale_lease_authority = forge_domain::SourceWriteAuthority::new(
         authority.agent_id(),
@@ -1295,12 +1295,12 @@ fn scoped_candidate_admission_isolated_replay_and_authority_fenced()
     );
     let current_snapshot_readback =
         client.dag_run_candidate_settlement_get(DagRunCandidateSettlementGetRequest {
-            scope: scope.clone(),
+            scope,
             dag_run_id,
             member_id,
             settlement_id: settlement_request.settlement_id,
         })?;
-    assert_eq!(current_snapshot_readback.receipt, Some(settled.clone()));
+    assert_eq!(current_snapshot_readback.receipt, Some(settled));
     let mut changed_cas_retry = settlement_request.clone();
     changed_cas_retry.member_authority = twice_renewed_authority;
     let changed_cas_error = client
@@ -1309,7 +1309,7 @@ fn scoped_candidate_admission_isolated_replay_and_authority_fenced()
         .ok_or("same settlement ID with changed current CAS must conflict after readback")?;
     assert_eq!(changed_cas_error.code(), ControlErrorCode::FileConflict);
 
-    let mut changed_preimage = settlement_request.clone();
+    let mut changed_preimage = settlement_request;
     changed_preimage.expected_candidate_diff_digest = [0xFF; 32];
     let changed_preimage_error = client
         .dag_run_candidate_settle(changed_preimage)

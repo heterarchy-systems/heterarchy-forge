@@ -14,7 +14,6 @@ pub enum ErrorCode {
     ForgeUnavailable,
     AuthFailed,
     WorkspaceConfinementDenied,
-    WorkspaceScopeOverlap,
     WorkspaceRootConflict,
     WorkspaceIdentityConflict,
     WorkspaceRemovalBlocked,
@@ -36,7 +35,6 @@ impl ErrorCode {
             Self::ForgeUnavailable => "FORGE_UNAVAILABLE",
             Self::AuthFailed => "AUTH_FAILED",
             Self::WorkspaceConfinementDenied => "WORKSPACE_CONFINEMENT_DENIED",
-            Self::WorkspaceScopeOverlap => "WORKSPACE_SCOPE_OVERLAP",
             Self::WorkspaceRootConflict => "WORKSPACE_ROOT_CONFLICT",
             Self::WorkspaceIdentityConflict => "WORKSPACE_IDENTITY_CONFLICT",
             Self::WorkspaceRemovalBlocked => "WORKSPACE_REMOVAL_BLOCKED",
@@ -166,14 +164,6 @@ pub enum ReadbackHint {
         plan_request_id: Uuid,
         draft_digest: String,
     },
-    Execution {
-        execution_id: Uuid,
-    },
-    Approval {
-        workspace_id: Uuid,
-        approval_id: Uuid,
-        grant_id: Option<Uuid>,
-    },
     WriterLease {
         writer_lease_id: Uuid,
     },
@@ -239,20 +229,6 @@ pub struct ActivityLeaseReadbackKey {
     pub activity_id: Uuid,
     pub runtime_instance_id: Uuid,
     pub expected_lease_revision: i64,
-}
-
-impl ReadbackHint {
-    pub const fn execution(execution_id: Uuid) -> Self {
-        Self::Execution { execution_id }
-    }
-
-    pub const fn approval(workspace_id: Uuid, approval_id: Uuid, grant_id: Option<Uuid>) -> Self {
-        Self::Approval {
-            workspace_id,
-            approval_id,
-            grant_id,
-        }
-    }
 }
 
 impl ForgeError {
@@ -383,17 +359,13 @@ impl ForgeError {
         }
         let code = match view.code() {
             ControlErrorCode::WorkspaceRemovalBlocked => ErrorCode::WorkspaceRemovalBlocked,
-            ControlErrorCode::InvalidInput | ControlErrorCode::RequestCancelled => {
-                ErrorCode::InvalidInput
-            }
+            ControlErrorCode::InvalidInput => ErrorCode::InvalidInput,
             ControlErrorCode::FilePathDenied => ErrorCode::WorkspaceConfinementDenied,
-            ControlErrorCode::WorkspaceScopeOverlap => ErrorCode::WorkspaceScopeOverlap,
             ControlErrorCode::WorkspaceRootConflict => ErrorCode::WorkspaceRootConflict,
             ControlErrorCode::WorkspaceIdentityConflict => ErrorCode::WorkspaceIdentityConflict,
             ControlErrorCode::InvalidPathKind => ErrorCode::InvalidPathKind,
             ControlErrorCode::LocationRevisionConflict
-            | ControlErrorCode::WorkspaceRevisionConflict
-            | ControlErrorCode::WorkspaceQueueSettingsConflict => ErrorCode::StaleRevision,
+            | ControlErrorCode::WorkspaceRevisionConflict => ErrorCode::StaleRevision,
             ControlErrorCode::AuthorizationRequired => ErrorCode::AuthFailed,
             ControlErrorCode::ActivityLeaseConflict
             | ControlErrorCode::WriterLeaseNotFound
@@ -421,25 +393,10 @@ impl ForgeError {
         Self::new(
             code,
             view.summary(),
-            category_str(view),
-            view.retryable(),
-            recovery_str(view),
+            view.category().as_str(),
+            false,
+            view.recovery_action().as_str(),
         )
-    }
-
-    /// Preserve uncertainty from the admitted execution owner so HTTP can
-    /// attach the command's exact execution readback identity.
-    pub fn from_admitted_execution_view(view: &ControlErrorView) -> Self {
-        if view.code() == ControlErrorCode::AgentSessionAuthorityUnavailable {
-            return Self::dependency_unavailable();
-        }
-        match view.outcome() {
-            forge_control::ControlOperationOutcome::NotAdmitted => Self::from_control_view(view),
-            forge_control::ControlOperationOutcome::Unknown
-            | forge_control::ControlOperationOutcome::CommittedButUnconfirmed => {
-                Self::unknown_outcome(None)
-            }
-        }
     }
 
     /// Map one bridge transport failure (queue/closed/dropped response).
@@ -500,57 +457,6 @@ impl ForgeError {
     }
 }
 
-fn category_str(view: &ControlErrorView) -> &'static str {
-    use forge_control::ControlErrorCategory as Category;
-    match view.category() {
-        Category::InputValidation => "input_validation",
-        Category::Authentication => "authentication",
-        Category::Cancellation => "cancellation",
-        Category::WorkspaceState => "workspace_state",
-        Category::RevisionConflict => "revision_conflict",
-        Category::Lease => "lease",
-        Category::Capacity => "capacity",
-        Category::RuntimeAvailability => "runtime_availability",
-        Category::CapabilitySurface => "capability_surface",
-        Category::PathConfinement => "path_confinement",
-        Category::SourcePrecondition => "source_precondition",
-        Category::Evidence => "evidence",
-        Category::Execution => "execution",
-        Category::Approval => "approval",
-        Category::WorkState => "work_state",
-        Category::RecoveryRequired => "recovery_required",
-        Category::Authority => "authority",
-        Category::Internal => "internal",
-    }
-}
-
-fn recovery_str(view: &ControlErrorView) -> &'static str {
-    use forge_control::ControlRecoveryAction as Action;
-    match view.recovery_action() {
-        Action::CorrectInput => "correct_input",
-        Action::Authenticate => "authenticate",
-        Action::DoNotRetry => "do_not_retry",
-        Action::WaitForCapacity => "wait_for_capacity",
-        Action::ReduceRequest => "reduce_request",
-        Action::Reconnect => "reconnect",
-        Action::RefreshWorkspace => "refresh_workspace",
-        Action::InspectWorkspace => "inspect_workspace",
-        Action::RefreshWork => "refresh_work",
-        Action::ReadSource => "read_source",
-        Action::InspectAdmission => "inspect_admission",
-        Action::InspectActivity => "inspect_activity",
-        Action::InspectLease => "inspect_lease",
-        Action::InspectExecution => "inspect_execution",
-        Action::InspectApproval => "inspect_approval",
-        Action::InspectEvidence => "inspect_evidence",
-        Action::InspectSession => "inspect_session",
-        Action::InspectReplay => "inspect_replay",
-        Action::RefreshCapabilities => "refresh_capabilities",
-        Action::InspectRuntime => "inspect_runtime",
-        Action::ReadBack => "read_back",
-    }
-}
-
 impl std::fmt::Display for ForgeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.message.as_str())
@@ -569,10 +475,6 @@ mod tests {
             (
                 ControlErrorCode::FilePathDenied,
                 ErrorCode::WorkspaceConfinementDenied,
-            ),
-            (
-                ControlErrorCode::WorkspaceScopeOverlap,
-                ErrorCode::WorkspaceScopeOverlap,
             ),
             (
                 ControlErrorCode::InvalidPathKind,
@@ -611,25 +513,5 @@ mod tests {
             false,
         ));
         assert_eq!(conflict.code(), ErrorCode::ForgeUnavailable);
-    }
-
-    #[test]
-    fn approval_unknown_outcome_keeps_exact_readback_identity()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let workspace_id = Uuid::from_u128(1);
-        let approval_id = Uuid::from_u128(2);
-        let grant_id = Uuid::from_u128(3);
-        let error = ForgeError::unknown_outcome(Some(ReadbackHint::approval(
-            workspace_id,
-            approval_id,
-            Some(grant_id),
-        )));
-        let wire = serde_json::to_value(&error)?;
-        assert_eq!(wire["code"], "UNKNOWN_OUTCOME");
-        assert_eq!(wire["readback"]["kind"], "approval");
-        assert_eq!(wire["readback"]["workspace_id"], workspace_id.to_string());
-        assert_eq!(wire["readback"]["approval_id"], approval_id.to_string());
-        assert_eq!(wire["readback"]["grant_id"], grant_id.to_string());
-        Ok(())
     }
 }

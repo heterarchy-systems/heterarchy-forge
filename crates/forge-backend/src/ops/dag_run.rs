@@ -130,25 +130,30 @@ pub(super) fn parse(op: CommandOp, payload: &Value) -> Result<DagRunCommand, For
 #[allow(clippy::too_many_lines)]
 pub(super) fn execute(
     client: &ForgeControlClient,
-    command: &DagRunCommand,
+    command: DagRunCommand,
 ) -> Result<Value, ForgeError> {
     match command {
         DagRunCommand::CandidateAdmit(request) => {
             let receipt = client
-                .dag_run_candidate_admit(request.clone())
+                .dag_run_candidate_admit(request)
                 .map_err(|error| forge_error_of_client(&error))?;
             serialize_wire(&wire::candidate_admission_from_domain(&receipt))
         }
         DagRunCommand::CandidateAdmissionGet(request) => {
+            let activity_id = request.activity_id.into_uuid();
+            let dag_run_id = request.dag_run_id.into_uuid();
+            let member_id = request.member_id.into_uuid();
+            let admission_id = request.admission_id.into_uuid();
+            let workspace_id = request.scope.workspace_id().into_uuid();
             let receipt = client
-                .dag_run_candidate_admission_get(request.clone())
+                .dag_run_candidate_admission_get(request)
                 .map_err(|error| forge_error_of_client(&error))?;
             serialize_wire(&DagRunCandidateAdmissionGetWire {
-                workspace_id: request.scope.workspace_id().into_uuid(),
-                activity_id: request.activity_id.into_uuid(),
-                dag_run_id: request.dag_run_id.into_uuid(),
-                member_id: request.member_id.into_uuid(),
-                admission_id: request.admission_id.into_uuid(),
+                workspace_id,
+                activity_id,
+                dag_run_id,
+                member_id,
+                admission_id,
                 found: receipt.is_some(),
                 receipt: receipt
                     .as_ref()
@@ -158,78 +163,87 @@ pub(super) fn execute(
         }
         DagRunCommand::CandidateSettle(request) => {
             let receipt = client
-                .dag_run_candidate_settle(request.clone())
+                .dag_run_candidate_settle(request)
                 .map_err(|error| forge_error_of_client(&error))?;
             serialize_wire(&wire::candidate_settlement_from_domain(&receipt))
         }
         DagRunCommand::CandidateSettlementGet(request) => {
+            let dag_run_id = request.dag_run_id.into_uuid();
+            let member_id = request.member_id.into_uuid();
+            let settlement_id = request.settlement_id.into_uuid();
+            let workspace_id = request.scope.workspace_id().into_uuid();
             let view = client
-                .dag_run_candidate_settlement_get(request.clone())
+                .dag_run_candidate_settlement_get(request)
                 .map_err(|error| forge_error_of_client(&error))?;
             serialize_wire(&wire::candidate_settlement_get_from_domain(
-                request.scope.workspace_id().into_uuid(),
-                request.dag_run_id.into_uuid(),
-                request.member_id.into_uuid(),
-                request.settlement_id.into_uuid(),
+                workspace_id,
+                dag_run_id,
+                member_id,
+                settlement_id,
                 &view,
             ))
         }
         DagRunCommand::WorkspaceProvision(request) => {
             let receipt = client
-                .dag_run_workspace_provision(request.clone())
+                .dag_run_workspace_provision(request)
                 .map_err(|error| forge_error_of_client(&error))?;
             serialize_wire(&wire::workspace_receipt_from_domain(&receipt))
         }
         DagRunCommand::WorkspaceGet(request) => {
+            let dag_run_id = request.dag_run_id.into_uuid();
+            let member_id = request.member_id.into_uuid();
+            let workspace_id = request.scope.workspace_id().into_uuid();
             let receipt = client
-                .dag_run_workspace_get(request.clone())
+                .dag_run_workspace_get(request)
                 .map_err(|error| forge_error_of_client(&error))?;
             serialize_wire(&DagRunWorkspaceGetWire {
-                workspace_id: request.scope.workspace_id().into_uuid(),
-                dag_run_id: request.dag_run_id.into_uuid(),
-                member_id: request.member_id.into_uuid(),
+                workspace_id,
+                dag_run_id,
+                member_id,
                 found: receipt.is_some(),
                 receipt: receipt.as_ref().map(wire::workspace_receipt_from_domain),
             })
         }
         DagRunCommand::MemberCapture(request) => {
             let receipt = client
-                .dag_run_member_capture(request.clone())
+                .dag_run_member_capture(request)
                 .map_err(|error| forge_error_of_client(&error))?;
             serialize_wire(&wire::member_output_from_domain(&receipt))
         }
         DagRunCommand::Converge(request) => {
+            let dag_run_id = request.dag_run_id.into_uuid();
             let outcome = client
-                .dag_run_converge(request.clone())
+                .dag_run_converge(request)
                 .map_err(|error| forge_error_of_client(&error))?;
-            serialize_wire(&wire::convergence_outcome_from_domain(
-                request.dag_run_id.into_uuid(),
-                &outcome,
-            ))
+            serialize_wire(&wire::convergence_outcome_from_domain(dag_run_id, &outcome))
         }
         DagRunCommand::Settle(request) => {
             let outcome = client
-                .dag_run_settle(request.clone())
+                .dag_run_settle(request)
                 .map_err(|error| forge_error_of_client(&error))?;
             serialize_wire(&wire::settle_from_domain(&outcome))
         }
         DagRunCommand::SettlementGet(request) => {
+            let dag_run_id = request.dag_run_id.into_uuid();
+            let workspace_id = request.scope.workspace_id().into_uuid();
             let view = client
-                .dag_run_settlement_get(request.clone())
+                .dag_run_settlement_get(request)
                 .map_err(|error| forge_error_of_client(&error))?;
             serialize_wire(&wire::settlement_get_from_domain(
-                request.scope.workspace_id().into_uuid(),
-                request.dag_run_id.into_uuid(),
+                workspace_id,
+                dag_run_id,
                 &view,
             ))
         }
         DagRunCommand::Purge(request) => {
+            let dag_run_id = request.dag_run_id.into_uuid();
+            let workspace_id = request.scope.workspace_id().into_uuid();
             client
-                .dag_run_purge(request.clone())
+                .dag_run_purge(request)
                 .map_err(|error| forge_error_of_client(&error))?;
             serialize_wire(&DagRunPurgeWire {
-                workspace_id: request.scope.workspace_id().into_uuid(),
-                dag_run_id: request.dag_run_id.into_uuid(),
+                workspace_id,
+                dag_run_id,
                 purged: true,
             })
         }

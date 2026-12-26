@@ -271,6 +271,7 @@ impl<T> QueueMailbox<T> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn try_dequeue(
         &self,
         observed_at: TimestampMicros,
@@ -345,6 +346,36 @@ impl<T> QueueMailbox<T> {
         drop(state);
         self.inner.available.notify_all();
         Ok(())
+    }
+
+    /// Close the mailbox and hand every queued item to the caller. This also
+    /// works after a poisoned lock or a failed dispatch policy.
+    pub(crate) fn close_and_take(&self) -> Vec<T> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.closed = true;
+        let items = state
+            .partitions
+            .iter_mut()
+            .flat_map(|partition| &mut partition.state.lanes)
+            .flat_map(std::mem::take)
+            .map(|entry| entry.item)
+            .collect();
+        drop(state);
+        self.inner.available.notify_all();
+        items
+    }
+
+    /// Poison the lock the way a panic inside the mailbox would.
+    #[cfg(test)]
+    pub(crate) fn poison(&self) {
+        let _panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _state = self.inner.state.lock();
+            std::panic::resume_unwind(Box::new("intentional queue poison"));
+        }));
     }
 
     pub(crate) fn finish_dispatch(&self) -> Result<(), QueueRuntimeError> {

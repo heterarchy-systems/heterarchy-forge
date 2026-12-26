@@ -14,10 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use forge_backend::config::BackendConfig;
 use forge_backend::http::{assemble, serve};
-use forge_control::{
-    ForgeApprovalCoordinator, ForgeControl, ForgeControlClient, ForgeControlWorker,
-    ForgeExecutionCoordinator, ResolvedWorkspaceScope,
-};
+use forge_control::{ForgeControl, ForgeControlClient, ForgeControlWorker, ResolvedWorkspaceScope};
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, AgentInstanceId, AgentSessionId,
     AgentSessionOpenRequestId, AuthenticatedPrincipal, OpenAgentSession, RuntimeInstanceId,
@@ -49,8 +46,6 @@ struct LoadFixture {
     root: PathBuf,
     workspace: WorkspaceSlot,
     worker: ForgeControlWorker,
-    execution: ForgeExecutionCoordinator,
-    approval: ForgeApprovalCoordinator,
     state: forge_backend::AppState,
     address: SocketAddr,
 }
@@ -128,14 +123,9 @@ async fn build_fixture() -> Result<LoadFixture, Box<dyn std::error::Error>> {
         runtime_instance_id,
         add_millis(now, 100)?,
     )?;
-    let execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;
-    let approval = ForgeApprovalCoordinator::start(client.clone(), execution.client())?;
     let (activity_leases, _lease_worker) = ForgeControlWorker::start_activity_lease(
         ForgeControl::for_test(GlobalRegistry::open_existing(&registry_path)?),
     )?;
-    let execution_client = execution.client();
-    let approval_client = approval.client();
-    let product_cache = root.join("product-cache");
     let config = BackendConfig::new(
         std::net::IpAddr::from([127, 0, 0, 1]),
         0,
@@ -147,11 +137,8 @@ async fn build_fixture() -> Result<LoadFixture, Box<dyn std::error::Error>> {
         config,
         forge_backend::http::BackendClients {
             control: &client,
-            execution: &execution_client,
-            approval: &approval_client,
             activity_leases: &activity_leases,
             runtime_instance_id: runtime_instance_id.into_uuid(),
-            product_cache_root: &product_cache,
             destination_id: Uuid::from_u128(0xE003),
         },
     )?;
@@ -160,8 +147,6 @@ async fn build_fixture() -> Result<LoadFixture, Box<dyn std::error::Error>> {
         root,
         workspace: slot,
         worker,
-        execution,
-        approval,
         state,
         address,
     })
@@ -170,14 +155,8 @@ async fn build_fixture() -> Result<LoadFixture, Box<dyn std::error::Error>> {
 impl LoadFixture {
     fn shutdown(self) -> Result<(), Box<dyn std::error::Error>> {
         let LoadFixture {
-            root,
-            mut worker,
-            mut execution,
-            mut approval,
-            ..
+            root, mut worker, ..
         } = self;
-        let _ = approval.shutdown();
-        let _ = execution.shutdown();
         worker.shutdown()?;
         fs::remove_dir_all(root)?;
         Ok(())

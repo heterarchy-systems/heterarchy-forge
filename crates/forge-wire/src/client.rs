@@ -123,10 +123,6 @@ pub enum ForgeHttpMutationError {
 }
 
 impl ForgeHttpMutationError {
-    pub const fn is_unknown_outcome(&self) -> bool {
-        matches!(self, Self::UnknownOutcome { .. })
-    }
-
     pub const fn request(&self) -> Option<&ForgeHttpMutationRequest> {
         match self {
             Self::Rejected(_) => None,
@@ -155,8 +151,6 @@ pub enum ForgeHttpServiceCode {
     AuthFailed,
     #[error("workspace confinement denied")]
     WorkspaceConfinementDenied,
-    #[error("workspace effect scopes overlap")]
-    WorkspaceScopeOverlap,
     #[error("unexpected source path kind")]
     InvalidPathKind,
     #[error("stale revision")]
@@ -186,7 +180,6 @@ impl ForgeHttpServiceCode {
             "UNKNOWN_OUTCOME" => Self::UnknownOutcome,
             "AUTH_FAILED" => Self::AuthFailed,
             "WORKSPACE_CONFINEMENT_DENIED" => Self::WorkspaceConfinementDenied,
-            "WORKSPACE_SCOPE_OVERLAP" => Self::WorkspaceScopeOverlap,
             "INVALID_PATH_KIND" => Self::InvalidPathKind,
             "STALE_REVISION" => Self::StaleRevision,
             "PLANNING_CONFLICT" => Self::PlanningConflict,
@@ -207,7 +200,6 @@ impl ForgeHttpServiceCode {
             Self::UnknownOutcome => "UNKNOWN_OUTCOME",
             Self::AuthFailed => "AUTH_FAILED",
             Self::WorkspaceConfinementDenied => "WORKSPACE_CONFINEMENT_DENIED",
-            Self::WorkspaceScopeOverlap => "WORKSPACE_SCOPE_OVERLAP",
             Self::InvalidPathKind => "INVALID_PATH_KIND",
             Self::StaleRevision => "STALE_REVISION",
             Self::PlanningConflict => "PLANNING_CONFLICT",

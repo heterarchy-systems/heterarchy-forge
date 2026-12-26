@@ -241,11 +241,11 @@ pub(super) fn parse_readback(
 /// explicitly labeled current projection observed by that control call.
 pub(super) fn execute_mutation(
     client: &ForgeControlClient,
-    request: &forge_control::GoalMutationRequest,
+    request: forge_control::GoalMutationRequest,
 ) -> Result<Value, ForgeError> {
     let scope = super::scope_json(&request.scope)?;
     let result = client
-        .goal_mutation(request.clone())
+        .goal_mutation(request)
         .map_err(|error| super::forge_error_of_client(&error))?;
     Ok(json!({
         "scope": scope,
@@ -260,17 +260,22 @@ pub(super) fn execute_mutation(
 /// historical mutation result.
 pub(super) fn execute_readback(
     client: &ForgeControlClient,
-    request: &forge_control::GoalMutationReadbackRequest,
+    request: forge_control::GoalMutationReadbackRequest,
 ) -> Result<Value, ForgeError> {
     let scope = super::scope_json(&request.scope)?;
+    let (activity_id, goal_id, mutation_request_id) = (
+        request.activity_id,
+        request.goal_id,
+        request.mutation_request_id,
+    );
     let receipt = client
-        .goal_mutation_readback(request.clone())
+        .goal_mutation_readback(request)
         .map_err(|error| super::forge_error_of_client(&error))?;
     Ok(json!({
         "scope": scope,
-        "activity_id": request.activity_id.into_uuid(),
-        "goal_id": request.goal_id.into_uuid(),
-        "mutation_request_id": request.mutation_request_id.into_uuid(),
+        "activity_id": activity_id.into_uuid(),
+        "goal_id": goal_id.into_uuid(),
+        "mutation_request_id": mutation_request_id.into_uuid(),
         "found": receipt.is_some(),
         "receipt": receipt.as_ref().map(receipt_json),
         "retry_authorized": false,
@@ -282,12 +287,12 @@ pub(super) fn execute_readback(
 /// identity so a caller can explain why completion is currently unavailable.
 pub(super) fn execute_review(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
     activity_id: ActivityId,
     goal_id: GoalId,
 ) -> Result<Value, ForgeError> {
     let review = client
-        .goal_review(scope.clone(), activity_id, goal_id)
+        .goal_review(scope, activity_id, goal_id)
         .map_err(|error| super::forge_error_of_client(&error))?;
     Ok(review_json(&review))
 }
@@ -324,10 +329,6 @@ fn blocker_json(value: &GoalCompletionBlocker) -> Value {
         GoalCompletionBlocker::PendingApproval(id) => json!({
             "kind": "pending_approval",
             "approval_id": id.into_uuid(),
-        }),
-        GoalCompletionBlocker::ActiveExecution(id) => json!({
-            "kind": "active_execution",
-            "execution_id": id.into_uuid(),
         }),
         GoalCompletionBlocker::UnsealedEvidence(value) => json!({
             "kind": "unsealed_evidence",

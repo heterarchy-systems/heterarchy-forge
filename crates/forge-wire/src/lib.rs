@@ -39,8 +39,7 @@ pub use control::{
     DagRunCandidateSettlementGetRequest, DagRunConvergeRequest, DagRunConvergenceCandidate,
     DagRunMemberCaptureRequest, DagRunPurgeRequest, DagRunSettleRequest,
     DagRunSettlementGetRequest, DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
-    EffectFactOutboxReadRequest, FileActivityScope, MAX_DAG_RUN_CONVERGENCE_CANDIDATES,
-    MAX_WORKSPACE_CATALOG_ENTRIES, RUST_CI_SANDBOX_MARKER_ENV, RUST_CI_SANDBOX_MARKER_VALUE,
+    EffectFactOutboxReadRequest, MAX_DAG_RUN_CONVERGENCE_CANDIDATES, MAX_WORKSPACE_CATALOG_ENTRIES,
     ResolvedWorkspaceScope,
 };
 
@@ -77,7 +76,7 @@ pub use ops::dag_run::{
     SettlementJournalStateWire,
 };
 pub use ops::{
-    ActivityDto, CommandOp, LocatorDto, PrincipalDto, ScopeDto, SessionActorDto, WireDecodeError,
+    CommandOp, LocatorDto, PrincipalDto, ScopeDto, SessionActorDto, WireDecodeError,
     decode_principal, decode_scope, encode_principal, encode_principal_json,
     parse_agent_assignment_mutate_payload,
 };

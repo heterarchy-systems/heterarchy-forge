@@ -138,13 +138,6 @@ define_command_ops! {
     DagRunSettle => "dag_run.settle",
     DagRunSettlementGet => "dag_run.settlement_get",
     DagRunPurge => "dag_run.purge",
-    CommandList => "command.list",
-    ExecutionBegin => "execution.begin",
-    ExecutionCancel => "execution.cancel",
-    ExecutionRead => "execution.read",
-    ExecutionOutput => "execution.output",
-    ExecutionWait => "execution.wait",
-    ExecutionGet => "execution.get",
     DiffRead => "diff.read",
     WriterLeaseAcquire => "writer_lease.acquire",
     WriterLeaseRenew => "writer_lease.renew",
@@ -162,18 +155,10 @@ define_command_ops! {
     LocationRegister => "location.register",
     LocationState => "location.state",
     WorkspaceDoctor => "workspace.doctor",
-    VerificationProjection => "verification.projection",
-    ExecutionInventory => "execution.inventory",
-    ExecutionObserve => "execution.observe",
     ActivityBootstrap => "activity.bootstrap",
-    ApprovalGet => "approval.get",
-    ApprovalApproveOnce => "approval.approve_once",
-    ApprovalReject => "approval.reject",
-    ApprovalPending => "approval.pending",
     DiffList => "diff.list",
     DiffInventory => "diff.inventory",
     DiffDoctor => "diff.doctor",
-    DiffArtifactDoctor => "diff.artifact_doctor",
     WriterLeaseRecoveryRelease => "writer_lease.recovery_release",
     ActivitySuccessorCreate => "activity.successor_create",
     ActivitySuccessorGet => "activity.successor_get",
@@ -189,7 +174,6 @@ define_command_ops! {
     AgentAssignmentMutate => "agent.assignment.mutate",
     AgentAssignmentGet => "agent.assignment.get",
     AgentAssignmentList => "agent.assignment.list",
-    CommandSubmit => "command.submit",
 }
 
 impl CommandOp {
@@ -220,7 +204,6 @@ impl CommandOp {
                 | Self::DagRunConverge
                 | Self::DagRunSettle
                 | Self::DagRunPurge
-                | Self::ExecutionBegin
                 | Self::WriterLeaseAcquire
                 | Self::WriterLeaseRenew
                 | Self::WriterLeaseRelease
@@ -229,11 +212,6 @@ impl CommandOp {
                 | Self::GoalTransition
                 | Self::GoalComplete
                 | Self::DagPlanCommit
-                | Self::ExecutionCancel
-                | Self::ExecutionRead
-                | Self::ExecutionGet
-                | Self::ExecutionWait
-                | Self::ExecutionOutput
                 | Self::ActivitySuccessorCreate
                 | Self::ActivityCoordinatorClaim
                 | Self::AgentInboxList
@@ -242,7 +220,6 @@ impl CommandOp {
                 | Self::AgentAssignmentMutate
                 | Self::AgentAssignmentGet
                 | Self::AgentAssignmentList
-                | Self::CommandSubmit
         )
     }
 }
@@ -256,16 +233,6 @@ pub struct ScopeDto {
     pub workspace_id: Uuid,
     pub workspace_revision: i64,
     pub locator: LocatorDto,
-}
-
-/// Shared Activity attribution DTO.
-#[must_use]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ActivityDto {
-    pub activity_id: Uuid,
-    pub runtime_instance_id: Uuid,
-    pub observed_at_ms: i64,
 }
 
 #[must_use]

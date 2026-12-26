@@ -136,10 +136,10 @@ fn decode_registration_locator(value: &str) -> Result<forge_control::WorkspaceLo
 
 pub(super) fn execute_workspace_registration_probe(
     client: &ForgeControlClient,
-    locator: &forge_control::WorkspaceLocator,
+    locator: forge_control::WorkspaceLocator,
 ) -> Result<Value, ForgeError> {
     let probe = client
-        .probe_workspace_registration(locator.clone())
+        .probe_workspace_registration(locator)
         .map_err(|error| ForgeError::from_control_client_error(&error))?;
     Ok(json!({
         "locator": probe.locator.encode(),
@@ -151,16 +151,17 @@ pub(super) fn execute_workspace_registration_probe(
 
 pub(super) fn execute_workspace_register(
     client: &ForgeControlClient,
-    request: &forge_control::WorkspaceRegistrationRequest,
+    request: forge_control::WorkspaceRegistrationRequest,
 ) -> Result<Value, ForgeError> {
+    let locator = request.locator().encode();
     let outcome = client
-        .register_workspace(request.clone())
+        .register_workspace(request)
         .map_err(|error| ForgeError::from_control_client_error(&error))?;
     match outcome {
         forge_control::WorkspaceRegistrationOutcome::Confirmed(workspace) => Ok(json!({
             "status": "confirmed", "confirmed": true,
             "workspace": registration_workspace_json(&workspace),
-            "locator": request.locator().encode(),
+            "locator": locator,
         })),
         forge_control::WorkspaceRegistrationOutcome::CommittedButUnconfirmed {
             workspace,
@@ -168,7 +169,7 @@ pub(super) fn execute_workspace_register(
         } => Ok(json!({
             "status": "committed_but_unconfirmed", "confirmed": false,
             "workspace": registration_workspace_json(&workspace),
-            "locator": request.locator().encode(),
+            "locator": locator,
             "reason": registration_reason(reason),
             "recovery_action": "read_back",
         })),
@@ -274,35 +275,22 @@ pub(super) fn parse_workspace_doctor(request_id: Uuid, payload: &Value) -> Parse
     })
 }
 
-pub(super) fn parse_verification_projection(request_id: Uuid, payload: &Value) -> ParseResult {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Body {
-        scope: ScopeDto,
-    }
-    let body: Body = super::parse_body(payload, "verification.projection payload is invalid")?;
-    Ok(Command::VerificationProjection {
-        request_id,
-        scope: decode_scope(&body.scope)?,
-    })
-}
-
 pub(super) fn execute_location_register(
     client: &ForgeControlClient,
-    request: &RegisterLocationRequest,
+    request: RegisterLocationRequest,
 ) -> Result<Value, ForgeError> {
     let location = client
-        .register_location(request.clone())
+        .register_location(request)
         .map_err(|error| super::forge_error_of_client(&error))?;
     Ok(location_json(&location))
 }
 
 pub(super) fn execute_location_state(
     client: &ForgeControlClient,
-    command: &SetLocationState,
+    command: SetLocationState,
 ) -> Result<Value, ForgeError> {
     let location = client
-        .set_location_state(command.clone())
+        .set_location_state(command)
         .map_err(|error| super::forge_error_of_client(&error))?;
     Ok(location_json(&location))
 }
@@ -321,12 +309,10 @@ fn location_json(location: &forge_domain::RegisteredLocation) -> Value {
 
 pub(super) fn execute_workspace_doctor(
     client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
+    scope: ResolvedWorkspaceScope,
 ) -> Result<Value, ForgeError> {
     let result = client
-        .workspace_doctor(WorkspaceDoctorRequest {
-            scope: scope.clone(),
-        })
+        .workspace_doctor(WorkspaceDoctorRequest { scope })
         .map_err(|error| super::forge_error_of_client(&error))?;
     let report = result.report();
     let diffs = result.diff_artifacts();
@@ -357,41 +343,5 @@ pub(super) fn execute_workspace_doctor(
             "finding_count": diffs.findings().len(),
             "complete": diffs.is_complete(),
         },
-    }))
-}
-
-pub(super) fn execute_verification_projection(
-    client: &ForgeControlClient,
-    scope: &ResolvedWorkspaceScope,
-) -> Result<Value, ForgeError> {
-    use forge_domain::{VerificationProjectionState, VerificationRunDisposition};
-    let projection = client
-        .verification_projection(scope.clone())
-        .map_err(|error| super::forge_error_of_client(&error))?;
-    let entries = projection
-        .entries()
-        .iter()
-        .map(|entry| {
-            json!({
-                "command_id": entry.command_id().as_str(),
-                "execution_id": entry.execution_id().into_uuid(),
-                "state": match entry.state() {
-                    VerificationProjectionState::Running => "running",
-                    VerificationProjectionState::Passed => "passed",
-                    VerificationProjectionState::Failed => "failed",
-                },
-                "disposition": entry.disposition().map(|disposition| match disposition {
-                    VerificationRunDisposition::Accepted => "accepted",
-                    VerificationRunDisposition::Rejected => "rejected",
-                    VerificationRunDisposition::Incomplete => "incomplete",
-                    VerificationRunDisposition::RecoveryRequired => "recovery_required",
-                }),
-                "updated_at_ms": entry.updated_at().get(),
-            })
-        })
-        .collect::<Vec<_>>();
-    Ok(json!({
-        "entries": entries,
-        "entry_count": entries.len(),
     }))
 }

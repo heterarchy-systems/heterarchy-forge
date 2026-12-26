@@ -73,20 +73,23 @@ pub(super) fn execute(
     client: &ForgeControlClient,
     trusted_backend_id: ForgeBackendId,
     trusted_destination_id: Uuid,
-    command: &EffectFactOutboxCommand,
+    command: EffectFactOutboxCommand,
 ) -> Result<Value, ForgeError> {
     if trusted_destination_id.is_nil() || trusted_destination_id != command.request.destination_id {
         return Err(ForgeError::auth_failed());
     }
+    let EffectFactOutboxCommand { scope, request, .. } = command;
+    let (migration_id, destination_id, after) =
+        (request.migration_id, request.destination_id, request.after);
     let entries = client
-        .effect_fact_outbox(command.request.clone())
+        .effect_fact_outbox(request)
         .map_err(|error| super::forge_error_of_client(&error))?;
     let response = wire::EffectFactOutboxResponse::from_entries(
-        command.scope.clone(),
+        scope,
         trusted_backend_id.into_uuid(),
-        command.request.migration_id,
-        command.request.destination_id,
-        command.request.after,
+        migration_id,
+        destination_id,
+        after,
         &entries,
     )
     .map_err(|_| ForgeError::internal())?;

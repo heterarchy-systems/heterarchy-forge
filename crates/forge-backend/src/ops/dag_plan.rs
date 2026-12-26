@@ -432,17 +432,18 @@ fn parse_draft_digest(value: &str) -> Result<AgentDagDraftDigest, ForgeError> {
 /// returned by the same control operation.
 pub(super) fn execute_commit(
     client: &ForgeControlClient,
-    request: &AgentDagPlanCommitRequest,
+    request: AgentDagPlanCommitRequest,
 ) -> Result<Value, ForgeError> {
     let scope = super::scope_json(&request.scope)?;
+    let plan_request_id = request.request.id().into_uuid();
+    let digest = request.request.digest();
     let result = client
-        .agent_dag_plan_commit(request.clone())
+        .agent_dag_plan_commit(request)
         .map_err(|error| super::forge_error_of_client(&error))?;
     let receipt = result.receipt();
-    let digest = request.request.digest();
     Ok(json!({
         "scope": scope,
-        "plan_request_id": request.request.id().into_uuid(),
+        "plan_request_id": plan_request_id,
         "request_id": receipt.request_id().into_uuid(),
         "draft_digest": super::encode_hex(digest.as_bytes()),
         "committed_dag_revision_id": receipt.dag_revision_id().into_uuid(),

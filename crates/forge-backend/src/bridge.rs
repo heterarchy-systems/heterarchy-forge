@@ -10,9 +10,7 @@ use std::time::Duration;
 
 use crate::error::ForgeError;
 use crate::ops::Command;
-use forge_control::{
-    ForgeApprovalCoordinatorClient, ForgeControlClient, ForgeExecutionCoordinatorClient,
-};
+use forge_control::ForgeControlClient;
 use tokio::sync::{mpsc, oneshot};
 
 /// One completed bridge outcome.
@@ -21,8 +19,6 @@ use tokio::sync::{mpsc, oneshot};
 pub enum BridgeOutcome {
     /// The control call returned; the result is the serialized projection.
     Completed(Result<serde_json::Value, ForgeError>),
-    /// The command was admitted but no result arrived before the deadline.
-    UnknownOutcome,
 }
 
 /// Port seam for the control boundary. The production executor runs the
@@ -32,15 +28,6 @@ pub trait CommandExecutor: std::fmt::Debug + Send + Sync + 'static {
     /// Submit one command. `Ok(receiver)` proves admission; `Err` is an
     /// immediate typed rejection (queue saturation or shutdown).
     fn submit(&self, command: Command) -> Result<oneshot::Receiver<BridgeOutcome>, ForgeError>;
-
-    /// Nonblocking admission of a cancellable observation. The HTTP handler
-    /// owns its handle and separate waiter budget until completion or drop.
-    fn begin_wait(
-        &self,
-        _request: forge_control::ExecutionWaitParameters,
-    ) -> Result<forge_control::ExecutionWaitHandle, ForgeError> {
-        Err(ForgeError::capacity_exceeded("execution wait unavailable"))
-    }
 
     /// Stop accepting new commands before the drain phase begins.
     fn stop_admission(&self) {}
@@ -81,7 +68,6 @@ pub struct ControlBridge {
     joins: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
     shared: Arc<Shared>,
     max_inflight: usize,
-    execution: ForgeExecutionCoordinatorClient,
 }
 
 #[derive(Debug)]
@@ -138,23 +124,13 @@ impl ControlBridge {
     /// Fails when a bridge worker thread cannot be spawned.
     pub fn start(
         client: &ForgeControlClient,
-        execution: &ForgeExecutionCoordinatorClient,
-        approval: &ForgeApprovalCoordinatorClient,
-        runtime_instance_id: forge_domain::RuntimeInstanceId,
         config: &crate::config::BackendConfig,
-        product_cache_root: &std::path::Path,
         destination_id: uuid::Uuid,
     ) -> Result<Self, std::io::Error> {
         if destination_id.is_nil() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "destination id must be non-nil",
-            ));
-        }
-        if !product_cache_root.is_absolute() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "product cache root must be absolute",
             ));
         }
         let backend_id = config.backend_id();
@@ -173,9 +149,6 @@ impl ControlBridge {
         let mut worker_joins: Vec<std::thread::JoinHandle<()>> = Vec::new();
         let deps = crate::ops::BridgeClients {
             control: client.clone(),
-            execution: execution.clone(),
-            approval: approval.clone(),
-            runtime_instance_id,
             backend_id,
             issuer,
             destination_id,
@@ -204,7 +177,6 @@ impl ControlBridge {
             joins: std::sync::Mutex::new(worker_joins),
             shared,
             max_inflight: queue_capacity,
-            execution: execution.clone(),
         })
     }
 }
@@ -220,7 +192,7 @@ fn run_worker(deps: &crate::ops::BridgeClients, receiver: &std::sync::Mutex<mpsc
         let Some(job) = job else {
             return;
         };
-        let outcome = execute_admitted(deps, &job.command);
+        let outcome = BridgeOutcome::Completed(crate::ops::execute_on_bridge(deps, job.command));
         let _ = job.reply.send(outcome);
     }
 }
@@ -242,27 +214,7 @@ impl Drop for ControlBridge {
     }
 }
 
-/// Execute one admitted command synchronously on the control client.
-fn execute_admitted(deps: &crate::ops::BridgeClients, command: &Command) -> BridgeOutcome {
-    BridgeOutcome::Completed(crate::ops::execute_on_bridge(deps, command))
-}
-
 impl CommandExecutor for ControlBridge {
-    fn begin_wait(
-        &self,
-        request: forge_control::ExecutionWaitParameters,
-    ) -> Result<forge_control::ExecutionWaitHandle, ForgeError> {
-        let queue = self.queue.lock().map_err(|_| ForgeError::internal())?;
-        if queue.is_none() {
-            return Err(ForgeError::capacity_exceeded(
-                "command bridge shutting down",
-            ));
-        }
-        self.execution
-            .begin_execution_wait_authorized(request)
-            .map_err(|error| ForgeError::from_control_view(&error.view()))
-    }
-
     fn submit(&self, command: Command) -> Result<oneshot::Receiver<BridgeOutcome>, ForgeError> {
         submit_command(&self.queue, &self.shared, self.max_inflight, command)
     }
@@ -337,11 +289,6 @@ fn submit_command(
     if command.uses_activity_lease_lane() {
         return Err(ForgeError::invalid_input(
             "Activity lifecycle commands require the dedicated lane",
-        ));
-    }
-    if matches!(command, Command::ExecutionWait { .. }) {
-        return Err(ForgeError::invalid_input(
-            "execution.wait requires async admission",
         ));
     }
     let Ok(queue) = queue.lock() else {

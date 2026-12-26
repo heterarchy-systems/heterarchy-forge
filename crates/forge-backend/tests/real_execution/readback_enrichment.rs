@@ -1,75 +1,18 @@
 //! A2 readback enrichment proofs over the real HTTP boundary.
 //!
-//! Round-trips the enriched `command.list` per-command classification and the
-//! lossless `diff.read` content/evidence projection from the seeded workspace,
-//! mirroring what the native downstream projection consumes.
+//! Round-trips the lossless `diff.read` content/evidence projection from the
+//! seeded workspace, mirroring what the native downstream projection consumes.
 
 use super::lease_readback::{MUTATION_PATH, path_token, post_ok, scope_json};
 use super::*;
 use serde_json::json;
-
-const MAKEFILE: &str = "ci:\n\t@true\npackage:\n\t@true\n";
 
 pub(super) async fn assert_http_readback_enrichment(
     address: SocketAddr,
     fixture: &Fixture,
     diff_id: Uuid,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    assert_command_list_classification(address, fixture).await?;
     assert_diff_read_content_and_evidence(address, fixture, diff_id).await?;
-    Ok(())
-}
-
-/// `command.list` must expose the sealed catalog classification per command
-/// so the consumer can rebuild the native command projection from HTTP data.
-async fn assert_command_list_classification(
-    address: SocketAddr,
-    fixture: &Fixture,
-) -> Result<(), Box<dyn std::error::Error>> {
-    fs::write(fixture.workspace_root.join("Makefile"), MAKEFILE)?;
-    let result = post_ok(
-        address,
-        "command.list",
-        json!({
-            "scope": scope_json(fixture),
-            "activity": {
-                "activity_id": fixture.activity_id.into_uuid(),
-                "runtime_instance_id": fixture.runtime_instance_id.into_uuid(),
-                "observed_at_ms": timestamp_now()?.get(),
-            },
-        }),
-    )
-    .await?;
-    assert_eq!(
-        result["activity_id"],
-        json!(fixture.activity_id.into_uuid())
-    );
-    assert_eq!(result["command_count"], 3);
-    let fingerprint = result["catalog_fingerprint"]
-        .as_str()
-        .ok_or("catalog fingerprint missing")?;
-    assert_eq!(fingerprint.len(), 64);
-    let commands = result["commands"]
-        .as_array()
-        .ok_or("command catalog entries missing")?;
-    assert_eq!(commands.len(), 3);
-    assert_eq!(commands[0]["id"], "make:ci");
-    assert_eq!(commands[0]["class"], "verify");
-    assert_eq!(commands[1]["id"], "make:package");
-    assert_eq!(commands[1]["class"], "generated_package");
-    assert_eq!(commands[2]["id"], "forge:research-package-v1");
-    assert_eq!(commands[2]["class"], "verify");
-    for command in commands {
-        let digest = command["request_digest"]
-            .as_str()
-            .ok_or("sealed command request digest missing")?;
-        assert_eq!(digest.len(), 64);
-        assert!(
-            digest
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        );
-    }
     Ok(())
 }
 

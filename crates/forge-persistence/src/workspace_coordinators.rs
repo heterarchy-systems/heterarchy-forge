@@ -252,23 +252,6 @@ pub(crate) fn ensure_no_active_writer_lease(
     }
 }
 
-pub(crate) fn ensure_no_active_execution(
-    connection: &Connection,
-    agent_id: AgentInstanceId,
-    activity_id: ActivityId,
-) -> Result<(), CoordinatorStoreError> {
-    let active: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM execution_provenance AS p JOIN executions AS e ON e.execution_id = p.execution_id WHERE p.agent_id = ?1 AND e.activity_id = ?2 AND e.state IN (0, 1))",
-        params![agent_id.into_uuid().as_bytes(), activity_id.into_uuid().as_bytes()],
-        |row| row.get(0),
-    )?;
-    if active {
-        Err(CoordinatorStoreError::ActiveExecution(agent_id))
-    } else {
-        Ok(())
-    }
-}
-
 pub(crate) fn authorize_in_transaction(
     connection: &Connection,
     actor: ActivityCoordinatorActor,
@@ -539,8 +522,6 @@ pub enum CoordinatorStoreError {
     RecordMissing,
     #[error("Agent {0} has an active Writer Lease")]
     ActiveWriterLease(AgentInstanceId),
-    #[error("Agent {0} has an active execution")]
-    ActiveExecution(AgentInstanceId),
     #[error("Agent Goal/DAG/head snapshot conflicts with durable authority")]
     CoordinationRevisionConflict,
     #[error("Coordinator schema object is damaged: {0}")]

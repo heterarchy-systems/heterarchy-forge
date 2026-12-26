@@ -1,5 +1,5 @@
 //! Multi-workspace isolation integration suite: verifies `WriterLease`
-//! scoping and execution-journal isolation across three concurrently registered workspaces.
+//! scoping across three concurrently registered workspaces.
 
 use std::fs;
 use std::net::SocketAddr;
@@ -9,10 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use forge_backend::config::BackendConfig;
 use forge_backend::http::{assemble, serve};
-use forge_control::{
-    ForgeApprovalCoordinator, ForgeControl, ForgeControlClient, ForgeControlWorker,
-    ForgeExecutionCoordinator, ResolvedWorkspaceScope,
-};
+use forge_control::{ForgeControl, ForgeControlClient, ForgeControlWorker, ResolvedWorkspaceScope};
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, AgentInstanceId, AgentSessionId,
     AgentSessionOpenRequestId, AuthenticatedPrincipal, OpenAgentSession, RuntimeInstanceId,
@@ -44,8 +41,6 @@ struct MultiFixture {
     root: PathBuf,
     workspaces: Vec<WorkspaceSlot>,
     worker: ForgeControlWorker,
-    execution: ForgeExecutionCoordinator,
-    approval: ForgeApprovalCoordinator,
     lease_worker: ForgeControlWorker,
     address: SocketAddr,
 }
@@ -55,13 +50,9 @@ impl MultiFixture {
         let MultiFixture {
             root,
             mut worker,
-            mut execution,
-            mut approval,
             mut lease_worker,
             ..
         } = self;
-        let _ = approval.shutdown();
-        let _ = execution.shutdown();
         worker.shutdown()?;
         lease_worker.shutdown()?;
         fs::remove_dir_all(root)?;
@@ -174,8 +165,6 @@ async fn build_fixture() -> Result<MultiFixture, Box<dyn std::error::Error>> {
         )?;
         slots.push(slot);
     }
-    let execution = ForgeExecutionCoordinator::start(client.clone(), 2)?;
-    let approval = ForgeApprovalCoordinator::start(client.clone(), execution.client())?;
     let (activity_leases, lease_worker) = ForgeControlWorker::start_activity_lease(
         ForgeControl::for_test(GlobalRegistry::open_existing(&registry_path)?),
     )?;
@@ -189,11 +178,8 @@ async fn build_fixture() -> Result<MultiFixture, Box<dyn std::error::Error>> {
         )?,
         forge_backend::http::BackendClients {
             control: &client,
-            execution: &execution.client(),
-            approval: &approval.client(),
             activity_leases: &activity_leases,
             runtime_instance_id: runtime_instance_id.into_uuid(),
-            product_cache_root: &root.join("product-cache"),
             destination_id: Uuid::from_u128(0xE003),
         },
     )?;
@@ -203,8 +189,6 @@ async fn build_fixture() -> Result<MultiFixture, Box<dyn std::error::Error>> {
         root,
         workspaces: slots,
         worker,
-        execution,
-        approval,
         lease_worker,
         address,
     })
@@ -328,47 +312,6 @@ async fn writer_leases_are_workspace_scoped_and_same_workspace_fencing_holds()
             slot.name
         );
     }
-    fixture.shutdown()?;
-    Ok(())
-}
-
-/// 산출물 2c: execution-journal reads are Workspace-scoped — a well-formed
-/// read under one Workspace's authority cannot observe an execution identity
-/// that does not exist in that Workspace's journal (typed absence, stable
-/// across retries). A full real admitted execution per Workspace is covered
-/// by the existing `real_execution` suites and is not duplicated here.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn execution_journal_reads_are_workspace_scoped() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = build_fixture().await?;
-    let foreign_execution = Uuid::now_v7();
-    let (status, reply) = post_json(
-        fixture.address,
-        "execution.get",
-        json!({
-            "scope": scope_json(&fixture.workspaces[1].scope),
-            "execution_id": foreign_execution,
-        }),
-    )
-    .await?;
-    assert_ne!(
-        status, 200,
-        "foreign execution read must not succeed: {reply}"
-    );
-    assert!(
-        reply["error"]["code"].is_string(),
-        "typed failure envelope: {reply}"
-    );
-    let (status_again, reply_again) = post_json(
-        fixture.address,
-        "execution.get",
-        json!({
-            "scope": scope_json(&fixture.workspaces[1].scope),
-            "execution_id": foreign_execution,
-        }),
-    )
-    .await?;
-    assert_eq!(status, status_again, "absence is stable across retries");
-    let _ = reply_again;
     fixture.shutdown()?;
     Ok(())
 }

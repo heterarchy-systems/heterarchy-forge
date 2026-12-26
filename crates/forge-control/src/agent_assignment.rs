@@ -749,7 +749,7 @@ mod tests {
     }
 
     fn drive_assignment_to_submitted(
-        fixture: &mut Fixture,
+        fixture: &Fixture,
         assignment_id: AgentAssignmentId,
         target_revision: forge_domain::AgentInstanceRevision,
         destination_id: Uuid,
@@ -836,7 +836,7 @@ mod tests {
     }
 
     fn install_delegation(
-        fixture: &mut Fixture,
+        fixture: &Fixture,
     ) -> Result<forge_persistence::AgentOperationsDelegation, Box<dyn std::error::Error>> {
         // Seal the source delegation exactly as trusted Orchestration does.
         let freeze = {
@@ -889,12 +889,12 @@ mod tests {
     #[test]
     fn assignment_review_emits_assignment_reviewed_fact_through_control()
     -> Result<(), Box<dyn std::error::Error>> {
-        let mut fixture = fixture("review-fact")?;
+        let fixture = fixture("review-fact")?;
         let assignment_id = AgentAssignmentId::from_uuid(id(0xCA40));
         let target_revision = fixture.target.revision();
-        let delegated = install_delegation(&mut fixture)?;
+        let delegated = install_delegation(&fixture)?;
         let submitted = drive_assignment_to_submitted(
-            &mut fixture,
+            &fixture,
             assignment_id,
             target_revision,
             delegated.destination_id(),
@@ -993,8 +993,8 @@ mod tests {
     #[test]
     fn assignment_offer_emits_assignment_offered_fact_through_control()
     -> Result<(), Box<dyn std::error::Error>> {
-        let mut fixture = fixture("offer-fact")?;
-        let delegated = install_delegation(&mut fixture)?;
+        let fixture = fixture("offer-fact")?;
+        let delegated = install_delegation(&fixture)?;
         let assignment_id = AgentAssignmentId::from_uuid(id(0xCA41));
         let offered = fixture.control.agent_assignment_mutate(
             &AgentAssignmentMutationRequest {
@@ -1130,7 +1130,7 @@ mod tests {
                         principal: fixture.target.principal(),
                     },
                 })?;
-        assert_eq!(original_assignment, Some(claimed.clone()));
+        assert_eq!(original_assignment, Some(claimed));
 
         let changed_offer_revision =
             fixture

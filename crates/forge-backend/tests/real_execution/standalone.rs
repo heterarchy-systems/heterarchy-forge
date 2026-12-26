@@ -1,20 +1,16 @@
 //! Ignored cross-process proof for the standalone Forge host.
 //!
 //! This is a controlled fixture: the parent test creates the durable session,
-//! Activity, Agent, Goal/DAG, approval, and grant through native Forge APIs.
-//! The Orchestration process owns only the remote session reads during the
-//! actual HTTP execution.  This does not prove live ingress or session
-//! issuance migration.
+//! Activity, Agent, and Goal/DAG through native Forge APIs. The Orchestration
+//! process owns only the remote session reads. This does not prove live ingress
+//! or session issuance migration.
 
 use super::*;
-
-#[path = "standalone/native_rust_ci.rs"]
-pub(crate) mod native_rust_ci;
 
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::SocketAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -41,14 +37,8 @@ async fn standalone_processes_use_remote_session_authority_without_local_fallbac
     let fixture = prepare_fixture()?;
     let result = run_cross_process(&fixture, &forge_binary, &orchestration_binary).await;
     let result = result.map_err(|error| {
-        let backend = native_rust_ci::generated_after_disable::redacted_fixture_stderr(
-            &fixture.root,
-            "standalone-backend.stderr",
-        );
-        let session = native_rust_ci::generated_after_disable::redacted_fixture_stderr(
-            &fixture.root,
-            "standalone-session.stderr",
-        );
+        let backend = redacted_fixture_stderr(&fixture.root, "standalone-backend.stderr");
+        let session = redacted_fixture_stderr(&fixture.root, "standalone-session.stderr");
         format!("{error}; backend_stderr={backend}; session_stderr={session}")
     });
     let fixture_shutdown = fixture.shutdown();
@@ -89,12 +79,10 @@ async fn run_cross_process(
         "issuer_id": ISSUER_ID,
         "destination_id": destination_id,
         "api_bearer_file": api_secret_path,
-        "product_cache_root": fixture.root.join("product-cache"),
         "node_worktrees_root": worktree_ns.join("node-worktrees"),
         "dag_run_worktrees_root": worktree_ns.join("dag-run-worktrees"),
         "session_authority": session_address,
         "session_bearer_file": session_secret_path,
-        "rust_ci": { "mode": "disabled" },
     });
     write_private_file(&config_path, serde_json::to_string(&config)?.as_bytes())?;
 
@@ -113,33 +101,14 @@ async fn run_cross_process(
     let diff_id =
         lease_readback::assert_http_lease_and_mutation_readback(backend_address, fixture).await?;
     readback_enrichment::assert_http_readback_enrichment(backend_address, fixture, diff_id).await?;
-    let authority = authority_json(
-        fixture,
-        ExecutionId::from_uuid(Uuid::now_v7()),
-        &ExecutionCommandId::new("ci".to_owned())?,
-        timestamp_now()?,
-    );
-    let read_payload = json!({
-        "authority": authority.clone(),
-        "after_sequence": 0,
-        "max_bytes": forge_domain::MIN_EXECUTION_OUTPUT_READ_BYTES,
-        "max_events": forge_domain::MAX_EXECUTION_OUTPUT_READ_EVENTS,
-    });
     planning_writes::assert_http_planning(backend_address, fixture).await?;
     effect_fact_reads::assert_http_effect_fact_outbox(backend_address, fixture).await?;
     assert_admin_lease_available(backend_address, fixture).await?;
 
     // Both children are stopped before the parent fixture releases its
-    // native control, execution, and approval owners.
-    assert_remote_session_outage(
-        backend_address,
-        fixture,
-        &catalog_path,
-        session_authority,
-        authority,
-        read_payload,
-    )
-    .await?;
+    // native control owners.
+    assert_remote_session_outage(backend_address, fixture, &catalog_path, session_authority)
+        .await?;
     backend.shutdown(CHILD_SHUTDOWN_TIMEOUT).await?;
     Ok(())
 }
@@ -149,11 +118,9 @@ async fn assert_remote_session_outage(
     fixture: &Fixture,
     catalog_path: &Path,
     session_authority: ChildGuard,
-    authority: Value,
-    read_payload: Value,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The Orchestration process is the only live session-read authority for
-    // the child backend. Stopping it must fail every exact execution command.
+    // the child backend. Stopping it must fail every session-bound command.
     session_authority.shutdown(CHILD_SHUTDOWN_TIMEOUT).await?;
     assert!(
         catalog_path.is_file(),
@@ -166,61 +133,33 @@ async fn assert_remote_session_outage(
     // this independent durable owner; session-bound operations below fail closed.
     assert_admin_lease_available(backend_address, fixture).await?;
 
-    let (status, failed_read) =
-        post_command(backend_address, "execution.read", read_payload).await?;
-    assert_ne!(
-        status, 200,
-        "remote session authority outage must fail closed"
-    );
-    assert_eq!(failed_read["ok"], false);
-    assert_eq!(status, 503);
-    assert_eq!(
-        failed_read["error"]["code"],
-        json!(forge_backend::ErrorCode::DependencyUnavailable.as_str())
-    );
-    let (status, failed_get) = post_command(
+    let (status, refused) = post_command(
         backend_address,
-        "execution.get",
-        json!({"authority": authority.clone()}),
-    )
-    .await?;
-    assert_eq!(status, 503);
-    assert_eq!(
-        failed_get["error"]["code"],
-        json!(forge_backend::ErrorCode::DependencyUnavailable.as_str())
-    );
-    let (status, failed_wait) = post_command(
-        backend_address,
-        "execution.wait",
+        "agent.publish_work",
         json!({
-            "authority": authority.clone(),
-            "after_sequence": 0,
-            "max_bytes": forge_domain::MIN_EXECUTION_OUTPUT_READ_BYTES,
-            "max_events": forge_domain::MAX_EXECUTION_OUTPUT_READ_EVENTS,
-            "timeout_ms": 0,
+            "scope": scope_payload(fixture),
+            "activity_id": fixture.activity_id.into_uuid(),
+            "session_id": fixture.session_id.into_uuid(),
+            "principal": {"kind": "trusted_stdio"},
+            "agent_id": fixture.agent_id.into_uuid(),
+            "update_id": Uuid::now_v7(),
+            "sequence": next_work_update_sequence(fixture)?,
+            "phase": "executing",
+            "summary": "remote session authority outage",
+            "evidence_refs": [],
+            "observed_at_ms": timestamp_now()?.get(),
         }),
     )
     .await?;
-    assert_eq!(status, 503);
+    assert_eq!(status, 503, "outage must fail closed: {refused}");
+    assert_eq!(refused["ok"], false);
     assert_eq!(
-        failed_wait["error"]["code"],
+        refused["error"]["code"],
         json!(forge_backend::ErrorCode::DependencyUnavailable.as_str())
     );
-    let cancel_payload = json!({
-        "authority": authority,
-    });
-    let (status, failed_cancel) =
-        post_command(backend_address, "execution.cancel", cancel_payload).await?;
-    assert_eq!(status, 503);
-    assert_eq!(
-        failed_cancel["error"]["code"],
-        json!(forge_backend::ErrorCode::DependencyUnavailable.as_str())
-    );
-    for reply in [&failed_read, &failed_get, &failed_wait, &failed_cancel] {
-        assert_eq!(reply["error"]["retryable"], true);
-        assert_eq!(reply["error"]["recovery_action"], "retry_when_available");
-        assert_eq!(reply["error"]["readback"], Value::Null);
-    }
+    assert_eq!(refused["error"]["retryable"], true);
+    assert_eq!(refused["error"]["recovery_action"], "retry_when_available");
+    assert_eq!(refused["error"]["readback"], Value::Null);
     Ok(())
 }
 
@@ -486,4 +425,46 @@ fn parse_session_endpoint(output: &str) -> Option<SocketAddr> {
 
 fn parse_backend_endpoint(output: &str) -> Option<SocketAddr> {
     output.lines().find_map(|line| line.trim().parse().ok())
+}
+
+fn redacted_fixture_stderr(fixture_root: &Path, name: &str) -> String {
+    let tail = (|| -> std::io::Result<String> {
+        let mut file = File::open(fixture_root.join(name))?;
+        let start = file.metadata()?.len().saturating_sub(16 * 1024);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        file.take(16 * 1024).read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })();
+    match tail {
+        Ok(tail) => tail
+            .replace(SECRET, "<redacted>")
+            .replace(SESSION_SERVICE_SECRET, "<redacted>")
+            .replace(fixture_root.to_string_lossy().as_ref(), "<fixture>"),
+        Err(error) => format!("unavailable:{:?}", error.kind()),
+    }
+}
+
+#[test]
+fn generated_failure_stderr_is_bounded_and_redacts_fixture_secrets()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("forge-native-stderr-{}", Uuid::now_v7()));
+    fs::create_dir(&root)?;
+    let contents = format!(
+        "{}\n{SECRET}\n{SESSION_SERVICE_SECRET}\n{}",
+        "prefix-excluded".repeat(2_048),
+        root.display()
+    );
+    fs::write(root.join("backend.stderr"), contents)?;
+    let tail = redacted_fixture_stderr(&root, "backend.stderr");
+    let missing = redacted_fixture_stderr(&root, "missing.stderr");
+    fs::remove_dir_all(&root)?;
+    assert!(!tail.contains(SECRET));
+    assert!(!tail.contains(SESSION_SERVICE_SECRET));
+    assert!(!tail.contains(root.to_string_lossy().as_ref()));
+    assert!(tail.len() <= 16 * 1024);
+    assert!(tail.contains("<redacted>"));
+    assert!(tail.contains("<fixture>"));
+    assert_eq!(missing, "unavailable:NotFound");
+    Ok(())
 }

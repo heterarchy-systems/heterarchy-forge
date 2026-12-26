@@ -122,7 +122,7 @@ fn inventory_resolves_v68_workspace_read_only_before_normal_open_migrates_to_cur
     establish_workspace(&fixture, "legacy-v68", workspace_id, fixture.location_id)?;
     let layout = WorkspaceStateLayout::inspect_existing(&workspace_root)?
         .ok_or("initialized Workspace layout missing")?;
-    let database_path = layout.database_path().clone();
+    let database_path = layout.database_path();
     let legacy_fingerprint = layout.root_binding()?.legacy_fingerprint().into_bytes();
     let old = Connection::open(&database_path)?;
     old.pragma_update(None, "journal_mode", "DELETE")?;

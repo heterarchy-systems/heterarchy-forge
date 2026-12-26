@@ -165,20 +165,6 @@ pub(crate) fn commit_plan(
         stored.revision().id(),
         stored.revision().number(),
     )?;
-    crate::workspace_semantic_events::append_semantic_event(
-        &transaction,
-        &crate::workspace_semantic_events::SemanticEventAppend::new(
-            crate::workspace_semantic_events::SemanticEventKind::PlanPublished,
-            request.actor().workspace_id(),
-            crate::workspace_semantic_events::SemanticEventSubjects {
-                goal_id: Some(request.goal().goal_id()),
-                dag_revision: Some(stored.revision().number()),
-                ..crate::workspace_semantic_events::SemanticEventSubjects::NONE
-            },
-            stored.head().revision().get(),
-            request.observed_at(),
-        ),
-    )?;
     let receipt = AgentDagPlanReceipt::new(
         request.id(),
         digest,
@@ -576,8 +562,6 @@ pub enum AgentDagStoreError {
     UnresolvedSession,
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
-    #[error(transparent)]
-    SemanticEvents(#[from] crate::SemanticEventError),
     #[error(transparent)]
     Agent(#[from] AgentStoreError),
     #[error(transparent)]

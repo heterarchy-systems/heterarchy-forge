@@ -357,7 +357,6 @@ pub(crate) fn review_goal_with_files(
                 .get(requirement_index)
                 .is_none_or(|check| !check.is_passed()),
             GoalCompletionBlocker::PendingApproval(_)
-            | GoalCompletionBlocker::ActiveExecution(_)
             | GoalCompletionBlocker::UnsealedEvidence(_)
             | GoalCompletionBlocker::UnsettledDagRevision(_) => true,
         })
@@ -405,11 +404,7 @@ pub(crate) fn map_goal_store_error(error: WorkspaceStoreError) -> ControlError {
             GoalStoreError::CompletionBlocked | GoalStoreError::ReviewMismatch,
         ) => ControlErrorCode::GoalCompletionBlocked,
         WorkspaceStoreError::Goal(
-            GoalStoreError::EvidenceAssociationClosed
-            | GoalStoreError::EvidenceMissing
-            | GoalStoreError::EvidenceConflict
-            | GoalStoreError::EvidenceTimestamp
-            | GoalStoreError::EvidenceLimit { .. },
+            GoalStoreError::EvidenceMissing | GoalStoreError::EvidenceLimit { .. },
         ) => ControlErrorCode::GoalEvidenceConflict,
         WorkspaceStoreError::Goal(
             GoalStoreError::WorkspaceMismatch | GoalStoreError::ActivityMismatch,

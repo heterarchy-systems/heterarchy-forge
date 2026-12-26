@@ -13,8 +13,7 @@ mod tests {
         DagRunCandidateSettlementGetRequest, DagRunConvergeRequest, DagRunConvergenceCandidate,
         DagRunMemberCaptureRequest, DagRunPurgeRequest, DagRunSettleRequest,
         DagRunSettlementGetRequest, DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
-        EffectFactOutboxReadRequest, ForgeApprovalCoordinator, ForgeControl, ForgeControlWorker,
-        ForgeExecutionCoordinator,
+        EffectFactOutboxReadRequest, ForgeControl, ForgeControlWorker,
     };
     use forge_domain::{
         ActivityId, AgentDeclaredRole, AgentDisplayName, AgentInstanceId, AgentSessionId,
@@ -119,8 +118,6 @@ mod tests {
         stop_tx: oneshot::Sender<()>,
         server_join: tokio::task::JoinHandle<Result<(), std::io::Error>>,
         bridge: Arc<ControlBridge>,
-        approval: ForgeApprovalCoordinator,
-        execution: ForgeExecutionCoordinator,
         control_worker: ForgeControlWorker,
     }
 
@@ -205,11 +202,6 @@ mod tests {
             coords: CoordinatorIdentity,
             delegation: DelegationIds,
         ) -> Result<Self, Box<dyn Error>> {
-            let execution = ForgeExecutionCoordinator::start(control_client.clone(), 1)?;
-            let approval =
-                ForgeApprovalCoordinator::start(control_client.clone(), execution.client())?;
-            let product_cache_root = env.root.join("product-cache");
-            fs::create_dir_all(&product_cache_root)?;
             let backend_id = ForgeBackendId::from_uuid(Uuid::now_v7());
             let issuer_id = OrchestrationIssuerId::from_uuid(Uuid::now_v7());
             let secret = "dag-run-http-integration-secret";
@@ -217,11 +209,7 @@ mod tests {
                 BackendConfig::new("127.0.0.1".parse()?, 0, secret, backend_id, issuer_id)?;
             let bridge = Arc::new(ControlBridge::start(
                 &control_client,
-                &execution.client(),
-                &approval.client(),
-                coords.runtime_instance_id,
                 &config,
-                &product_cache_root,
                 delegation.destination_id,
             )?);
             let state = AppState::new(
@@ -229,7 +217,6 @@ mod tests {
                 bridge.clone(),
                 crate::http::LiveRuntimeHandles {
                     probe: Arc::new(control_client.clone()),
-                    execution_fast_lane: Arc::new(execution.client()),
                     runtime_instance: coords.runtime_instance_id.into_uuid(),
                 },
             );
@@ -265,8 +252,6 @@ mod tests {
                 stop_tx,
                 server_join,
                 bridge,
-                approval,
-                execution,
                 control_worker,
             })
         }
@@ -275,8 +260,6 @@ mod tests {
             let _ = self.stop_tx.send(());
             self.server_join.await??;
             let _ = self.bridge.drain_and_join(Duration::from_secs(2));
-            let _ = self.approval.shutdown();
-            let _ = self.execution.shutdown();
             self.control_worker.shutdown()?;
             Ok(())
         }

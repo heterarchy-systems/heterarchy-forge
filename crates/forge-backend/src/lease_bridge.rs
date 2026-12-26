@@ -323,13 +323,6 @@ impl CommandExecutor for RoutingExecutor {
         self.executor_for(&command).submit(command)
     }
 
-    fn begin_wait(
-        &self,
-        request: forge_control::ExecutionWaitParameters,
-    ) -> Result<forge_control::ExecutionWaitHandle, ForgeError> {
-        self.general.begin_wait(request)
-    }
-
     fn stop_admission(&self) {
         self.general.stop_admission();
         self.lease.stop_admission();

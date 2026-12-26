@@ -7,17 +7,11 @@ use super::{
     AgentBindingReserveReferenceRequest, AgentBindingReserveRequest, AgentContextRequest,
     AgentCoordinationQuery, AgentCoordinationView, AgentDagPlanCommitRequest,
     AgentDepartureReconcileDestinationRequest, AgentDepartureReconcileReadRequest,
-    AgentDepartureReconcileRequest, AgentExecutionAuthorityRequest, AgentFocusRequest,
-    AgentInboxListRequest, AgentListRequest, AgentOperationsDelegateReferenceRequest,
-    AgentOperationsDelegationReadRequest, AgentOperationsDelegationRequest,
-    AgentOperationsFreezeReadRequest, AgentOperationsFreezeReleaseRequest,
-    AgentOperationsFreezeRequest, AgentSessionResolveRequest, AgentWorkUpdateRequest,
-    ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId, ApprovalCleanupOwner,
-    ApprovalCleanupPermit, ApprovalCleanupPlan, ApprovalCleanupReadback, ApprovalCreateRequest,
-    ApprovalDecisionRequest, ApprovalExecutionGrantReadback, ApprovalExpiryPlan,
-    ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
-    ApprovalRequestId, Arc, AtomicBool, AuthorizedExecutionRead, CloseActivity, CompleteExecution,
-    ControlError, ControlErrorCode, ControlErrorView, CoordinatorClaimRequest,
+    AgentDepartureReconcileRequest, AgentFocusRequest, AgentInboxListRequest, AgentListRequest,
+    AgentOperationsDelegateReferenceRequest, AgentOperationsDelegationReadRequest,
+    AgentOperationsDelegationRequest, AgentOperationsFreezeReadRequest,
+    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest, AgentSessionResolveRequest,
+    AgentWorkUpdateRequest, CloseActivity, ControlError, ControlErrorCode, CoordinatorClaimRequest,
     CoordinatorGetRequest, CoordinatorTransferRequest, DagNodeAssignmentSnapshot,
     DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
     DagNodeCompletionReceiptRefsListCurrentRequest,
@@ -28,23 +22,17 @@ use super::{
     DagRunCandidateSettlementView, DagRunConvergeRequest, DagRunMemberCaptureRequest,
     DagRunPurgeRequest, DagRunSettleOutcome, DagRunSettleRequest, DagRunSettlementGetRequest,
     DagRunSettlementView, DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
-    DagSettleRequest, DeleteOrphanDiffArtifactRequest, DeleteOrphanDiffArtifactResult,
-    DiffArtifactDoctorRequest, DiffArtifactDoctorResult, DiffDoctorRequest, DiffDoctorResult,
-    DiffListRequest, DiffListResult, DiffPurgeRequest, DiffPurgeResult, DiffReadRequest,
-    DiffReadResult, EffectFactOutboxReadRequest, ExecutionGrant, ExecutionId, ExecutionListLimit,
-    ExecutionOutputCursor, ExecutionOutputEvent, FailExecution, GoalCompletionRequest,
+    DagSettleRequest, DiffDoctorRequest, DiffDoctorResult, DiffListRequest, DiffListResult,
+    DiffReadRequest, DiffReadResult, EffectFactOutboxReadRequest, GoalCompletionRequest,
     GoalContractRevisionRequest, GoalId, GoalListLimit, GoalReview, LocationId, LocationRevision,
-    MarkExecutionRunning, OwnedActivityLease, PreparedProjectCommandVerification,
-    ProjectCommandListRequest, ProjectCommandListResult, Receiver, RecoveryMaintenanceReport,
-    RecoveryMaintenanceRequest, RegisterLocationRequest, RegisteredActivity,
-    RegisteredApprovalRequest, RegisteredDagNode, RegisteredExecution, RegisteredGoal,
+    OwnedActivityLease, Receiver, RecoveryMaintenanceReport, RecoveryMaintenanceRequest,
+    RegisterLocationRequest, RegisteredActivity, RegisteredDagNode, RegisteredGoal,
     RegisteredLocation, ReleaseActivityLease, RenewActivityLease, ResolvedWorkspaceScope,
     RuntimeInstanceId, SetLocationState, StoredDagRevision, SyncSender, TimestampMillis,
-    VerificationProjection, WorkspaceActivityProjection, WorkspaceActivityProjectionRequest,
-    WorkspaceCatalogEntry, WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult,
-    WorkspaceLocator, WriterLeaseAcquireRequest, WriterLeaseGetRequest, WriterLeaseListPage,
-    WriterLeaseListRequest, WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest,
-    WriterLeaseRenewRequest,
+    WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
+    WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceLocator,
+    WriterLeaseAcquireRequest, WriterLeaseGetRequest, WriterLeaseListPage, WriterLeaseListRequest,
+    WriterLeaseRecoveryReleaseRequest, WriterLeaseReleaseRequest, WriterLeaseRenewRequest,
 };
 
 pub(super) type Response<T> = SyncSender<Result<T, ControlError>>;
@@ -357,36 +345,6 @@ pub(crate) enum ForgeControlRequest {
         request: AgentDagPlanCommitRequest,
         response: Response<forge_persistence::AgentDagPlanCommitResult>,
     },
-    AgentVerifyExecutionAuthority {
-        request: AgentExecutionAuthorityRequest,
-        response: Response<()>,
-    },
-    ProjectCommandResolve {
-        request: ProjectCommandListRequest,
-        command_id: crate::ProjectCommandId,
-        expected_fingerprint: forge_domain::ProjectCommandCatalogFingerprint,
-        execution_id: ExecutionId,
-        response: Response<crate::ResolvedProjectCommandExecution>,
-    },
-    ProjectCommandPrepareVerification {
-        request: ProjectCommandListRequest,
-        command_id: crate::ProjectCommandId,
-        expected_fingerprint: forge_domain::ProjectCommandCatalogFingerprint,
-        execution_id: ExecutionId,
-        cancellation: Arc<AtomicBool>,
-        response: Response<PreparedProjectCommandVerification>,
-    },
-    WorkspaceVerificationPrepare {
-        scope: ResolvedWorkspaceScope,
-        activity: crate::FileActivityScope,
-        input_id: forge_domain::VerificationInputId,
-        cancellation: Arc<AtomicBool>,
-        response: Response<forge_workspace::PublishedVerificationInput>,
-    },
-    ProjectCommandList {
-        request: ProjectCommandListRequest,
-        response: Response<ProjectCommandListResult>,
-    },
     GoalMutation {
         request: Box<crate::GoalMutationRequest>,
         response: Response<forge_persistence::GoalMutationResult>,
@@ -398,95 +356,6 @@ pub(crate) enum ForgeControlRequest {
     DagPlanReadback {
         request: crate::DagPlanReadbackRequest,
         response: Response<Option<forge_persistence::AgentDagPlanRecord>>,
-    },
-    ExecutionMarkRunning {
-        scope: ResolvedWorkspaceScope,
-        command: MarkExecutionRunning,
-        response: Response<RegisteredExecution>,
-    },
-    ExecutionJournalOutput {
-        authority: crate::execution_journal::ExecutionJournalAuthority,
-        events: Vec<ExecutionOutputEvent>,
-        response: Response<()>,
-    },
-    ExecutionJournalComplete {
-        authority: crate::execution_journal::ExecutionJournalAuthority,
-        command: CompleteExecution,
-        closure: Option<forge_domain::ExecutionNativeClosureFact>,
-        response: Response<RegisteredExecution>,
-    },
-    ExecutionJournalCompleteGenerated {
-        authority: crate::execution_journal::ExecutionJournalAuthority,
-        command: CompleteExecution,
-        manifest: forge_domain::GeneratedPackageManifest,
-        closure: Option<forge_domain::ExecutionNativeClosureFact>,
-        response: Response<RegisteredExecution>,
-    },
-    ExecutionJournalFail {
-        authority: crate::execution_journal::ExecutionJournalAuthority,
-        command: FailExecution,
-        closure: Option<forge_domain::ExecutionNativeClosureFact>,
-        response: Response<RegisteredExecution>,
-    },
-    ExecutionJournalReconcileOutput {
-        authority: crate::execution_journal::ExecutionJournalAuthority,
-        before: RegisteredExecution,
-        events: Vec<ExecutionOutputEvent>,
-        response: Response<crate::execution_journal::JournalReadback>,
-    },
-    ExecutionJournalReconcileTerminal {
-        authority: crate::execution_journal::ExecutionJournalAuthority,
-        before: RegisteredExecution,
-        command: Box<crate::execution_journal::JournalTerminalCommand>,
-        closure: Option<forge_domain::ExecutionNativeClosureFact>,
-        response: Response<crate::execution_journal::JournalReadback>,
-    },
-    ExecutionGet {
-        scope: ResolvedWorkspaceScope,
-        id: ExecutionId,
-        response: Response<Option<RegisteredExecution>>,
-    },
-    VerificationProjection {
-        scope: ResolvedWorkspaceScope,
-        response: Response<VerificationProjection>,
-    },
-    ExecutionEvidenceInventory {
-        scope: ResolvedWorkspaceScope,
-        selection: forge_domain::ExecutionObservationSelection,
-        limit: ExecutionListLimit,
-        response: Response<forge_persistence::ExecutionEvidenceInventory>,
-    },
-    ExecutionEvidenceRead {
-        scope: ResolvedWorkspaceScope,
-        selection: forge_domain::ExecutionObservationSelection,
-        id: ExecutionId,
-        cursor: ExecutionOutputCursor,
-        max_bytes: u64,
-        max_events: usize,
-        response: Response<forge_persistence::ExecutionEvidenceRead>,
-    },
-    ExecutionGetEvidence {
-        request: AgentExecutionAuthorityRequest,
-        id: ExecutionId,
-        response: Response<forge_persistence::AuthorizedExecutionSnapshot>,
-    },
-    ExecutionGetAuthorized {
-        request: AgentExecutionAuthorityRequest,
-        id: ExecutionId,
-        response: Response<RegisteredExecution>,
-    },
-    ExecutionOutputAppendBatch {
-        scope: ResolvedWorkspaceScope,
-        events: Vec<ExecutionOutputEvent>,
-        response: Response<()>,
-    },
-    ExecutionReadAuthorized {
-        request: AgentExecutionAuthorityRequest,
-        id: ExecutionId,
-        cursor: ExecutionOutputCursor,
-        max_bytes: u64,
-        max_events: usize,
-        response: Response<AuthorizedExecutionRead>,
     },
     GoalCreate {
         scope: ResolvedWorkspaceScope,
@@ -555,22 +424,6 @@ pub(crate) enum ForgeControlRequest {
         request: DagNodeCompleteRequest,
         response: Response<RegisteredDagNode>,
     },
-    LookupSealedDagNodeCandidateForExecution {
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        node_attribution: Option<forge_domain::GoalNodeAttribution>,
-        execution_id: ExecutionId,
-        cancellation: Arc<AtomicBool>,
-        response: Response<crate::DagNodeCandidateLookup>,
-    },
-    PrepareSealedNodeProjectCommandVerification {
-        scope: ResolvedWorkspaceScope,
-        activity: crate::FileActivityScope,
-        execution_id: ExecutionId,
-        candidate_input: Box<crate::SealedDagNodeCandidateInput>,
-        cancellation: Arc<AtomicBool>,
-        response: Response<PreparedProjectCommandVerification>,
-    },
     DagNodeCompletionReceiptGet {
         request: DagNodeCompletionReceiptGetRequest,
         response: Response<DagNodeCompletionReceiptSnapshot>,
@@ -635,75 +488,6 @@ pub(crate) enum ForgeControlRequest {
         request: RecoveryMaintenanceRequest,
         response: Response<RecoveryMaintenanceReport>,
     },
-    ApprovalCreate {
-        request: ApprovalCreateRequest,
-        response: Response<RegisteredApprovalRequest>,
-    },
-    ApprovalListPending {
-        scope: ResolvedWorkspaceScope,
-        limit: ExecutionListLimit,
-        response: Response<Vec<RegisteredApprovalRequest>>,
-    },
-    ApprovalGet {
-        scope: ResolvedWorkspaceScope,
-        approval_id: ApprovalRequestId,
-        response: Response<Option<(RegisteredApprovalRequest, Option<RegisteredExecution>)>>,
-    },
-    ApprovalGetWithGrant {
-        scope: ResolvedWorkspaceScope,
-        approval_id: ApprovalRequestId,
-        response: Response<ApprovalExecutionGrantReadback>,
-    },
-    ApprovalApproveOnce {
-        request: ApprovalOnceRequest,
-        response: Response<(RegisteredApprovalRequest, ExecutionGrant)>,
-    },
-    ApprovalDecide {
-        request: ApprovalDecisionRequest,
-        response: Response<RegisteredApprovalRequest>,
-    },
-    ApprovalGrantConsume {
-        request: ApprovalGrantConsumeRequest,
-        response: Response<ApprovalGrantConsumeResult>,
-    },
-    ApprovalCleanupPermitMint {
-        owner: ApprovalCleanupOwner,
-        scope: ResolvedWorkspaceScope,
-        response: Response<ApprovalCleanupPermit>,
-    },
-    ApprovalCleanupPrepare {
-        permit: ApprovalCleanupPermit,
-        owner: ApprovalCleanupOwner,
-        observed_at: TimestampMillis,
-        limit: ExecutionListLimit,
-        response: Response<ApprovalCleanupPlan>,
-    },
-    ApprovalCleanupApply {
-        owner: ApprovalCleanupOwner,
-        plan: ApprovalCleanupPlan,
-        attempt: ApprovalCleanupAttemptId,
-        response: Response<ApprovalCleanupApplyOutcome>,
-    },
-    ApprovalCleanupObserve {
-        owner: ApprovalCleanupOwner,
-        plan: ApprovalCleanupPlan,
-        response: Response<ApprovalCleanupReadback>,
-    },
-    ApprovalExpiryPrepare {
-        scope: ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-        limit: ExecutionListLimit,
-        response: Response<ApprovalExpiryPlan>,
-    },
-    ApprovalExpiryApply {
-        plan: ApprovalExpiryPlan,
-        attempt: ApprovalCleanupAttemptId,
-        response: Response<ApprovalCleanupApplyOutcome>,
-    },
-    ApprovalExpiryObserve {
-        plan: ApprovalExpiryPlan,
-        response: Response<ApprovalCleanupReadback>,
-    },
     DiffList {
         request: DiffListRequest,
         response: Response<DiffListResult>,
@@ -715,18 +499,6 @@ pub(crate) enum ForgeControlRequest {
     DiffDoctor {
         request: DiffDoctorRequest,
         response: Response<DiffDoctorResult>,
-    },
-    DiffPurge {
-        request: DiffPurgeRequest,
-        response: Response<DiffPurgeResult>,
-    },
-    DiffArtifactDoctor {
-        request: DiffArtifactDoctorRequest,
-        response: Response<DiffArtifactDoctorResult>,
-    },
-    DeleteOrphanDiffArtifact {
-        request: DeleteOrphanDiffArtifactRequest,
-        response: Response<DeleteOrphanDiffArtifactResult>,
     },
     Shutdown {
         owned_activities: Vec<OwnedActivityLease>,
@@ -787,19 +559,6 @@ impl ControlClientError {
             Self::WorkerClosed | Self::ResponseDropped => ControlErrorCode::WorkerClosed,
             Self::WorkerShuttingDown => ControlErrorCode::WorkerShuttingDown,
             Self::Service(error) => error.code(),
-        }
-    }
-
-    /// Return one bounded, redacted recovery projection for both admission
-    /// failures and service responses.
-    pub const fn view(&self) -> ControlErrorView {
-        match self {
-            Self::QueueFull => ControlErrorView::retryable_admission(),
-            Self::WorkerClosed | Self::WorkerShuttingDown => {
-                ControlErrorView::not_admitted(self.code())
-            }
-            Self::ResponseDropped => ControlErrorView::unknown(self.code()),
-            Self::Service(error) => error.view(),
         }
     }
 }

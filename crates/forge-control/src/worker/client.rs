@@ -1,5 +1,3 @@
-#[cfg(test)]
-use super::Receiver;
 use super::{
     ActivityBootstrap, ActivityCoordinatorActor, ActivityId, ActivityLeaseOperation,
     ActivityLeaseRevision, ActivityListLimit, ActivityProjection, ActivityReadRequest,
@@ -9,19 +7,13 @@ use super::{
     AgentBindingReserveReferenceRequest, AgentBindingReserveRequest, AgentContextRequest,
     AgentCoordinationQuery, AgentCoordinationView, AgentDagPlanCommitRequest,
     AgentDepartureReconcileDestinationRequest, AgentDepartureReconcileReadRequest,
-    AgentDepartureReconcileRequest, AgentExecutionAuthorityRequest, AgentFocusRequest,
-    AgentInboxListRequest, AgentListRequest, AgentOperationsDelegateReferenceRequest,
-    AgentOperationsDelegationReadRequest, AgentOperationsDelegationRequest,
-    AgentOperationsFreezeReadRequest, AgentOperationsFreezeReleaseRequest,
-    AgentOperationsFreezeRequest, AgentSessionResolveRequest, AgentWorkUpdateRequest,
-    ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId, ApprovalCleanupOwner,
-    ApprovalCleanupPermit, ApprovalCleanupPlan, ApprovalCleanupReadback, ApprovalCreateRequest,
-    ApprovalDecisionRequest, ApprovalExecutionGrantReadback, ApprovalExpiryPlan,
-    ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
-    ApprovalRequestId, Arc, AtomicBool, AuthorizedExecutionRead, CloseActivity, CompleteExecution,
-    ControlClientError, ControlError, ControlErrorCode, CoordinatorClaimRequest,
-    CoordinatorGetRequest, CoordinatorTransferRequest, DagNodeAssignmentSnapshot,
-    DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
+    AgentDepartureReconcileRequest, AgentFocusRequest, AgentInboxListRequest, AgentListRequest,
+    AgentOperationsDelegateReferenceRequest, AgentOperationsDelegationReadRequest,
+    AgentOperationsDelegationRequest, AgentOperationsFreezeReadRequest,
+    AgentOperationsFreezeReleaseRequest, AgentOperationsFreezeRequest, AgentSessionResolveRequest,
+    AgentWorkUpdateRequest, Arc, AtomicBool, CloseActivity, ControlClientError, ControlError,
+    ControlErrorCode, CoordinatorClaimRequest, CoordinatorGetRequest, CoordinatorTransferRequest,
+    DagNodeAssignmentSnapshot, DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest,
     DagNodeCompletionReceiptRefsListCurrentRequest,
     DagNodeCompletionReceiptRefsListCurrentSnapshot, DagNodeCompletionReceiptSnapshot,
     DagNodeEvidenceScope, DagNodeId, DagNodeStartRequest, DagNodeUpdateRequest, DagRevisionNumber,
@@ -30,19 +22,14 @@ use super::{
     DagRunCandidateSettlementView, DagRunConvergeRequest, DagRunMemberCaptureRequest,
     DagRunPurgeRequest, DagRunSettleOutcome, DagRunSettleRequest, DagRunSettlementGetRequest,
     DagRunSettlementView, DagRunWorkspaceGetRequest, DagRunWorkspaceProvisionRequest,
-    DagSettleRequest, DeleteOrphanDiffArtifactRequest, DeleteOrphanDiffArtifactResult,
-    DiffArtifactDoctorRequest, DiffArtifactDoctorResult, DiffDoctorRequest, DiffDoctorResult,
-    DiffListRequest, DiffListResult, DiffPurgeRequest, DiffPurgeResult, DiffReadRequest,
-    DiffReadResult, EffectFactOutboxReadRequest, ExecutionGrant, ExecutionId, ExecutionListLimit,
-    ExecutionOutputCursor, ExecutionOutputEvent, FailExecution, ForgeControlRequest,
+    DagSettleRequest, DiffDoctorRequest, DiffDoctorResult, DiffListRequest, DiffListResult,
+    DiffReadRequest, DiffReadResult, EffectFactOutboxReadRequest, ForgeControlRequest,
     GoalCompletionRequest, GoalContractRevisionRequest, GoalId, GoalListLimit, GoalReview,
-    LocationId, LocationRevision, MAX_ACTIVITY_LEASE_OBSERVATION_IDS, MarkExecutionRunning,
-    Ordering, PendingControl, PreparedProjectCommandVerification, ProjectCommandListRequest,
-    ProjectCommandListResult, QueueMailbox, RecoveryMaintenanceReport, RecoveryMaintenanceRequest,
-    RegisterLocationRequest, RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode,
-    RegisteredExecution, RegisteredGoal, RegisteredLocation, ReleaseActivityLease,
-    RenewActivityLease, ResolvedWorkspaceScope, Response, RuntimeInstanceId, SetLocationState,
-    StoredDagRevision, SyncSender, TimestampMillis, TrySendError, VerificationProjection,
+    LocationId, LocationRevision, MAX_ACTIVITY_LEASE_OBSERVATION_IDS, Ordering, PendingControl,
+    QueueMailbox, RecoveryMaintenanceReport, RecoveryMaintenanceRequest, RegisterLocationRequest,
+    RegisteredActivity, RegisteredDagNode, RegisteredGoal, RegisteredLocation,
+    ReleaseActivityLease, RenewActivityLease, ResolvedWorkspaceScope, Response, RuntimeInstanceId,
+    SetLocationState, StoredDagRevision, SyncSender, TimestampMillis, TrySendError,
     WorkspaceActivityProjection, WorkspaceActivityProjectionRequest, WorkspaceCatalogEntry,
     WorkspaceDiscoveryEntry, WorkspaceDoctorRequest, WorkspaceDoctorResult, WorkspaceLocator,
     WriterLeaseAcquireRequest, WriterLeaseGetRequest, WriterLeaseListPage, WriterLeaseListRequest,
@@ -66,18 +53,6 @@ pub struct ForgeControlClient {
 }
 
 impl ForgeControlClient {
-    #[cfg(test)]
-    pub(crate) fn journal_test_channel(capacity: usize) -> (Self, Receiver<ForgeControlRequest>) {
-        let (sender, receiver) = mpsc::sync_channel(capacity);
-        (
-            Self::new(
-                ControlSender::ActivityLease(sender),
-                Arc::new(AtomicBool::new(true)),
-            ),
-            receiver,
-        )
-    }
-
     pub fn activity_read(
         &self,
         request: ActivityReadRequest,
@@ -697,116 +672,6 @@ impl ForgeControlClient {
         })
     }
 
-    pub fn verify_agent_execution_authority(
-        &self,
-        request: AgentExecutionAuthorityRequest,
-    ) -> Result<(), ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::AgentVerifyExecutionAuthority { request, response },
-        )
-    }
-
-    pub fn project_command_execution_request_fenced(
-        &self,
-        request: ProjectCommandListRequest,
-        command_id: crate::ProjectCommandId,
-        expected_fingerprint: forge_domain::ProjectCommandCatalogFingerprint,
-        execution_id: ExecutionId,
-    ) -> Result<crate::ResolvedProjectCommandExecution, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ProjectCommandResolve {
-            request,
-            command_id,
-            expected_fingerprint,
-            execution_id,
-            response,
-        })
-    }
-
-    pub(crate) fn prepare_project_command_verification(
-        &self,
-        request: ProjectCommandListRequest,
-        command_id: crate::ProjectCommandId,
-        expected_fingerprint: forge_domain::ProjectCommandCatalogFingerprint,
-        execution_id: ExecutionId,
-        cancellation: Arc<AtomicBool>,
-    ) -> Result<PreparedProjectCommandVerification, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::ProjectCommandPrepareVerification {
-                request,
-                command_id,
-                expected_fingerprint,
-                execution_id,
-                cancellation,
-                response,
-            },
-        )
-    }
-
-    pub(crate) fn lookup_sealed_dag_node_candidate_for_execution(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        activity_id: ActivityId,
-        node_attribution: Option<forge_domain::GoalNodeAttribution>,
-        execution_id: ExecutionId,
-        cancellation: Arc<AtomicBool>,
-    ) -> Result<crate::DagNodeCandidateLookup, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::LookupSealedDagNodeCandidateForExecution {
-                scope,
-                activity_id,
-                node_attribution,
-                execution_id,
-                cancellation,
-                response,
-            },
-        )
-    }
-
-    pub(crate) fn prepare_sealed_node_project_command_verification(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        activity: crate::FileActivityScope,
-        execution_id: ExecutionId,
-        candidate_input: crate::SealedDagNodeCandidateInput,
-        cancellation: Arc<AtomicBool>,
-    ) -> Result<PreparedProjectCommandVerification, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::PrepareSealedNodeProjectCommandVerification {
-                scope,
-                activity,
-                execution_id,
-                candidate_input: Box::new(candidate_input),
-                cancellation,
-                response,
-            },
-        )
-    }
-
-    pub(crate) fn prepare_workspace_verification_input(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        activity: crate::FileActivityScope,
-        input_id: forge_domain::VerificationInputId,
-        cancellation: Arc<AtomicBool>,
-    ) -> Result<forge_workspace::PublishedVerificationInput, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::WorkspaceVerificationPrepare {
-                scope,
-                activity,
-                input_id,
-                cancellation,
-                response,
-            },
-        )
-    }
-
-    pub fn project_command_list(
-        &self,
-        request: ProjectCommandListRequest,
-    ) -> Result<ProjectCommandListResult, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ProjectCommandList { request, response })
-    }
-
     pub fn activity_coordinator_actor(
         &self,
         request: crate::CoordinatorActorRequest,
@@ -862,228 +727,6 @@ impl ForgeControlClient {
         request: crate::DagPlanReadbackRequest,
     ) -> Result<Option<forge_persistence::AgentDagPlanRecord>, ControlClientError> {
         self.submit(|response| ForgeControlRequest::DagPlanReadback { request, response })
-    }
-    pub fn execution_mark_running(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        command: MarkExecutionRunning,
-    ) -> Result<RegisteredExecution, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionMarkRunning {
-            scope,
-            command,
-            response,
-        })
-    }
-
-    pub(crate) fn execution_journal_output(
-        &self,
-        authority: &crate::execution_journal::ExecutionJournalAuthority,
-        events: Vec<ExecutionOutputEvent>,
-    ) -> Result<(), ControlClientError> {
-        if events.len() > forge_domain::MAX_EXECUTION_OUTPUT_READ_EVENTS {
-            return Err(ControlClientError::Service(ControlError::new(
-                ControlErrorCode::InvalidInput,
-            )));
-        }
-        self.submit(|response| ForgeControlRequest::ExecutionJournalOutput {
-            authority: authority.clone(),
-            events,
-            response,
-        })
-    }
-
-    pub(crate) fn execution_journal_complete(
-        &self,
-        authority: &crate::execution_journal::ExecutionJournalAuthority,
-        command: CompleteExecution,
-        closure: Option<forge_domain::ExecutionNativeClosureFact>,
-    ) -> Result<RegisteredExecution, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionJournalComplete {
-            authority: authority.clone(),
-            command,
-            closure,
-            response,
-        })
-    }
-
-    pub(crate) fn execution_journal_complete_generated(
-        &self,
-        authority: &crate::execution_journal::ExecutionJournalAuthority,
-        command: CompleteExecution,
-        manifest: forge_domain::GeneratedPackageManifest,
-        closure: Option<forge_domain::ExecutionNativeClosureFact>,
-    ) -> Result<RegisteredExecution, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::ExecutionJournalCompleteGenerated {
-                authority: authority.clone(),
-                command,
-                manifest,
-                closure,
-                response,
-            },
-        )
-    }
-
-    pub(crate) fn execution_journal_fail(
-        &self,
-        authority: &crate::execution_journal::ExecutionJournalAuthority,
-        command: FailExecution,
-        closure: Option<forge_domain::ExecutionNativeClosureFact>,
-    ) -> Result<RegisteredExecution, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionJournalFail {
-            authority: authority.clone(),
-            command,
-            closure,
-            response,
-        })
-    }
-
-    pub(crate) fn execution_journal_reconcile_output(
-        &self,
-        authority: &crate::execution_journal::ExecutionJournalAuthority,
-        before: &RegisteredExecution,
-        events: &[ExecutionOutputEvent],
-    ) -> Result<crate::execution_journal::JournalReadback, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::ExecutionJournalReconcileOutput {
-                authority: authority.clone(),
-                before: before.clone(),
-                events: events.to_vec(),
-                response,
-            },
-        )
-    }
-
-    pub(crate) fn execution_journal_reconcile_terminal(
-        &self,
-        authority: &crate::execution_journal::ExecutionJournalAuthority,
-        before: &RegisteredExecution,
-        command: &crate::execution_journal::JournalTerminalCommand,
-        closure: Option<forge_domain::ExecutionNativeClosureFact>,
-    ) -> Result<crate::execution_journal::JournalReadback, ControlClientError> {
-        self.submit(
-            |response| ForgeControlRequest::ExecutionJournalReconcileTerminal {
-                authority: authority.clone(),
-                before: before.clone(),
-                command: Box::new(command.clone()),
-                closure,
-                response,
-            },
-        )
-    }
-
-    pub fn execution_get(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        id: ExecutionId,
-    ) -> Result<Option<RegisteredExecution>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionGet {
-            scope,
-            id,
-            response,
-        })
-    }
-
-    pub fn verification_projection(
-        &self,
-        scope: ResolvedWorkspaceScope,
-    ) -> Result<VerificationProjection, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::VerificationProjection { scope, response })
-    }
-
-    pub fn execution_evidence_inventory(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        selection: forge_domain::ExecutionObservationSelection,
-        limit: ExecutionListLimit,
-    ) -> Result<forge_persistence::ExecutionEvidenceInventory, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionEvidenceInventory {
-            scope,
-            selection,
-            limit,
-            response,
-        })
-    }
-
-    pub fn execution_evidence_read(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        selection: forge_domain::ExecutionObservationSelection,
-        id: ExecutionId,
-        cursor: ExecutionOutputCursor,
-        max_bytes: u64,
-        max_events: usize,
-    ) -> Result<forge_persistence::ExecutionEvidenceRead, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionEvidenceRead {
-            scope,
-            selection,
-            id,
-            cursor,
-            max_bytes,
-            max_events,
-            response,
-        })
-    }
-
-    pub fn execution_get_authorized_with_generated_package(
-        &self,
-        request: AgentExecutionAuthorityRequest,
-        id: ExecutionId,
-    ) -> Result<forge_persistence::AuthorizedExecutionSnapshot, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionGetEvidence {
-            request,
-            id,
-            response,
-        })
-    }
-
-    pub fn execution_get_authorized(
-        &self,
-        request: AgentExecutionAuthorityRequest,
-        id: ExecutionId,
-    ) -> Result<RegisteredExecution, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionGetAuthorized {
-            request,
-            id,
-            response,
-        })
-    }
-
-    pub fn execution_output_append_batch(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        events: Vec<ExecutionOutputEvent>,
-    ) -> Result<(), ControlClientError> {
-        if events.len() > forge_domain::MAX_EXECUTION_OUTPUT_READ_EVENTS {
-            return Err(ControlClientError::Service(ControlError::new(
-                ControlErrorCode::InvalidInput,
-            )));
-        }
-        self.submit(|response| ForgeControlRequest::ExecutionOutputAppendBatch {
-            scope,
-            events,
-            response,
-        })
-    }
-
-    /// Read an Agent-owned execution record and bounded output from one
-    /// durable snapshot through the single-owner control worker.
-    pub fn execution_read_authorized(
-        &self,
-        request: AgentExecutionAuthorityRequest,
-        id: ExecutionId,
-        cursor: ExecutionOutputCursor,
-        max_bytes: u64,
-        max_events: usize,
-    ) -> Result<AuthorizedExecutionRead, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ExecutionReadAuthorized {
-            request,
-            id,
-            cursor,
-            max_bytes,
-            max_events,
-            response,
-        })
     }
 
     pub fn goal_create(
@@ -1349,158 +992,6 @@ impl ForgeControlClient {
         self.submit(|response| ForgeControlRequest::RecoveryMaintenanceRun { request, response })
     }
 
-    pub fn create_pending_approval(
-        &self,
-        request: ApprovalCreateRequest,
-    ) -> Result<RegisteredApprovalRequest, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalCreate { request, response })
-    }
-
-    pub fn list_pending_approvals(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        limit: ExecutionListLimit,
-    ) -> Result<Vec<RegisteredApprovalRequest>, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalListPending {
-            scope,
-            limit,
-            response,
-        })
-    }
-
-    pub fn approval_get(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        approval_id: ApprovalRequestId,
-    ) -> Result<Option<(RegisteredApprovalRequest, Option<RegisteredExecution>)>, ControlClientError>
-    {
-        self.submit(|response| ForgeControlRequest::ApprovalGet {
-            scope,
-            approval_id,
-            response,
-        })
-    }
-
-    pub fn approval_get_with_grant(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        approval_id: ApprovalRequestId,
-    ) -> Result<ApprovalExecutionGrantReadback, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalGetWithGrant {
-            scope,
-            approval_id,
-            response,
-        })
-    }
-
-    pub fn approve_once(
-        &self,
-        request: ApprovalOnceRequest,
-    ) -> Result<(RegisteredApprovalRequest, ExecutionGrant), ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalApproveOnce { request, response })
-    }
-
-    pub fn decide_pending_approval(
-        &self,
-        request: ApprovalDecisionRequest,
-    ) -> Result<RegisteredApprovalRequest, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalDecide { request, response })
-    }
-
-    pub(crate) fn consume_execution_grant(
-        &self,
-        request: ApprovalGrantConsumeRequest,
-    ) -> Result<ApprovalGrantConsumeResult, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalGrantConsume { request, response })
-    }
-
-    pub(crate) fn mint_approval_cleanup_permit(
-        &self,
-        owner: ApprovalCleanupOwner,
-        scope: ResolvedWorkspaceScope,
-    ) -> Result<ApprovalCleanupPermit, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalCleanupPermitMint {
-            owner,
-            scope,
-            response,
-        })
-    }
-
-    pub(crate) fn prepare_approval_cleanup_plan(
-        &self,
-        permit: ApprovalCleanupPermit,
-        owner: ApprovalCleanupOwner,
-        observed_at: TimestampMillis,
-        limit: ExecutionListLimit,
-    ) -> Result<ApprovalCleanupPlan, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalCleanupPrepare {
-            permit,
-            owner,
-            observed_at,
-            limit,
-            response,
-        })
-    }
-
-    pub(crate) fn apply_approval_cleanup_plan(
-        &self,
-        owner: ApprovalCleanupOwner,
-        plan: ApprovalCleanupPlan,
-        attempt: ApprovalCleanupAttemptId,
-    ) -> Result<ApprovalCleanupApplyOutcome, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalCleanupApply {
-            owner,
-            plan,
-            attempt,
-            response,
-        })
-    }
-
-    pub(crate) fn observe_approval_cleanup_plan(
-        &self,
-        owner: ApprovalCleanupOwner,
-        plan: ApprovalCleanupPlan,
-    ) -> Result<ApprovalCleanupReadback, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalCleanupObserve {
-            owner,
-            plan,
-            response,
-        })
-    }
-
-    pub(crate) fn prepare_approval_expiry_plan(
-        &self,
-        scope: ResolvedWorkspaceScope,
-        observed_at: TimestampMillis,
-        limit: ExecutionListLimit,
-    ) -> Result<ApprovalExpiryPlan, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalExpiryPrepare {
-            scope,
-            observed_at,
-            limit,
-            response,
-        })
-    }
-
-    pub(crate) fn apply_approval_expiry_plan(
-        &self,
-        plan: ApprovalExpiryPlan,
-        attempt: ApprovalCleanupAttemptId,
-    ) -> Result<ApprovalCleanupApplyOutcome, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalExpiryApply {
-            plan,
-            attempt,
-            response,
-        })
-    }
-
-    pub(crate) fn observe_approval_expiry_plan(
-        &self,
-        plan: ApprovalExpiryPlan,
-    ) -> Result<ApprovalCleanupReadback, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::ApprovalExpiryObserve { plan, response })
-    }
-
     pub fn diff_list(
         &self,
         request: DiffListRequest,
@@ -1520,27 +1011,6 @@ impl ForgeControlClient {
         request: DiffDoctorRequest,
     ) -> Result<DiffDoctorResult, ControlClientError> {
         self.submit(|response| ForgeControlRequest::DiffDoctor { request, response })
-    }
-
-    pub fn purge_diff(
-        &self,
-        request: DiffPurgeRequest,
-    ) -> Result<DiffPurgeResult, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::DiffPurge { request, response })
-    }
-
-    pub fn diff_artifact_doctor(
-        &self,
-        request: DiffArtifactDoctorRequest,
-    ) -> Result<DiffArtifactDoctorResult, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::DiffArtifactDoctor { request, response })
-    }
-
-    pub fn delete_orphan_diff_artifact(
-        &self,
-        request: DeleteOrphanDiffArtifactRequest,
-    ) -> Result<DeleteOrphanDiffArtifactResult, ControlClientError> {
-        self.submit(|response| ForgeControlRequest::DeleteOrphanDiffArtifact { request, response })
     }
 
     pub(super) fn submit<T, Build>(&self, build: Build) -> Result<T, ControlClientError>

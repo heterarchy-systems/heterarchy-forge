@@ -12,7 +12,6 @@ test-support = ["forge-persistence/test-support"]
 [dependencies]
 blake3.workspace = true
 forge-domain = { path = "../forge-domain" }
-forge-execution = { path = "../forge-execution" }
 forge-persistence = { path = "../forge-persistence" }
 forge-wire = { path = "../forge-wire" }
 forge-workspace = { path = "../forge-workspace" }

@@ -109,26 +109,26 @@ fn dag_run_test_payloads() -> Vec<(CommandOp, serde_json::Value)> {
         (
             CommandOp::DagRunWorkspaceProvision,
             serde_json::json!({
-                "scope": scope.clone(), "actor": actor.clone(), "dag_run_id": run_id,
+                "scope": scope, "actor": actor, "dag_run_id": run_id,
                 "member_id": member_id, "mode": "share",
                 "candidate_commit_oid": oid, "observed_at_ms": 100
             }),
         ),
         (
             CommandOp::DagRunWorkspaceGet,
-            serde_json::json!({ "scope": scope.clone(), "dag_run_id": run_id, "member_id": member_id }),
+            serde_json::json!({ "scope": scope, "dag_run_id": run_id, "member_id": member_id }),
         ),
         (
             CommandOp::DagRunMemberCapture,
             serde_json::json!({
-                "scope": scope.clone(), "actor": actor.clone(), "dag_run_id": run_id,
+                "scope": scope, "actor": actor, "dag_run_id": run_id,
                 "member_id": member_id, "captured_at_ms": 101
             }),
         ),
         (
             CommandOp::DagRunConverge,
             serde_json::json!({
-                "scope": scope.clone(), "actor": actor.clone(), "dag_run_id": run_id,
+                "scope": scope, "actor": actor, "dag_run_id": run_id,
                 "candidates": [{
                     "member_id": member_id,
                     "expected_output_commit_oid": oid,
@@ -140,9 +140,9 @@ fn dag_run_test_payloads() -> Vec<(CommandOp, serde_json::Value)> {
         (
             CommandOp::DagRunSettle,
             serde_json::json!({
-                "scope": scope.clone(),
+                "scope": scope,
                 "activity_id": "00000000-0000-0000-0000-000000000050",
-                "actor": actor.clone(),
+                "actor": actor,
                 "coordinator_agent_id": "00000000-0000-0000-0000-000000000051",
                 "dag_run_id": run_id, "settlement_id": settlement_id,
                 "converged_commit_oid": oid, "expected_diff_digest": digest,
@@ -151,11 +151,11 @@ fn dag_run_test_payloads() -> Vec<(CommandOp, serde_json::Value)> {
         ),
         (
             CommandOp::DagRunSettlementGet,
-            serde_json::json!({ "scope": scope.clone(), "dag_run_id": run_id }),
+            serde_json::json!({ "scope": scope, "dag_run_id": run_id }),
         ),
         (
             CommandOp::DagRunPurge,
-            serde_json::json!({ "scope": scope.clone(), "actor": actor.clone(), "dag_run_id": run_id }),
+            serde_json::json!({ "scope": scope, "actor": actor, "dag_run_id": run_id }),
         ),
     ];
     payloads.extend(dag_run_candidate_test_payloads(
@@ -207,7 +207,7 @@ fn dag_run_candidate_test_payloads(
                 "scope": scope.clone(),
                 "actor": actor.clone(),
                 "activity_id": activity_id,
-                "authority": authority.clone(),
+                "authority": authority,
                 "dag_run_id": identity.run,
                 "member_id": identity.member,
                 "admission_id": identity.admission,

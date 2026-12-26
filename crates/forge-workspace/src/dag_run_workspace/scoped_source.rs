@@ -761,16 +761,13 @@ fn git_bytes(
         current_dir: repo,
         arguments: &arguments,
         stdin,
-        extra_env: &[],
         output_limit,
-        cancellation: None,
     };
-    let output = run_bounded_git_process(&spec, || Ok(()), || Ok(())).map_err(|error| {
-        DagRunWorkspaceError::GitCommandFailed {
+    let output =
+        run_bounded_git_process(&spec).map_err(|error| DagRunWorkspaceError::GitCommandFailed {
             context: "inspecting scoped repository input",
             detail: error.to_string(),
-        }
-    })?;
+        })?;
     if !(output.status.success() || allow_exit_1 && output.status.code() == Some(1)) {
         return Err(DagRunWorkspaceError::GitCommandFailed {
             context: "inspecting scoped repository input",

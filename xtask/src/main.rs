@@ -120,14 +120,6 @@ const REPO_AFFECTING_COMMANDS: &[&str] = &[
     "package",
     "policy-package",
 ];
-const RUST_CI_SANDBOX_MARKER_ENV: &str = "HETERARCHY_FORGE_RUST_CI_SANDBOX";
-const RUST_CI_SANDBOX_MARKER_VALUE: &str = "v1";
-const RUST_CI_TEST_POLICY_ENV: &str = "HETERARCHY_FORGE_RUST_CI_TEST_POLICY";
-const RUST_CI_TEST_POLICY_VALUE: &str = "outer-rust-ci-v1";
-const FORGE_EXECUTION_PACKAGE: &str = "forge-execution";
-const RUST_TEST_THREADS_ENV: &str = "RUST_TEST_THREADS";
-const FORGE_EXECUTION_TEST_THREADS: &str = "1";
-const OUTER_RUST_CI_PROFILE_NOTICE: &str = "Heterarchy Forge CI profile: PARTIAL (outer Rust CI sandbox); native sandbox/process/loopback coverage gaps are explicitly skipped. Canonical host CI remains required.";
 
 fn main() {
     if env::args_os().nth(1).as_deref() == Some(OsStr::new(test_runner::COMMAND)) {
@@ -205,55 +197,12 @@ fn check(root: &Path) -> Result<(), String> {
 }
 
 fn test(root: &Path) -> Result<(), String> {
-    if outer_rust_ci_test_profile_enabled() {
-        println!("{OUTER_RUST_CI_PROFILE_NOTICE}");
-        test_workspace(
-            root,
-            true,
-            &[(RUST_CI_TEST_POLICY_ENV, RUST_CI_TEST_POLICY_VALUE)],
-        )
-    } else {
-        test_workspace(root, false, &[])
-    }
-}
-
-fn test_workspace(root: &Path, quiet: bool, environment: &[(&str, &str)]) -> Result<(), String> {
-    let mut workspace_arguments = vec!["test"];
-    if quiet {
-        workspace_arguments.push("--quiet");
-    }
-    workspace_arguments.extend([
-        "--locked",
-        "--workspace",
-        "--all-targets",
-        "--exclude",
-        FORGE_EXECUTION_PACKAGE,
-    ]);
-    cargo_test_with_runner_policy(root, &workspace_arguments, environment)?;
-
-    let mut execution_arguments = vec!["test"];
-    if quiet {
-        execution_arguments.push("--quiet");
-    }
-    execution_arguments.extend(["--locked", "-p", FORGE_EXECUTION_PACKAGE, "--all-targets"]);
-    let mut execution_environment = environment.to_vec();
-    execution_environment.push((RUST_TEST_THREADS_ENV, FORGE_EXECUTION_TEST_THREADS));
-    cargo_test_with_runner_policy(root, &execution_arguments, &execution_environment)
-}
-
-fn outer_rust_ci_test_profile_enabled() -> bool {
-    outer_rust_ci_test_profile_enabled_for(
-        std::env::var(RUST_CI_SANDBOX_MARKER_ENV).ok().as_deref(),
-        std::env::var(RUST_CI_TEST_POLICY_ENV).ok().as_deref(),
+    let runner_config = test_runner::cargo_runner_config(root)?;
+    cargo_with_optional_test_runner(
+        root,
+        &["test", "--locked", "--workspace", "--all-targets"],
+        Some(&runner_config),
     )
-}
-
-fn outer_rust_ci_test_profile_enabled_for(
-    sandbox_marker: Option<&str>,
-    test_policy: Option<&str>,
-) -> bool {
-    sandbox_marker == Some(RUST_CI_SANDBOX_MARKER_VALUE)
-        && test_policy == Some(RUST_CI_TEST_POLICY_VALUE)
 }
 
 fn persistence(root: &Path) -> Result<(), String> {
@@ -1482,40 +1431,18 @@ fn wait_for_child(
 }
 
 fn cargo(root: &Path, arguments: &[&str]) -> Result<(), String> {
-    cargo_with_environment(root, arguments, &[])
-}
-
-fn cargo_with_environment(
-    root: &Path,
-    arguments: &[&str],
-    environment: &[(&str, &str)],
-) -> Result<(), String> {
-    cargo_with_optional_test_runner(root, arguments, environment, None)
-}
-
-fn cargo_test_with_runner_policy(
-    root: &Path,
-    arguments: &[&str],
-    environment: &[(&str, &str)],
-) -> Result<(), String> {
-    if outer_rust_ci_test_profile_enabled() {
-        cargo_with_environment(root, arguments, environment)
-    } else {
-        let runner_config = test_runner::cargo_runner_config(root)?;
-        cargo_with_optional_test_runner(root, arguments, environment, Some(&runner_config))
-    }
+    cargo_with_optional_test_runner(root, arguments, None)
 }
 
 fn cargo_with_optional_test_runner(
     root: &Path,
     arguments: &[&str],
-    environment: &[(&str, &str)],
     runner_config: Option<&str>,
 ) -> Result<(), String> {
     let temporary_config = verification_temp_config(env::var_os("FORGE_VERIFY_TMPDIR").as_deref())?;
     let pinned_arguments =
         cargo_command_arguments(arguments.iter().copied(), runner_config, &temporary_config);
-    command_in_with_environment("rustup", &pinned_arguments, root, environment)
+    command_in("rustup", &pinned_arguments, root)
 }
 
 fn cargo_command_arguments<'a>(
@@ -1689,10 +1616,6 @@ mod tests {
     use serde_json::json;
     use toml::Value as TomlValue;
 
-    fn native_process_tests_are_unavailable() -> bool {
-        super::outer_rust_ci_test_profile_enabled()
-    }
-
     struct CountingReader {
         remaining: usize,
         consumed: Arc<AtomicUsize>,
@@ -1818,9 +1741,6 @@ mod tests {
     #[test]
     fn pinned_cargo_uses_pinned_rustc_and_clippy_when_host_path_precedes_toolchain()
     -> Result<(), String> {
-        if native_process_tests_are_unavailable() {
-            return Ok(());
-        }
         let sandbox = super::DoctorSandbox::create()?;
         let probe_root = sandbox.root.join("toolchain-probe");
         let source_root = probe_root.join("src");
@@ -1848,7 +1768,7 @@ mod tests {
         let original_path =
             std::env::var_os("PATH").ok_or_else(|| "toolchain probe requires PATH".to_owned())?;
         let hostile_path = std::env::join_paths(
-            std::iter::once(hostile_bin.clone()).chain(std::env::split_paths(&original_path)),
+            std::iter::once(hostile_bin).chain(std::env::split_paths(&original_path)),
         )
         .map_err(|error| format!("cannot construct hostile PATH: {error}"))?;
         let hostile_path = hostile_path
@@ -1887,65 +1807,6 @@ mod tests {
         ]);
         super::command_in_with_environment("rustup", &clippy_arguments, &probe_root, &environment)?;
         Ok(())
-    }
-
-    #[test]
-    fn marker_only_production_selector_keeps_host_private_copy_runner()
-    -> Result<(), Box<dyn std::error::Error>> {
-        const PROBE_ENV: &str = "FORGE_RUST_CI_SELECTOR_CHILD_PROBE";
-        if std::env::var_os(PROBE_ENV).is_some() {
-            assert!(
-                !super::outer_rust_ci_test_profile_enabled(),
-                "marker-only environment selected the outer Rust-CI profile"
-            );
-            return Ok(());
-        }
-
-        let output = Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "tests::marker_only_production_selector_keeps_host_private_copy_runner",
-                "--nocapture",
-            ])
-            .env(PROBE_ENV, "1")
-            .env(
-                super::RUST_CI_SANDBOX_MARKER_ENV,
-                super::RUST_CI_SANDBOX_MARKER_VALUE,
-            )
-            .env_remove(super::RUST_CI_TEST_POLICY_ENV)
-            .output()?;
-        assert!(
-            output.status.success(),
-            "marker-only environment selected the outer Rust-CI profile: stdout={} stderr={}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn outer_rust_ci_test_profile_requires_both_exact_values() {
-        assert!(!super::outer_rust_ci_test_profile_enabled_for(None, None));
-        assert!(!super::outer_rust_ci_test_profile_enabled_for(
-            Some(super::RUST_CI_SANDBOX_MARKER_VALUE),
-            None,
-        ));
-        assert!(!super::outer_rust_ci_test_profile_enabled_for(
-            None,
-            Some(super::RUST_CI_TEST_POLICY_VALUE),
-        ));
-        assert!(!super::outer_rust_ci_test_profile_enabled_for(
-            Some(super::RUST_CI_SANDBOX_MARKER_VALUE),
-            Some("unexpected"),
-        ));
-        assert!(!super::outer_rust_ci_test_profile_enabled_for(
-            Some("unexpected"),
-            Some(super::RUST_CI_TEST_POLICY_VALUE),
-        ));
-        assert!(super::outer_rust_ci_test_profile_enabled_for(
-            Some(super::RUST_CI_SANDBOX_MARKER_VALUE),
-            Some(super::RUST_CI_TEST_POLICY_VALUE),
-        ));
     }
 
     #[test]
@@ -2153,9 +2014,6 @@ database = { package = "sea-orm", version = "2" }
 
     #[test]
     fn captured_process_rejects_large_output_at_the_per_stream_cap() {
-        if native_process_tests_are_unavailable() {
-            return;
-        }
         let large = "x".repeat(MAX_DOCTOR_OUTPUT_BYTES + 1);
         let result = capture_process(
             Path::new("/usr/bin/printf"),
@@ -2168,9 +2026,6 @@ database = { package = "sea-orm", version = "2" }
 
     #[test]
     fn captured_process_kills_and_reaps_an_endless_oversized_producer() -> Result<(), String> {
-        if native_process_tests_are_unavailable() {
-            return Ok(());
-        }
         let pid_path = super::test_runner::configured_temporary_base()?.join(format!(
             "heterarchy-forge-xtask-capture-{}-{}.pid",
             std::process::id(),
@@ -2212,9 +2067,6 @@ database = { package = "sea-orm", version = "2" }
 
     #[test]
     fn captured_process_times_out_and_kills_pipe_holding_descendants() -> Result<(), String> {
-        if native_process_tests_are_unavailable() {
-            return Ok(());
-        }
         let pid_path = super::test_runner::configured_temporary_base()?.join(format!(
             "heterarchy-forge-xtask-descendant-{}-{}.pid",
             std::process::id(),

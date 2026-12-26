@@ -9,7 +9,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use sha2::{Digest, Sha256};
@@ -17,23 +17,10 @@ use toml::Value as TomlValue;
 
 const BACKEND_PACKAGE: &str = "forge-backend";
 const OPERATIONS_DOC: &str = "docs/BACKEND_OPERATIONS.md";
-const PACKAGE_OUTPUT_ROOT_ENV: &str = "FORGE_PACKAGE_OUTPUT_ROOT";
 const MAX_DOC_BYTES: u64 = 256 * 1024;
 
 pub(crate) fn run(root: &Path) -> Result<(), String> {
-    let output_root = match env::var_os(PACKAGE_OUTPUT_ROOT_ENV) {
-        Some(value) => {
-            let path = PathBuf::from(&value);
-            if !path.is_absolute() {
-                return Err(format!(
-                    "{PACKAGE_OUTPUT_ROOT_ENV} must be an absolute path: {}",
-                    path.display()
-                ));
-            }
-            path
-        }
-        None => root.join("dist"),
-    };
+    let output_root = root.join("dist");
     fs::create_dir_all(&output_root)
         .map_err(|error| format!("cannot create the package output root: {error}"))?;
 

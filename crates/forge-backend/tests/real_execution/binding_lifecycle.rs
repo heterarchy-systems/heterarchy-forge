@@ -104,20 +104,15 @@ impl CommandExecutor for HoldingExecutor {
             .map_err(|_| forge_backend::error::ForgeError::internal())?;
         let held = Arc::clone(&self.held);
         let task = tokio::spawn(async move {
-            let outcome = receiver.await.unwrap_or(BridgeOutcome::UnknownOutcome);
+            let outcome = receiver.await;
             held.release.notified().await;
-            let _ = reply_sender.send(outcome);
+            if let Ok(outcome) = outcome {
+                let _ = reply_sender.send(outcome);
+            }
         });
         *slot = Some(task);
         let _ = signal.send(());
         Ok(reply_receiver)
-    }
-
-    fn begin_wait(
-        &self,
-        request: forge_control::ExecutionWaitParameters,
-    ) -> Result<forge_control::ExecutionWaitHandle, forge_backend::error::ForgeError> {
-        self.inner.begin_wait(request)
     }
 
     fn stop_admission(&self) {
@@ -136,15 +131,8 @@ impl CommandExecutor for HoldingExecutor {
 impl HttpBindingFixture {
     pub(super) async fn start() -> Result<Self, Box<dyn std::error::Error>> {
         let fixture = prepare_fixture().map_err(|error| format!("native HTTP fixture: {error}"))?;
-        let product_cache_root = fixture.root.join("product-cache");
-        fs::create_dir_all(&product_cache_root)?;
         let destination_id = delegated_destination_id(&fixture)?;
-        let state = super::assemble_fixture(
-            backend_config()?,
-            &fixture,
-            &product_cache_root,
-            destination_id,
-        )?;
+        let state = super::assemble_fixture(backend_config()?, &fixture, destination_id)?;
         let address = serve(state.clone())
             .await
             .map_err(|error| format!("HTTP listener: {error}"))?;
@@ -160,8 +148,6 @@ impl HttpBindingFixture {
     ) -> Result<(Self, Arc<HeldResponse>, oneshot::Receiver<()>), Box<dyn std::error::Error>> {
         let fixture = prepare_fixture()
             .map_err(|error| format!("held-reply native HTTP fixture: {error}"))?;
-        let product_cache_root = fixture.root.join("product-cache");
-        fs::create_dir_all(&product_cache_root)?;
         let destination_id = delegated_destination_id(&fixture)?;
         let config = match command_deadline {
             Some(deadline) => backend_config()?.with_command_deadline(deadline),
@@ -169,11 +155,7 @@ impl HttpBindingFixture {
         };
         let general = Arc::new(ControlBridge::start(
             &fixture.client,
-            &fixture.execution.client(),
-            &fixture.approval.client(),
-            fixture.runtime_instance_id,
             &config,
-            &product_cache_root,
             destination_id,
         )?);
         let lease = Arc::new(ActivityLeaseBridge::start(&fixture.activity_leases)?);
@@ -190,7 +172,6 @@ impl HttpBindingFixture {
             executor,
             forge_backend::http::LiveRuntimeHandles {
                 probe: Arc::new(fixture.client.clone()),
-                execution_fast_lane: Arc::new(fixture.execution.client()),
                 runtime_instance: fixture.runtime_instance_id.into_uuid(),
             },
         );

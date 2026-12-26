@@ -1,9 +1,4 @@
 use super::*;
-use forge_control::{AgentExecutionAuthorityRequest, FileActivityScope};
-use sha2::{Digest, Sha256};
-use std::time::Instant;
-
-const STDOUT: &str = "node receipt execution\n";
 
 async fn post_command_with_request_id(
     address: SocketAddr,
@@ -26,113 +21,9 @@ async fn post_command_with_request_id(
     super::exchange_json(address, &request).await
 }
 
-fn install_test_rust_ci_capability(
-    fixture: &mut Fixture,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let _old_approval_report = fixture.approval.shutdown()?;
-    let _old_execution_report = fixture.execution.shutdown()?;
-    let architecture = forge_execution::RustCiHostArchitecture::current()
-        .ok_or("unsupported Rust CI test host")?;
-    let host = fs::canonicalize(&fixture.root)?.join("rust-ci-host-home");
-    let cargo = host.join(".cargo");
-    let rustup = host.join(".rustup");
-    fs::create_dir_all(cargo.join("bin"))?;
-    fs::create_dir_all(cargo.join("registry"))?;
-    fs::create_dir_all(
-        rustup
-            .join("toolchains")
-            .join(architecture.pinned_toolchain_name()),
-    )?;
-    fs::write(cargo.join("bin/rustup"), b"rustup")?;
-    fs::write(rustup.join("settings.toml"), b"version = 12\n")?;
-    let input = forge_execution::RustCiDiscoveryInput::new(
-        host,
-        fixture.root.join("rust-ci-cache"),
-        architecture,
-        RuntimeInstanceId::from_uuid(Uuid::from_u128(0xC101)),
-    )?;
-    let capability = forge_execution::RustCiToolchainCapability::prepare(&input)?;
-    fixture.execution = ForgeExecutionCoordinator::start_with_rust_ci_capability(
-        fixture.client.clone(),
-        2,
-        forge_control::RustCiRuntimeMode::enabled(capability),
-    )?;
-    fixture.approval =
-        ForgeApprovalCoordinator::start(fixture.client.clone(), fixture.execution.client())?;
-    Ok(())
-}
-
-fn approved_execution(fixture: &Fixture) -> Result<ExecutionId, Box<dyn std::error::Error>> {
-    fs::write(
-        fixture.workspace_root.join("Makefile"),
-        ".PHONY: ci\nci:\n\t@printf 'node receipt execution\\n'\n\t@false\n",
-    )?;
-    let execution_id = ExecutionId::from_uuid(Uuid::now_v7());
-    let project_command_id = forge_control::ProjectCommandId::new("make:ci".to_owned())?;
-    let activity = FileActivityScope {
-        activity_id: fixture.activity_id,
-        runtime_instance_id: fixture.runtime_instance_id,
-        observed_at: timestamp_now()?,
-    };
-    let list_request = forge_control::ProjectCommandListRequest {
-        scope: fixture.scope.clone(),
-        activity,
-    };
-    let catalog = fixture.client.project_command_list(list_request.clone())?;
-    let request_digest = catalog.request_digest(&project_command_id)?;
-    assert_ne!(request_digest.as_bytes(), &[0; 32]);
-    let resolved = fixture.client.project_command_execution_request_fenced(
-        list_request,
-        project_command_id.clone(),
-        catalog.fingerprint(),
-        execution_id,
-    )?;
-    let project_evidence =
-        forge_domain::ProjectCommandEvidence::new(resolved.class(), resolved.fingerprint());
-    let authority = AgentExecutionAuthorityRequest {
-        session_id: fixture.session_id,
-        scope: fixture.scope.clone(),
-        activity_id: fixture.activity_id,
-        agent_id: fixture.agent_id,
-        expected_revision: fixture.agent_revision,
-        principal: AuthenticatedPrincipal::TrustedStdio,
-        attribution: fixture.attribution,
-        command_id: ExecutionCommandId::new(project_command_id.as_str().to_owned())?,
-    };
-    let started = start_project_command(
-        fixture,
-        resolved.request().clone(),
-        project_evidence,
-        authority,
-    )?;
-    assert_eq!(started, execution_id);
-    Ok(execution_id)
-}
-
-async fn wait_for_terminal(
-    fixture: &Fixture,
-    execution_id: ExecutionId,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let record = fixture
-            .client
-            .execution_get(fixture.scope.clone(), execution_id)?
-            .ok_or("durable execution record is missing")?;
-        if record.state().is_terminal() {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err("Forge execution did not reach a terminal state".into());
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 fn receipt_get_payload(
     fixture: &Fixture,
     completion_request_id: Uuid,
-    execution_id: Option<ExecutionId>,
     provider_snapshot_id: Option<Uuid>,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let goal = fixture
@@ -154,7 +45,7 @@ fn receipt_get_payload(
         "node_id": fixture.attribution.node_id().into_uuid(),
         "expected_node_revision": fixture.attribution.expected_node_revision().get(),
         "completion_request_id": completion_request_id.to_string(),
-        "execution_id": execution_id.map(ExecutionId::into_uuid),
+        "execution_id": null,
         "provider_snapshot_id": provider_snapshot_id,
     }))
 }
@@ -165,7 +56,6 @@ async fn start_backend(
     let state = assemble_fixture(
         backend_config()?,
         fixture,
-        &fixture.root.join("product-cache"),
         delegated_destination_id(fixture)?,
     )?;
     let address = serve(state.clone()).await?;
@@ -174,12 +64,9 @@ async fn start_backend(
 
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn real_http_node_receipt_binds_terminal_execution_and_sealed_workspace_manifests()
+async fn real_http_node_receipt_binds_the_provider_snapshot_and_sealed_workspace_manifests()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut fixture = prepare_fixture()?;
-    install_test_rust_ci_capability(&mut fixture)?;
-    let execution_id = approved_execution(&fixture)?;
-    wait_for_terminal(&fixture, execution_id).await?;
+    let fixture = prepare_fixture()?;
     let (state, address) = start_backend(&fixture).await?;
 
     let fake_report_snapshot = Uuid::now_v7();
@@ -219,7 +106,7 @@ async fn real_http_node_receipt_binds_terminal_execution_and_sealed_workspace_ma
         "expected_dag_revision": fixture.attribution.dag_revision().get(),
         "node_id": fixture.attribution.node_id().into_uuid(),
         "expected_node_revision": fixture.attribution.expected_node_revision().get(),
-        "execution_id": execution_id.into_uuid(),
+        "execution_id": null,
         "provider_snapshot_id": provider_snapshot_id,
         "observed_at_ms": timestamp_now()?.get(),
     });
@@ -237,12 +124,8 @@ async fn real_http_node_receipt_binds_terminal_execution_and_sealed_workspace_ma
         fixture.attribution.expected_node_revision().get() + 1
     );
 
-    let receipt_payload = receipt_get_payload(
-        &fixture,
-        completion_request_id,
-        Some(execution_id),
-        Some(provider_snapshot_id),
-    )?;
+    let receipt_payload =
+        receipt_get_payload(&fixture, completion_request_id, Some(provider_snapshot_id))?;
     let (status, receipt) =
         post_command(address, "dag.node_receipt.get", receipt_payload.clone()).await?;
     assert_eq!(status, 200, "dag.node_receipt.get: {receipt}");
@@ -250,11 +133,8 @@ async fn real_http_node_receipt_binds_terminal_execution_and_sealed_workspace_ma
     assert_eq!(result["schema_version"], 1);
     assert_eq!(result["receipt"]["kind"], "found");
     assert_eq!(result["receipt"]["state"], "sealed");
-    assert_eq!(result["attempt"]["kind"], "forge_execution");
-    assert_eq!(
-        result["attempt"]["execution_id"],
-        json!(execution_id.into_uuid())
-    );
+    assert_eq!(result["attempt"]["kind"], "unknown");
+    assert_eq!(result["attempt"]["reason"], "forge_execution_id_absent");
     assert_eq!(
         result["attempt"]["provider_snapshot"]["kind"],
         "caller_correlation"
@@ -267,34 +147,7 @@ async fn real_http_node_receipt_binds_terminal_execution_and_sealed_workspace_ma
         result["attempt"]["provider_snapshot"]["trust"],
         "unverified"
     );
-    assert_eq!(result["execution"]["kind"], "found");
-    assert_eq!(result["execution"]["record"]["terminal"], true);
-    assert_eq!(result["execution"]["record"]["outcome"]["status"], "exited");
-    assert!(
-        result["execution"]["record"]["outcome"]["exit_code"]
-            .as_i64()
-            .is_some_and(|code| code != 0)
-    );
-    assert_eq!(
-        result["execution"]["record"]["verification"]["state"],
-        "terminal"
-    );
-    assert_eq!(
-        result["execution"]["record"]["verification"]["disposition"],
-        "rejected"
-    );
-    assert_eq!(result["execution"]["stdout_capture"]["kind"], "complete");
-    assert_eq!(
-        result["execution"]["stdout_capture"]["digest_algorithm"],
-        "sha256"
-    );
-    let mut expected_stdout = Sha256::new();
-    expected_stdout.update(b"forge.execution.stdout.capture.v1\0");
-    expected_stdout.update(STDOUT.as_bytes());
-    assert_eq!(
-        result["execution"]["stdout_capture"]["digest"],
-        format!("{:x}", expected_stdout.finalize())
-    );
+    assert_eq!(result["execution"]["kind"], "absent");
     assert_eq!(result["handoff"]["kind"], "found");
     assert_eq!(
         result["handoff"]["preimage_source"],
@@ -366,15 +219,7 @@ async fn real_http_node_receipt_binds_terminal_execution_and_sealed_workspace_ma
         shutdown.is_successful(),
         "backend shutdown did not complete"
     );
-    let snapshot_cleanup = restore_fixture_verification_directories(
-        &fixture
-            .workspace_root
-            .join(".heterarchy-forge/artifacts/verification"),
-        0,
-    );
-    let fixture_shutdown = fixture.shutdown();
-    snapshot_cleanup?;
-    fixture_shutdown?;
+    fixture.shutdown()?;
     Ok(())
 }
 
@@ -382,10 +227,7 @@ async fn real_http_node_receipt_binds_terminal_execution_and_sealed_workspace_ma
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_http_legacy_completed_node_rows_migrate_without_receipt_backfill()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut fixture = prepare_fixture()?;
-    install_test_rust_ci_capability(&mut fixture)?;
-    let execution_id = approved_execution(&fixture)?;
-    wait_for_terminal(&fixture, execution_id).await?;
+    let fixture = prepare_fixture()?;
     let layout = WorkspaceStateLayout::inspect_existing(&fixture.workspace_root)?
         .ok_or("fixture Workspace layout is missing")?;
     let observed_at = timestamp_now()?;
@@ -449,7 +291,7 @@ async fn real_http_legacy_completed_node_rows_migrate_without_receipt_backfill()
 
     let (state, address) = start_backend(&fixture).await?;
     let completion_request_id = Uuid::now_v7();
-    let payload = receipt_get_payload(&fixture, completion_request_id, Some(execution_id), None)?;
+    let payload = receipt_get_payload(&fixture, completion_request_id, None)?;
     let (status, response) = post_command(address, "dag.node_receipt.get", payload).await?;
     assert_eq!(status, 200, "legacy receipt readback: {response}");
     assert_eq!(response["result"]["receipt"]["kind"], "absent");
@@ -491,14 +333,6 @@ async fn real_http_legacy_completed_node_rows_migrate_without_receipt_backfill()
         shutdown.is_successful(),
         "backend shutdown did not complete"
     );
-    let snapshot_cleanup = restore_fixture_verification_directories(
-        &fixture
-            .workspace_root
-            .join(".heterarchy-forge/artifacts/verification"),
-        0,
-    );
-    let fixture_shutdown = fixture.shutdown();
-    snapshot_cleanup?;
-    fixture_shutdown?;
+    fixture.shutdown()?;
     Ok(())
 }

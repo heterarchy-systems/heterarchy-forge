@@ -1,166 +1,11 @@
-//! Issuer/operator observation. This never issues execution or agent authority.
+//! Projection of one recorded execution for the DAG node receipt.
 
 use base64::Engine as _;
-use forge_control::{ForgeControlClient, ResolvedWorkspaceScope};
-use forge_domain::ExecutionObservationSelection;
-use forge_domain::{
-    ExecutionId, ExecutionListLimit, ExecutionOutputCursor, GoalAttribution, GoalId,
-    VerificationOutputIntegrity, VerificationRunDisposition, VerificationRunState,
-};
+
+use forge_domain::{VerificationOutputIntegrity, VerificationRunDisposition, VerificationRunState};
 use forge_persistence::ExecutionEvidenceRecord;
-use serde::Deserialize;
+
 use serde_json::{Value, json};
-use uuid::Uuid;
-
-use super::{ScopeDto, decode_scope, parse_body};
-use crate::error::ForgeError;
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GoalDto {
-    goal_id: Uuid,
-    expected_revision: i64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InventoryBody {
-    scope: ScopeDto,
-    activity_id: Uuid,
-    goal: Option<GoalDto>,
-    limit: u16,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ObserveBody {
-    scope: ScopeDto,
-    activity_id: Uuid,
-    goal: Option<GoalDto>,
-    execution_id: Uuid,
-    after_sequence: u64,
-    max_bytes: u64,
-    max_events: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InventoryCommand {
-    scope: ResolvedWorkspaceScope,
-    selection: ExecutionObservationSelection,
-    limit: ExecutionListLimit,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ObserveCommand {
-    scope: ResolvedWorkspaceScope,
-    selection: ExecutionObservationSelection,
-    execution_id: ExecutionId,
-    cursor: ExecutionOutputCursor,
-    max_bytes: u64,
-    max_events: usize,
-}
-
-fn selection(
-    activity_id: Uuid,
-    goal: Option<GoalDto>,
-) -> Result<ExecutionObservationSelection, ForgeError> {
-    if activity_id.is_nil() || goal.as_ref().is_some_and(|value| value.goal_id.is_nil()) {
-        return Err(ForgeError::invalid_input(
-            "execution observation identity must be non-nil",
-        ));
-    }
-    let goal = goal
-        .map(|goal| {
-            super::decode_goal_revision(goal.expected_revision)
-                .map(|revision| GoalAttribution::new(GoalId::from_uuid(goal.goal_id), revision))
-        })
-        .transpose()?;
-    Ok(ExecutionObservationSelection::new(
-        forge_domain::ActivityId::from_uuid(activity_id),
-        goal,
-    ))
-}
-
-pub(super) fn parse_inventory(value: &Value) -> Result<InventoryCommand, ForgeError> {
-    let body: InventoryBody = parse_body(value, "execution.inventory payload is invalid")?;
-    Ok(InventoryCommand {
-        scope: decode_scope(&body.scope)?,
-        selection: selection(body.activity_id, body.goal)?,
-        limit: ExecutionListLimit::new(body.limit)
-            .map_err(|_| ForgeError::invalid_input("execution inventory limit is invalid"))?,
-    })
-}
-
-pub(super) fn parse_observe(value: &Value) -> Result<ObserveCommand, ForgeError> {
-    let body: ObserveBody = parse_body(value, "execution.observe payload is invalid")?;
-    if body.execution_id.is_nil()
-        || !(forge_domain::MIN_EXECUTION_OUTPUT_READ_BYTES
-            ..=forge_domain::MAX_EXECUTION_OUTPUT_READ_BYTES)
-            .contains(&body.max_bytes)
-        || body.max_events == 0
-        || body.max_events > forge_domain::MAX_EXECUTION_OUTPUT_READ_EVENTS
-    {
-        return Err(ForgeError::invalid_input(
-            "execution observation cursor or output bound is invalid",
-        ));
-    }
-    let id = ExecutionId::from_uuid(body.execution_id);
-    let cursor = if body.after_sequence == 0 {
-        ExecutionOutputCursor::initial(id)
-    } else {
-        ExecutionOutputCursor::from_sequence(id, super::decode_sequence(body.after_sequence)?)
-    };
-    Ok(ObserveCommand {
-        scope: decode_scope(&body.scope)?,
-        selection: selection(body.activity_id, body.goal)?,
-        execution_id: id,
-        cursor,
-        max_bytes: body.max_bytes,
-        max_events: body.max_events,
-    })
-}
-
-fn selection_json(selection: ExecutionObservationSelection) -> Value {
-    json!({"activity_id":selection.activity_id().into_uuid(), "goal":selection.goal().map(|goal|
-        json!({"goal_id":goal.goal_id().into_uuid(),"expected_revision":goal.expected_revision().get()}))})
-}
-
-pub(super) fn execute_inventory(
-    client: &ForgeControlClient,
-    command: &InventoryCommand,
-) -> Result<Value, ForgeError> {
-    let inventory = client
-        .execution_evidence_inventory(command.scope.clone(), command.selection, command.limit)
-        .map_err(|error| super::forge_error_of_client(&error))?;
-    Ok(
-        json!({"scope":super::scope_json(&command.scope)?,"selection":selection_json(inventory.selection()),
-        "entries":inventory.entries().iter().map(record_json).collect::<Vec<_>>(),
-        "entry_count":inventory.entries().len(),"has_more":inventory.has_more()}),
-    )
-}
-
-pub(super) fn execute_observe(
-    client: &ForgeControlClient,
-    command: &ObserveCommand,
-) -> Result<Value, ForgeError> {
-    let read = client
-        .execution_evidence_read(
-            command.scope.clone(),
-            command.selection,
-            command.execution_id,
-            command.cursor,
-            command.max_bytes,
-            command.max_events,
-        )
-        .map_err(|error| super::forge_error_of_client(&error))?;
-    Ok(
-        json!({"scope":super::scope_json(&command.scope)?,"selection":selection_json(read.selection()),
-        "record":record_json(read.record()),"output":{"execution_id":command.execution_id.into_uuid(),
-            "next_sequence":read.output().next_cursor().after_sequence(), "truncated":read.output().truncated(),
-            "event_count":read.output().events().len(),
-            "events":read.output().events().iter().map(super::execution::output_event_json).collect::<Vec<_>>()}}),
-    )
-}
 
 pub(super) fn record_json(record: &ExecutionEvidenceRecord) -> Value {
     let header = record.header();
@@ -172,9 +17,9 @@ pub(super) fn record_json(record: &ExecutionEvidenceRecord) -> Value {
         "timeout_ms":header.limits().timeout().get(),"output_limit":header.limits().output().get(),
         "permissions":{"workspace_read":header.permissions().workspace_read(),"workspace_write":header.permissions().workspace_write(),
             "network":header.permissions().network()},
-        "state":super::execution_evidence::execution_state_name(header.state()),"revision":header.revision().get(),
+        "state":execution_state_name(header.state()),"revision":header.revision().get(),
         "created_at_ms":header.timestamps().created_at().get(),"updated_at_ms":header.timestamps().updated_at().get(),
-        "terminal":header.state().is_terminal(),"failure_code":header.failure_code().map(super::execution_evidence::execution_failure_name),
+        "terminal":header.state().is_terminal(),"failure_code":header.failure_code().map(execution_failure_name),
         "outcome":header.terminal().map(terminal_json),"provenance":header.provenance().map(provenance_json),
         "verification":record.verification().map(verification_json)})
 }
@@ -226,4 +71,26 @@ fn verification_json(value: &forge_domain::VerificationEvidenceSnapshot) -> Valu
         "requirements":value.requirements().iter().map(|link|json!({"execution_id":link.execution_id().into_uuid(),
             "goal_id":link.goal_id().into_uuid(),"goal_revision":link.goal_revision().get(),
             "requirement_index":link.requirement_index()})).collect::<Vec<_>>()})
+}
+
+const fn execution_state_name(value: forge_domain::ExecutionState) -> &'static str {
+    match value {
+        forge_domain::ExecutionState::Starting => "starting",
+        forge_domain::ExecutionState::Running => "running",
+        forge_domain::ExecutionState::Completed => "completed",
+        forge_domain::ExecutionState::Failed => "failed",
+        forge_domain::ExecutionState::TimedOut => "timed_out",
+        forge_domain::ExecutionState::Cancelled => "cancelled",
+        forge_domain::ExecutionState::Interrupted => "interrupted",
+    }
+}
+
+const fn execution_failure_name(value: forge_domain::ExecutionFailureCode) -> &'static str {
+    match value {
+        forge_domain::ExecutionFailureCode::Admission => "admission",
+        forge_domain::ExecutionFailureCode::SandboxUnavailable => "sandbox_unavailable",
+        forge_domain::ExecutionFailureCode::InvalidWorkingDirectory => "invalid_working_directory",
+        forge_domain::ExecutionFailureCode::ProcessSpawn => "process_spawn",
+        forge_domain::ExecutionFailureCode::Supervision => "supervision",
+    }
 }

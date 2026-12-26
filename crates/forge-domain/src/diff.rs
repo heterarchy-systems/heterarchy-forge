@@ -61,8 +61,6 @@ pub enum DiffIdParseError {
 pub struct DiffRevision(i64);
 
 impl DiffRevision {
-    pub const INITIAL: Self = Self(1);
-
     pub const fn new(value: i64) -> Result<Self, DiffRevisionError> {
         if value < 1 {
             Err(DiffRevisionError::Invalid { actual: value })
@@ -74,21 +72,12 @@ impl DiffRevision {
     pub const fn get(self) -> i64 {
         self.0
     }
-
-    pub const fn checked_next(self) -> Result<Self, DiffRevisionError> {
-        match self.0.checked_add(1) {
-            Some(value) => Ok(Self(value)),
-            None => Err(DiffRevisionError::Overflow { current: self.0 }),
-        }
-    }
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum DiffRevisionError {
     #[error("Diff Evidence revision must be at least 1, got {actual}")]
     Invalid { actual: i64 },
-    #[error("Diff Evidence revision overflowed at {current}")]
-    Overflow { current: i64 },
 }
 
 /// Version of the deterministic unified-diff renderer contract.
@@ -635,7 +624,6 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let id = DiffId::from_uuid(Uuid::from_u128(1));
         assert_eq!(DiffId::from_str(&id.to_string())?, id);
-        assert_eq!(DiffRevision::INITIAL.checked_next()?.get(), 2);
         assert!(DiffRevision::new(0).is_err());
         let hash = DiffPayloadHash::from_bytes([7; FileContentHash::BYTE_LEN]);
         assert!(hash.to_string().starts_with("blake3-256:"));

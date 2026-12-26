@@ -175,7 +175,7 @@ fn prepare_activation(
     let request_id = id(0xBA12);
     let reservation = AgentBindingReservationRequest::new(
         request_id,
-        fixture.activity.activity_id,
+        fixture.activity_id,
         forge_domain::AgentInstanceId::from_uuid(id(0xBA13)),
         session_id,
         principal,
@@ -246,7 +246,7 @@ fn delegated_departure_reconciles_through_the_control_worker()
         request_id,
         AgentDepartureCommand::Detach(DetachAgent::new(
             agent_id,
-            fixture.activity.activity_id,
+            fixture.activity_id,
             AgentInstanceRevision::INITIAL,
             timestamp(30)?,
         )),

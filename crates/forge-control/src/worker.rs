@@ -6,26 +6,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, ActivityLeaseRevision, ActivityListLimit,
-    ActivityProjection, ApprovalRequestId, AuthorizedExecutionRead, CloseActivity,
-    CompleteExecution, DagNodeId, DagRevisionNumber, ExecutionGrant, ExecutionId,
-    ExecutionListLimit, ExecutionOutputCursor, ExecutionOutputEvent, FailExecution, GoalId,
-    GoalListLimit, GoalReview, LocationId, LocationRevision, MarkExecutionRunning,
-    RegisteredActivity, RegisteredApprovalRequest, RegisteredDagNode, RegisteredExecution,
+    ActivityProjection, CloseActivity, DagNodeId, DagRevisionNumber, GoalId, GoalListLimit,
+    GoalReview, LocationId, LocationRevision, RegisteredActivity, RegisteredDagNode,
     RegisteredGoal, RegisteredLocation, ReleaseActivityLease, RenewActivityLease,
-    RuntimeInstanceId, SetLocationState, TimestampMillis, VerificationProjection,
+    RuntimeInstanceId, SetLocationState, TimestampMillis,
 };
-use forge_persistence::{
-    ApprovalCleanupApplyOutcome, ApprovalCleanupAttemptId, DagNodeAssignmentSnapshot,
-    DagNodeEvidenceScope, StoredDagRevision,
-};
+use forge_persistence::{DagNodeAssignmentSnapshot, DagNodeEvidenceScope, StoredDagRevision};
 use forge_workspace::WorkspaceLocator;
 use heterarchy_orchestration_policy::ServiceClass;
 
 use crate::activity_observation::{ActivityReadRequest, ActivityReadSnapshot};
 use crate::activity_successor::ActivitySuccessorCreateRequest;
 use crate::agent::{
-    AgentContextRequest, AgentExecutionAuthorityRequest, AgentFocusRequest, AgentListRequest,
-    AgentWorkUpdateRequest,
+    AgentContextRequest, AgentFocusRequest, AgentListRequest, AgentWorkUpdateRequest,
 };
 use crate::agent_coordination::{
     AgentCoordinationQuery, AgentCoordinationView, AgentInboxListRequest,
@@ -36,20 +29,9 @@ use crate::agent_operations_migration::{
     AgentOperationsFreezeRequest,
 };
 use crate::agent_session::AgentSessionResolveRequest;
-use crate::approval::{
-    ApprovalCreateRequest, ApprovalDecisionRequest, ApprovalExecutionGrantReadback,
-    ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
-};
-use crate::approval_cleanup::{
-    ApprovalCleanupOwner, ApprovalCleanupPermit, ApprovalCleanupPlan, ApprovalCleanupReadback,
-};
-use crate::approval_expiry::ApprovalExpiryPlan;
 use crate::binding_reference::{
     AgentBindingActivateReferenceRequest, AgentBindingReserveReferenceRequest,
     AgentDepartureReconcileDestinationRequest, AgentOperationsDelegateReferenceRequest,
-};
-use crate::command::{
-    PreparedProjectCommandVerification, ProjectCommandListRequest, ProjectCommandListResult,
 };
 use crate::coordinator::{
     CoordinatorClaimRequest, CoordinatorGetRequest, CoordinatorTransferRequest,
@@ -73,14 +55,10 @@ use crate::diff::{
     DiffReadResult,
 };
 use crate::doctor::{WorkspaceDoctorRequest, WorkspaceDoctorResult};
-use crate::error::{ControlError, ControlErrorCode, ControlErrorView};
+use crate::error::{ControlError, ControlErrorCode};
 use crate::goal::{GoalCompletionRequest, GoalContractRevisionRequest};
 use crate::queue::{QueueAttribution, QueueDequeue, QueueEnqueueError, QueueMailbox};
 use crate::recovery::{RecoveryMaintenanceReport, RecoveryMaintenanceRequest};
-use crate::retention::{
-    DeleteOrphanDiffArtifactRequest, DeleteOrphanDiffArtifactResult, DiffArtifactDoctorRequest,
-    DiffArtifactDoctorResult, DiffPurgeRequest, DiffPurgeResult,
-};
 use crate::service::{
     ActivityBootstrap, ActivityLeaseOperation, ForgeControl, MAX_ACTIVITY_LEASE_OBSERVATION_IDS,
     OwnedActivityLease, RegisterLocationRequest, ResolvedWorkspaceScope,
@@ -120,8 +98,6 @@ pub const MAX_SHUTDOWN_ACTIVITIES: usize = 256;
 
 const WORKER_THREAD_NAME: &str = "heterarchy-forge-control";
 const ACTIVITY_LEASE_WORKER_THREAD_NAME: &str = "heterarchy-forge-activity-lease";
-const MIN_APPROVAL_WINDOW_MILLIS: i64 = 1_000;
-const MAX_APPROVAL_WINDOW_MILLIS: i64 = 60 * 60 * 1_000;
 
 mod client;
 mod dispatch;
@@ -133,7 +109,7 @@ use client::ControlSender;
 pub use client::{ActivityLeaseClient, ForgeControlClient};
 pub(crate) use dispatch::runtime_timestamp_millis;
 use dispatch::{dispatch_general_request, handle_shutdown_request, run_activity_lease_worker};
-use drain::{drain_queued_queue, drain_queued_requests, reject_queued_execution};
+use drain::{drain_queued_queue, drain_queued_requests};
 pub(crate) use requests::ForgeControlRequest;
 pub use requests::{ControlClientError, ControlWorkerError, PendingControl, ShutdownReport};
 use requests::{Response, send_response};
@@ -174,7 +150,7 @@ impl ForgeControlWorker {
             })
             .map_err(|_| ControlWorkerError::WorkerClosed)?;
         let sender = ControlSender::General(queue.clone());
-        let client = ForgeControlClient::new(sender.clone(), Arc::clone(&accepting));
+        let client = ForgeControlClient::new(sender, Arc::clone(&accepting));
         Ok((
             client,
             Self {
@@ -210,7 +186,7 @@ impl ForgeControlWorker {
             })
             .map_err(|_| ControlWorkerError::WorkerClosed)?;
         let control_sender = ControlSender::ActivityLease(sender.clone());
-        let client = ForgeControlClient::new(control_sender.clone(), Arc::clone(&accepting));
+        let client = ForgeControlClient::new(control_sender, Arc::clone(&accepting));
         let client = ActivityLeaseClient::new(client);
         let worker = Self {
             queue: None,
@@ -332,12 +308,28 @@ impl WorkerRuntime {
     }
 }
 
+/// Rejects admitted requests however the general worker thread ends. Clients
+/// share the mailbox, so a worker that stops on an error or a panic would
+/// otherwise leave them waiting for replies that never arrive.
+struct GeneralWorkerExit<'a> {
+    queue: &'a QueueMailbox<ForgeControlRequest>,
+    accepting: &'a AtomicBool,
+}
+
+impl Drop for GeneralWorkerExit<'_> {
+    fn drop(&mut self) {
+        self.accepting.store(false, Ordering::Release);
+        drain_queued_queue(self.queue);
+    }
+}
+
 fn run_general_worker(
     control: &mut ForgeControl,
     queue: &QueueMailbox<ForgeControlRequest>,
     shutdown_receiver: &Receiver<ForgeControlRequest>,
-    accepting: &Arc<AtomicBool>,
+    accepting: &AtomicBool,
 ) {
+    let _exit = GeneralWorkerExit { queue, accepting };
     loop {
         if let Ok(request) = shutdown_receiver.try_recv() {
             handle_shutdown_request(control, queue, request, accepting);

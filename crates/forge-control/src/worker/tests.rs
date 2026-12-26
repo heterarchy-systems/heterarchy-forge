@@ -1,62 +1,14 @@
-use std::fs;
 use std::path::Path;
 
 use forge_domain::{
-    ActivityId, AgentInstanceId, AgentInstanceRevision, AgentSessionId, AuthenticatedPrincipal,
-    DagNodeId, DagNodeRevision, DagRevisionNumber, ExecutionCommandId, ExecutionId,
-    GoalNodeAttribution, GoalRevision, LocationId, LocationRevision, TimestampMillis, WorkspaceId,
+    ActivityId, AgentInstanceId, LocationId, LocationRevision, TimestampMillis, WorkspaceId,
     WorkspaceRevision,
 };
-use forge_persistence::ApprovalCleanupAttemptId;
+
 use forge_workspace::WorkspaceLocator;
 use uuid::Uuid;
 
 use super::*;
-
-#[test]
-fn queued_expiry_apply_reply_loss_observes_same_plan_after_sqlite_release()
--> Result<(), Box<dyn std::error::Error>> {
-    let (root, control, scope) = crate::approval_expiry::tests::worker_fixture()?;
-    let (client, mut worker) = ForgeControlWorker::start(control)?;
-    let plan = client.prepare_approval_expiry_plan(
-        scope,
-        TimestampMillis::new(50)?,
-        ExecutionListLimit::DEFAULT,
-    )?;
-    let database = root.join("location/workspace/.heterarchy-forge/state.sqlite3");
-    let lock = rusqlite::Connection::open(database)?;
-    lock.execute_batch("BEGIN IMMEDIATE")?;
-
-    let attempt = ApprovalCleanupAttemptId::from_uuid(Uuid::now_v7());
-    let pending = client.submit_pending(|response| ForgeControlRequest::ApprovalExpiryApply {
-        plan: plan.clone(),
-        attempt,
-        response,
-    })?;
-    drop(pending);
-    drop(lock);
-
-    let mut settled = false;
-    for _ in 0..8 {
-        match client.observe_approval_expiry_plan(plan.clone())? {
-            ApprovalCleanupReadback::SettledTargetState => {
-                settled = true;
-                break;
-            }
-            ApprovalCleanupReadback::Absent => {}
-            ApprovalCleanupReadback::Mismatch => {
-                return Err("expiry readback mismatched the original plan".into());
-            }
-        }
-    }
-    assert!(
-        settled,
-        "dropped Apply reply never reached settled readback"
-    );
-    worker.shutdown()?;
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
 
 #[test]
 fn queued_goal_requests_are_rejected_during_shutdown_drain()
@@ -123,76 +75,61 @@ fn queued_agent_requests_are_rejected_during_shutdown_drain()
 }
 
 #[test]
-fn queued_authorized_execution_reads_are_rejected_during_shutdown_drain()
+fn a_poisoned_queue_rejects_queued_requests_when_the_worker_stops()
 -> Result<(), Box<dyn std::error::Error>> {
-    let scope = ResolvedWorkspaceScope::from_observation(
-        WorkspaceId::from_uuid(Uuid::from_u128(0x5001)),
-        WorkspaceRevision::INITIAL,
-        WorkspaceLocator::new(
-            LocationId::from_uuid(Uuid::from_u128(0x5002)),
-            LocationRevision::INITIAL,
-            Path::new("."),
-        )?,
+    let root = std::env::temp_dir().join(format!("forge-poisoned-queue-{}", Uuid::now_v7()));
+    std::fs::create_dir(&root)?;
+    let registry = forge_persistence::GlobalRegistry::open(root.join("registry.sqlite3"))?;
+    let mut control = ForgeControl::for_test(registry);
+    let queue = QueueMailbox::new();
+    let accepting = Arc::new(AtomicBool::new(true));
+    let client = ForgeControlClient::new(
+        ControlSender::General(queue.clone()),
+        Arc::clone(&accepting),
     );
-    let execution_id = ExecutionId::from_uuid(Uuid::from_u128(0x5003));
-    let request = AgentExecutionAuthorityRequest {
-        session_id: AgentSessionId::from_uuid(Uuid::from_u128(0x5008)),
-        scope,
-        activity_id: ActivityId::from_uuid(Uuid::from_u128(0x5004)),
-        agent_id: AgentInstanceId::from_uuid(Uuid::from_u128(0x5005)),
-        expected_revision: AgentInstanceRevision::INITIAL,
-        principal: AuthenticatedPrincipal::TrustedStdio,
-        attribution: GoalNodeAttribution::new(
-            GoalId::from_uuid(Uuid::from_u128(0x5006)),
-            GoalRevision::INITIAL,
-            DagRevisionNumber::INITIAL,
-            DagNodeId::from_uuid(Uuid::from_u128(0x5007)),
-            DagNodeRevision::INITIAL,
-        ),
-        command_id: ExecutionCommandId::new("make:ci".to_owned())?,
-    };
-    let (request_sender, request_receiver) = mpsc::sync_channel(1);
-    let (response_sender, response_receiver) = mpsc::sync_channel(1);
-    request_sender.send(ForgeControlRequest::ExecutionReadAuthorized {
-        request,
-        id: execution_id,
-        cursor: ExecutionOutputCursor::initial(execution_id),
-        max_bytes: forge_domain::MIN_EXECUTION_OUTPUT_READ_BYTES,
-        max_events: 1,
-        response: response_sender,
-    })?;
-    drain_queued_requests(&request_receiver);
-    let Err(error) = response_receiver.recv()? else {
-        return Err("queued authorized execution read was unexpectedly accepted".into());
+    let queued =
+        client.submit_pending(|response| ForgeControlRequest::LocationList { response })?;
+    queue.poison();
+
+    let (_shutdown_sender, shutdown_receiver) = mpsc::sync_channel(1);
+    run_general_worker(&mut control, &queue, &shutdown_receiver, &accepting);
+
+    let Some(Err(error)) = queued.try_recv()? else {
+        return Err("queued request was left without an answer".into());
     };
     assert_eq!(error.code(), ControlErrorCode::WorkerShuttingDown);
+    std::fs::remove_dir_all(root)?;
     Ok(())
 }
 
 #[test]
-fn queued_verification_projection_is_rejected_during_shutdown_drain()
+fn a_panicking_general_worker_rejects_queued_and_later_requests()
 -> Result<(), Box<dyn std::error::Error>> {
-    let scope = ResolvedWorkspaceScope::from_observation(
-        WorkspaceId::from_uuid(Uuid::from_u128(0x6001)),
-        WorkspaceRevision::INITIAL,
-        WorkspaceLocator::new(
-            LocationId::from_uuid(Uuid::from_u128(0x6002)),
-            LocationRevision::INITIAL,
-            Path::new("."),
-        )?,
+    let queue = QueueMailbox::new();
+    let accepting = Arc::new(AtomicBool::new(true));
+    let client = ForgeControlClient::new(
+        ControlSender::General(queue.clone()),
+        Arc::clone(&accepting),
     );
-    let (request_sender, request_receiver) = mpsc::sync_channel(1);
-    let (response_sender, response_receiver) = mpsc::sync_channel(1);
-    request_sender.send(ForgeControlRequest::VerificationProjection {
-        scope,
-        response: response_sender,
-    })?;
+    let queued =
+        client.submit_pending(|response| ForgeControlRequest::LocationList { response })?;
 
-    drain_queued_requests(&request_receiver);
+    let worker = thread::spawn(move || {
+        let _exit = GeneralWorkerExit {
+            queue: &queue,
+            accepting: &accepting,
+        };
+        std::panic::resume_unwind(Box::new("worker panic"));
+    });
+    assert!(worker.join().is_err());
 
-    let Err(error) = response_receiver.recv()? else {
-        return Err("queued verification projection was unexpectedly accepted".into());
+    let Some(Err(error)) = queued.try_recv()? else {
+        return Err("queued request was left without an answer".into());
     };
     assert_eq!(error.code(), ControlErrorCode::WorkerShuttingDown);
+    assert!(matches!(
+        client.location_list(),
+        Err(ControlClientError::WorkerShuttingDown)
+    ));
     Ok(())
 }

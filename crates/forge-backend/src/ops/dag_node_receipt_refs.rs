@@ -54,10 +54,10 @@ pub(super) fn parse(
 
 pub(super) fn execute(
     client: &ForgeControlClient,
-    request: &DagNodeCompletionReceiptRefsListCurrentRequest,
+    request: DagNodeCompletionReceiptRefsListCurrentRequest,
 ) -> Result<Value, ForgeError> {
     let snapshot = client
-        .dag_node_completion_receipt_refs_list_current(request.clone())
+        .dag_node_completion_receipt_refs_list_current(request)
         .map_err(|error| super::forge_error_of_client(&error))?;
     snapshot_json(&snapshot)
 }

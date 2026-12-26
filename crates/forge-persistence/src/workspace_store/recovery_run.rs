@@ -4,16 +4,15 @@ use super::{
     WorkspaceJournalBinding, WorkspaceStore, WorkspaceStoreError, decode_activity,
     decode_activity_id, query_activity_row,
 };
+use crate::workspace_recovery;
 use crate::workspace_recovery_runs::{
-    self, RecoveryActivityFact, RecoveryExecutionFact, RecoveryRunReceipt, RecoveryRunRequest,
-    RecoveryRunStoreError,
+    self, RecoveryActivityFact, RecoveryRunReceipt, RecoveryRunRequest, RecoveryRunStoreError,
 };
-use crate::{workspace_executions, workspace_recovery};
 use forge_domain::{
     ActivityState, ClaimRecoveryLease, ReconcileExpiredActivities, RecoveryMaintenanceLease,
-    RegisteredActivity, RegisteredExecution, ReleaseRecoveryLease,
+    RegisteredActivity, ReleaseRecoveryLease,
 };
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{Transaction, TransactionBehavior};
 
 #[must_use]
 #[derive(Debug)]
@@ -21,7 +20,6 @@ pub enum RecoveryRunOperation {
     Recorded {
         receipt: RecoveryRunReceipt,
         activities: Vec<RegisteredActivity>,
-        executions: Vec<RegisteredExecution>,
     },
     Replay(RecoveryRunReceipt),
     Busy(RecoveryMaintenanceLease),
@@ -97,7 +95,6 @@ fn run_in_transaction(
         if original.owner_id != request.owner_id
             || original.duration != request.duration
             || original.activity_limit != request.activity_limit
-            || original.execution_limit != request.execution_limit
         {
             return Err(RecoveryRunStoreError::Conflict.into());
         }
@@ -125,32 +122,14 @@ fn run_in_transaction(
     }
     let claimed_lease = claim.into_lease();
     let before_activities = capture_activities(transaction, request)?;
-    let before_executions = workspace_executions::select_expired_authority_executions(
-        transaction,
-        request.classify_at,
-        request.execution_limit,
-    )?;
-    let eligibility = before_executions
-        .iter()
-        .map(|execution| {
-            query_activity_row(transaction, execution.activity_id())?
-                .ok_or(WorkspaceStoreError::ActivityNotFound(
-                    execution.activity_id(),
-                ))
-                .and_then(|raw| decode_activity(&raw))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let (activities, executions) = super::recovery_maintenance::classify_in_transaction(
+    let activities = super::recovery_maintenance::classify_in_transaction(
         transaction,
         binding,
         &claimed_lease,
         request.classify_at,
         request.activity_limit,
-        request.execution_limit,
     )?;
     let activity_facts = activity_facts(&before_activities, &activities)?;
-    let execution_facts =
-        execution_facts(transaction, &before_executions, &eligibility, &executions)?;
     let released_lease = workspace_recovery::release(
         transaction,
         &ReleaseRecoveryLease::new(
@@ -161,18 +140,11 @@ fn run_in_transaction(
             request.classify_at,
         ),
     )?;
-    let receipt = RecoveryRunReceipt::new(
-        *request,
-        claimed_lease,
-        released_lease,
-        activity_facts,
-        execution_facts,
-    )?;
+    let receipt = RecoveryRunReceipt::new(*request, claimed_lease, released_lease, activity_facts)?;
     workspace_recovery_runs::append_in_transaction(transaction, &receipt)?;
     Ok(RecoveryRunOperation::Recorded {
         receipt,
         activities,
-        executions,
     })
 }
 
@@ -223,27 +195,4 @@ fn activity_facts(
             )?)
         })
         .collect()
-}
-
-fn execution_facts(
-    transaction: &Transaction<'_>,
-    before: &[RegisteredExecution],
-    eligibility: &[RegisteredActivity],
-    after: &[RegisteredExecution],
-) -> Result<Vec<RecoveryExecutionFact>, WorkspaceStoreError> {
-    if before.len() != after.len() || before.len() != eligibility.len() {
-        return Err(RecoveryRunStoreError::Conflict.into());
-    }
-    before.iter().zip(eligibility).zip(after).enumerate().map(|(ordinal,((before,activity),after))| {
-        let sequence=transaction.query_row("SELECT sequence FROM semantic_events WHERE workspace_id=?1 AND event_kind='execution_terminal'
-            AND subject_execution_id=?2 AND revision=?3 AND observed_at_ms=?4 ORDER BY sequence LIMIT 1",
-            params![after.workspace_id().into_uuid().as_bytes(),after.id().into_uuid().as_bytes(),after.revision().get(),after.timestamps().updated_at().get()],|row|row.get::<_,i64>(0))?;
-        let effect = crate::workspace_effect_fact_outbox::execution_terminal_sequence(
-            transaction,
-            after.id(),
-            after.revision(),
-            after.timestamps().updated_at(),
-        )?;
-        Ok(RecoveryExecutionFact::from_before_after(u8::try_from(ordinal).map_err(|_|RecoveryRunStoreError::Overflow)?,before,activity,after,sequence,effect)?)
-    }).collect()
 }

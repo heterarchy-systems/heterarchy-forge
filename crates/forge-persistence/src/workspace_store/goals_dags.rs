@@ -413,18 +413,6 @@ impl WorkspaceStore {
         Ok(result)
     }
 
-    pub fn bind_dag_node_candidate_verification(
-        &mut self,
-        binding: &crate::DagNodeCandidateVerificationBinding,
-    ) -> Result<crate::DagNodeCandidateVerificationBinding, WorkspaceStoreError> {
-        self.ensure_live_binding()?;
-        let result =
-            workspace_dags::bind_node_candidate_verification(&mut self.connection, binding)?;
-        self.capture_sidecar_identities()?;
-        self.ensure_live_binding()?;
-        Ok(result)
-    }
-
     pub fn mark_dag_node_candidate_rejected(
         &mut self,
         candidate_request_id: Uuid,

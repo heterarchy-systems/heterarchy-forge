@@ -96,7 +96,7 @@ fn rejection_records_replays_reads_back_and_blocks_only_until_valid_settlement()
         40,
     )?;
     let binding = store.journal_binding()?;
-    let database_path = layout.database_path().clone();
+    let database_path = layout.database_path();
     let mut clock_called = false;
     let recorded = crate::workspace_agent_binding_rejections::reject_with_clock(
         &mut store.connection,

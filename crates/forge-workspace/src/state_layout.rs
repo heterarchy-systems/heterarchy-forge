@@ -177,7 +177,7 @@ impl WorkspaceStateLayout {
         validate_existing_subdirectories(&state_root)?;
 
         Ok(Some(ExistingWorkspaceStateLayout {
-            workspace_root: workspace_root.clone(),
+            workspace_root,
             state_root: state_root.clone(),
             diffs: state_root.join("diffs"),
             checkpoints: state_root.join("checkpoints"),
@@ -936,7 +936,7 @@ fn validate_existing_subdirectories(state_root: &Path) -> Result<(), StateLayout
         if !canonical_path.starts_with(&canonical_state_root) {
             return Err(StateLayoutError::StatePathEscapesRoot {
                 path: canonical_path,
-                state_root: canonical_state_root.clone(),
+                state_root: canonical_state_root,
             });
         }
         if canonical_path != path {

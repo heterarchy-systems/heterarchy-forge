@@ -142,7 +142,7 @@ impl ForgeControl {
             request.authority.session_id(),
             request.authority.principal(),
         )?;
-        let (scope, layout, mut store) = self.open_exact_workspace_with_layout(&request.scope)?;
+        let (scope, layout, store) = self.open_exact_workspace_with_layout(&request.scope)?;
         let request_digest = dag_run_candidate_admission_request_digest(request);
         if let Some(receipt) =
             inspect_dag_run_candidate_admission(&layout, request.dag_run_id, request.member_id)
@@ -160,7 +160,7 @@ impl ForgeControl {
             return Ok(receipt);
         }
         let initial_check_at = crate::worker::runtime_timestamp_millis()?;
-        verify_candidate_admission_authority(&mut store, request, initial_check_at)?;
+        verify_candidate_admission_authority(&store, request, initial_check_at)?;
         let preparation = prepare_dag_run_member_candidate(
             &layout,
             scope.workspace_id(),
@@ -179,7 +179,7 @@ impl ForgeControl {
             request.authority.principal(),
         )?;
         let admitted_at = crate::worker::runtime_timestamp_millis()?;
-        verify_candidate_admission_authority(&mut store, request, admitted_at)?;
+        verify_candidate_admission_authority(&store, request, admitted_at)?;
         let receipt = publish_dag_run_member_candidate(&layout, preparation, admitted_at)
             .map_err(map_dag_run_workspace_error)?;
         self.confirm_scope_write(&scope, &store)?;
@@ -307,7 +307,7 @@ impl ForgeControl {
             .collect::<Result<Vec<_>, _>>()?;
 
         let request_digest = dag_run_candidate_settlement_request_digest(request);
-        let (scope, layout, mut store) = self.open_exact_workspace_with_layout(&request.scope)?;
+        let (scope, layout, store) = self.open_exact_workspace_with_layout(&request.scope)?;
         let admission =
             inspect_dag_run_candidate_admission(&layout, request.dag_run_id, request.member_id)
                 .map_err(map_dag_run_workspace_error)?
@@ -342,7 +342,7 @@ impl ForgeControl {
         let settled_at = crate::worker::runtime_timestamp_millis()?;
         verify_candidate_settlement_authority(
             self,
-            &mut store,
+            &store,
             &scope,
             request,
             &request.approved_paths,
@@ -692,7 +692,7 @@ fn require_non_nil(id: uuid::Uuid) -> Result<(), ControlError> {
 }
 
 fn verify_candidate_admission_authority(
-    store: &mut WorkspaceStore,
+    store: &WorkspaceStore,
     request: &DagRunCandidateAdmissionRequest,
     admitted_at: TimestampMillis,
 ) -> Result<(), ControlError> {
@@ -714,7 +714,7 @@ fn verify_candidate_admission_authority(
 
 fn verify_candidate_settlement_authority(
     control: &ForgeControl,
-    store: &mut WorkspaceStore,
+    store: &WorkspaceStore,
     scope: &ResolvedWorkspaceScope,
     request: &DagRunCandidateSettleRequest,
     paths: &[WorkspaceRelativePath],
@@ -762,7 +762,7 @@ fn verify_candidate_settlement_authority(
 }
 
 fn verify_source_write_authority(
-    store: &mut WorkspaceStore,
+    store: &WorkspaceStore,
     scope: &ResolvedWorkspaceScope,
     activity_id: ActivityId,
     authority: forge_domain::SourceWriteAuthority,

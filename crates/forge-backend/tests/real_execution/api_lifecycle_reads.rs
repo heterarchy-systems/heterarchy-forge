@@ -12,15 +12,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 fn backend_state(fixture: &Fixture) -> Result<forge_backend::AppState, Box<dyn std::error::Error>> {
-    let product_cache_root = fixture.root.join("product-cache-api-lifecycle");
-    fs::create_dir_all(&product_cache_root)?;
     let destination_id = delegated_destination_id(fixture)?;
-    super::assemble_fixture(
-        backend_config()?,
-        fixture,
-        &product_cache_root,
-        destination_id,
-    )
+    super::assemble_fixture(backend_config()?, fixture, destination_id)
 }
 
 fn command_body(op: &str, payload: &Value, request_id: Uuid) -> String {

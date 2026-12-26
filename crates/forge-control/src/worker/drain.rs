@@ -1,6 +1,6 @@
 use super::{
-    ControlError, ControlErrorCode, ForgeControlRequest, QueueDequeue, QueueMailbox, Receiver,
-    ShutdownReport, queue_timestamp_micros, send_response,
+    ControlError, ControlErrorCode, ForgeControlRequest, QueueMailbox, Receiver, ShutdownReport,
+    send_response,
 };
 
 pub(super) fn drain_queued_requests(receiver: &Receiver<ForgeControlRequest>) {
@@ -8,12 +8,7 @@ pub(super) fn drain_queued_requests(receiver: &Receiver<ForgeControlRequest>) {
 }
 
 pub(super) fn drain_queued_queue(queue: &QueueMailbox<ForgeControlRequest>) {
-    drain_queued_requests_iter(std::iter::from_fn(|| {
-        match queue.try_dequeue(queue_timestamp_micros()) {
-            Ok(QueueDequeue::Item { item, .. }) => Some(item),
-            Ok(QueueDequeue::Empty | QueueDequeue::Closed) | Err(_) => None,
-        }
-    }));
+    drain_queued_requests_iter(queue.close_and_take().into_iter());
 }
 
 #[allow(clippy::too_many_lines)]
@@ -59,7 +54,6 @@ where
             | ForgeControlRequest::AgentDepartureReconciliationRead { .. }
             | ForgeControlRequest::EffectFactOutboxRead { .. }
             | ForgeControlRequest::AgentSetFocus { .. }
-            | ForgeControlRequest::AgentVerifyExecutionAuthority { .. }
             | ForgeControlRequest::AgentAssignmentMutate { .. }
             | ForgeControlRequest::AgentAssignmentOfferSeal { .. }
             | ForgeControlRequest::AgentAssignmentOfferSealGet { .. }
@@ -105,19 +99,6 @@ where
                 let _ignored =
                     response.send(Err(ControlError::new(ControlErrorCode::WorkerShuttingDown)));
             }
-            ForgeControlRequest::ProjectCommandResolve { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::ProjectCommandPrepareVerification { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::WorkspaceVerificationPrepare { response, .. } => {
-                let _ignored = response.send(worker_shutting_down());
-            }
-            ForgeControlRequest::ProjectCommandList { response, .. } => {
-                let _ignored =
-                    response.send(Err(ControlError::new(ControlErrorCode::WorkerShuttingDown)));
-            }
             ForgeControlRequest::GoalMutation { response, .. } => {
                 send_response(
                     &response,
@@ -136,23 +117,6 @@ where
                     Err(ControlError::new(ControlErrorCode::WorkerShuttingDown)),
                 );
             }
-            request @ (ForgeControlRequest::ExecutionMarkRunning { .. }
-            | ForgeControlRequest::ExecutionJournalOutput { .. }
-            | ForgeControlRequest::ExecutionJournalComplete { .. }
-            | ForgeControlRequest::ExecutionJournalCompleteGenerated { .. }
-            | ForgeControlRequest::ExecutionJournalFail { .. }
-            | ForgeControlRequest::ExecutionJournalReconcileOutput { .. }
-            | ForgeControlRequest::ExecutionJournalReconcileTerminal { .. }
-            | ForgeControlRequest::ExecutionGet { .. }
-            | ForgeControlRequest::VerificationProjection { .. }
-            | ForgeControlRequest::ExecutionEvidenceInventory { .. }
-            | ForgeControlRequest::ExecutionEvidenceRead { .. }
-            | ForgeControlRequest::ExecutionGetEvidence { .. }
-            | ForgeControlRequest::ExecutionGetAuthorized { .. }
-            | ForgeControlRequest::ExecutionOutputAppendBatch { .. }
-            | ForgeControlRequest::ExecutionReadAuthorized { .. }) => {
-                reject_queued_execution(request);
-            }
             request @ (ForgeControlRequest::GoalCreate { .. }
             | ForgeControlRequest::GoalReviseContract { .. }
             | ForgeControlRequest::GoalGet { .. }
@@ -168,10 +132,6 @@ where
             | ForgeControlRequest::DagNodeStart { .. }
             | ForgeControlRequest::DagNodeSealCandidate { .. }
             | ForgeControlRequest::DagNodeComplete { .. }
-            | ForgeControlRequest::LookupSealedDagNodeCandidateForExecution { .. }
-            | ForgeControlRequest::PrepareSealedNodeProjectCommandVerification {
-                ..
-            }
             | ForgeControlRequest::DagNodeUpdate { .. }
             | ForgeControlRequest::DagSettle { .. }) => reject_queued_dag(request),
             request @ (ForgeControlRequest::DagRunWorkspaceProvision { .. }
@@ -188,28 +148,9 @@ where
             ForgeControlRequest::RecoveryMaintenanceRun { response, .. } => {
                 let _ignored = response.send(worker_shutting_down());
             }
-            request @ (ForgeControlRequest::ApprovalCreate { .. }
-            | ForgeControlRequest::ApprovalListPending { .. }
-            | ForgeControlRequest::ApprovalGet { .. }
-            | ForgeControlRequest::ApprovalGetWithGrant { .. }
-            | ForgeControlRequest::ApprovalApproveOnce { .. }
-            | ForgeControlRequest::ApprovalDecide { .. }
-            | ForgeControlRequest::ApprovalGrantConsume { .. }
-            | ForgeControlRequest::ApprovalCleanupPermitMint { .. }
-            | ForgeControlRequest::ApprovalCleanupPrepare { .. }
-            | ForgeControlRequest::ApprovalCleanupApply { .. }
-            | ForgeControlRequest::ApprovalCleanupObserve { .. }
-            | ForgeControlRequest::ApprovalExpiryPrepare { .. }
-            | ForgeControlRequest::ApprovalExpiryApply { .. }
-            | ForgeControlRequest::ApprovalExpiryObserve { .. }) => {
-                reject_queued_approval(request);
-            }
             request @ (ForgeControlRequest::DiffList { .. }
             | ForgeControlRequest::DiffRead { .. }
-            | ForgeControlRequest::DiffDoctor { .. }
-            | ForgeControlRequest::DiffPurge { .. }
-            | ForgeControlRequest::DiffArtifactDoctor { .. }
-            | ForgeControlRequest::DeleteOrphanDiffArtifact { .. }) => reject_queued_diff(request),
+            | ForgeControlRequest::DiffDoctor { .. }) => reject_queued_diff(request),
             ForgeControlRequest::ActivitySuccessorCreate { response, .. } => {
                 let _ignored = response.send(worker_shutting_down());
             }
@@ -287,9 +228,6 @@ pub(super) fn reject_queued_agent_state(request: ForgeControlRequest) {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::AgentPublishWorkUpdate { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::AgentVerifyExecutionAuthority { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::AgentList { response, .. } => {
@@ -385,87 +323,6 @@ pub(super) fn reject_queued_workspace(request: ForgeControlRequest) {
     }
 }
 
-pub(super) fn reject_queued_approval(request: ForgeControlRequest) {
-    match request {
-        ForgeControlRequest::ApprovalCreate { response, .. }
-        | ForgeControlRequest::ApprovalDecide { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ApprovalListPending { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ApprovalGet { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ApprovalGetWithGrant { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ApprovalApproveOnce { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ApprovalGrantConsume { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ApprovalCleanupApply { response, .. }
-        | ForgeControlRequest::ApprovalExpiryApply { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ApprovalCleanupPermitMint { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ApprovalCleanupPrepare { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ApprovalCleanupObserve { response, .. }
-        | ForgeControlRequest::ApprovalExpiryObserve { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ApprovalExpiryPrepare { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        _ => {}
-    }
-}
-
-pub(super) fn reject_queued_execution(request: ForgeControlRequest) {
-    match request {
-        ForgeControlRequest::ExecutionJournalReconcileOutput { response, .. }
-        | ForgeControlRequest::ExecutionJournalReconcileTerminal { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ExecutionJournalComplete { response, .. }
-        | ForgeControlRequest::ExecutionJournalCompleteGenerated { response, .. }
-        | ForgeControlRequest::ExecutionJournalFail { response, .. }
-        | ForgeControlRequest::ExecutionMarkRunning { response, .. }
-        | ForgeControlRequest::ExecutionGetAuthorized { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ExecutionGetEvidence { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ExecutionGet { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::VerificationProjection { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ExecutionEvidenceInventory { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ExecutionEvidenceRead { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ExecutionJournalOutput { response, .. }
-        | ForgeControlRequest::ExecutionOutputAppendBatch { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::ExecutionReadAuthorized { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        _ => {}
-    }
-}
-
 pub(super) fn reject_queued_goal(request: ForgeControlRequest) {
     match request {
         ForgeControlRequest::GoalCreate { response, .. }
@@ -510,12 +367,6 @@ pub(super) fn reject_queued_dag(request: ForgeControlRequest) {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::DagNodeSealCandidate { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::LookupSealedDagNodeCandidateForExecution { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::PrepareSealedNodeProjectCommandVerification { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::DagSettle { response, .. } => {
@@ -573,15 +424,6 @@ pub(super) fn reject_queued_diff(request: ForgeControlRequest) {
             let _ignored = response.send(worker_shutting_down());
         }
         ForgeControlRequest::DiffDoctor { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::DiffPurge { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::DiffArtifactDoctor { response, .. } => {
-            let _ignored = response.send(worker_shutting_down());
-        }
-        ForgeControlRequest::DeleteOrphanDiffArtifact { response, .. } => {
             let _ignored = response.send(worker_shutting_down());
         }
         _ => {}

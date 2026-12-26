@@ -82,17 +82,7 @@ pub use agent_session::{
     AgentSessionRevisionError, AgentSessionState, AgentSessionTransitionError, OpenAgentSession,
     RegisteredAgentSession,
 };
-pub use approval::{
-    APPROVAL_AGENT_BINDING_DIGEST_BYTES, ApprovalAgentBindingDigest, ApprovalDecision,
-    ApprovalDomainError, ApprovalRequestId, ApprovalRequestState, ApprovalRevision,
-    AuthorizationSource, AutoApprovalScope, AutoApprovalScopeId, AutoApprovalScopeRevision,
-    AutoApprovalScopeState, AutoApprovalUseLimit, EffectiveExecutionPermissions,
-    ExecutionActionClass, ExecutionAuthorization, ExecutionAuthorizationDecision,
-    ExecutionAuthorizationRequest, ExecutionGrant, ExecutionGrantId, ExecutionGrantRevision,
-    ExecutionGrantState, ExecutionPolicyDisposition, ExecutionPolicyRule, PolicyRevision,
-    RegisteredApprovalRequest, RequestedExecutionPermissions, WorkspacePolicy,
-    evaluate_execution_authorization,
-};
+pub use approval::ApprovalRequestId;
 pub use checkpoint::{
     CheckpointFileMode, CheckpointFileModeError, CheckpointId, CheckpointIdParseError, GitCommitId,
     GitObjectFormat, GitObjectId, GitObjectIdParseError,
@@ -108,10 +98,10 @@ pub use dag::{
     DagNodeRevisionError, DagNodeStatus, DagNodeTitle, DagNodeTransitionError,
     DagNodeVerificationDeclaration, DagNodeVerificationDeclarationError, DagReadinessError,
     DagRevision, DagRevisionId, DagRevisionIdParseError, DagRevisionNumber, DagRevisionNumberError,
-    DagStructureError, DagTextError, GoalNodeAttribution, GoalWorkAttribution,
-    MAX_DAG_ACCEPTANCE_BYTES, MAX_DAG_EDGES, MAX_DAG_NODE_OBJECTIVE_BYTES,
-    MAX_DAG_NODE_TITLE_BYTES, MAX_DAG_NODE_VERIFICATION_PATHS, MAX_DAG_NODES, RegisteredDagNode,
-    is_reserved_workspace_root_component, is_reserved_workspace_root_name,
+    DagStructureError, DagTextError, GoalNodeAttribution, MAX_DAG_ACCEPTANCE_BYTES, MAX_DAG_EDGES,
+    MAX_DAG_NODE_OBJECTIVE_BYTES, MAX_DAG_NODE_TITLE_BYTES, MAX_DAG_NODE_VERIFICATION_PATHS,
+    MAX_DAG_NODES, RegisteredDagNode, is_reserved_workspace_root_component,
+    is_reserved_workspace_root_name,
 };
 pub use diff::{
     DiffArtifactHealth, DiffArtifactRelativePath, DiffArtifactRelativePathError, DiffAttribution,
@@ -123,38 +113,30 @@ pub use diff::{
     RegisteredDiffEvidence,
 };
 pub use diff_retention::{
-    BeginDiffPurge, CompleteDiffPurge, DeleteOrphanDiffArtifact, DiffArtifactInvalidInventoryEntry,
-    DiffArtifactInvalidReason, DiffArtifactInventoryEntry, DiffArtifactInventoryKind,
+    DiffArtifactInvalidInventoryEntry, DiffArtifactInvalidReason, DiffArtifactInventoryEntry,
     DiffArtifactInventoryLimit, DiffArtifactInventoryName, DiffArtifactInventoryNameError,
-    DiffPurgeRecord, DiffPurgeStatus, DiffRetentionBoundError,
+    DiffRetentionBoundError,
 };
 pub use execution::{
-    AuthorizedExecutionRead, BeginExecution, BoundedExecutionOutput, CompleteExecution,
-    EXECUTION_OUTPUT_CHUNK_BYTES, EXECUTION_OUTPUT_EVENT_METADATA_BYTES, ExecutionAgentProvenance,
-    ExecutionArgument, ExecutionArgumentError, ExecutionAttribution, ExecutionCommandId,
-    ExecutionCommandIdError, ExecutionCompletionStatus, ExecutionFailureCode, ExecutionId,
-    ExecutionIdParseError, ExecutionKind, ExecutionLimits, ExecutionListLimit,
-    ExecutionListLimitError, ExecutionMode, ExecutionNativeClosureFact,
-    ExecutionNativeClosureFactError, ExecutionNativeClosureFactParts, ExecutionObservationHeader,
-    ExecutionObservationLifecycle, ExecutionObservationSelection, ExecutionOutcome,
-    ExecutionOutputChunk, ExecutionOutputChunkError, ExecutionOutputCursor, ExecutionOutputEvent,
+    BoundedExecutionOutput, EXECUTION_OUTPUT_CHUNK_BYTES, EXECUTION_OUTPUT_EVENT_METADATA_BYTES,
+    ExecutionAgentProvenance, ExecutionAttribution, ExecutionCommandId, ExecutionCommandIdError,
+    ExecutionCompletionStatus, ExecutionFailureCode, ExecutionId, ExecutionIdParseError,
+    ExecutionLimits, ExecutionMode, ExecutionObservationHeader, ExecutionObservationLifecycle,
+    ExecutionObservationSelection, ExecutionOutcome, ExecutionOutputChunk,
+    ExecutionOutputChunkError, ExecutionOutputCursor, ExecutionOutputEvent,
     ExecutionOutputEventKey, ExecutionOutputGap, ExecutionOutputGapCause, ExecutionOutputGapError,
     ExecutionOutputGapParts, ExecutionOutputLimit, ExecutionOutputLimitError, ExecutionOutputRead,
     ExecutionOutputSequence, ExecutionOutputSequenceError, ExecutionOutputStream,
-    ExecutionOutputSummary, ExecutionPermissions, ExecutionProgram, ExecutionProgramError,
-    ExecutionRecordDefinition, ExecutionRecordError, ExecutionRecordLifecycle, ExecutionRequest,
-    ExecutionRequestDigest, ExecutionRequestError, ExecutionRevision, ExecutionRevisionError,
-    ExecutionScript, ExecutionScriptError, ExecutionState, ExecutionTerminalSummary,
-    ExecutionTermination, ExecutionTimeoutError, ExecutionTimeoutMillis, ExecutionTimestamps,
-    FailExecution, MAX_EXECUTION_COMMAND_ID_BYTES, MAX_EXECUTION_OUTPUT_READ_BYTES,
-    MAX_EXECUTION_OUTPUT_READ_EVENTS, MIN_EXECUTION_OUTPUT_READ_BYTES, MarkExecutionRunning,
-    NativeClosureLaunch, NativeClosureProcess, NativeClosureRuntime, RegisteredExecution,
-    VerificationEvidenceSnapshot, execution_state_for_outcome,
+    ExecutionOutputSummary, ExecutionPermissions, ExecutionRecordDefinition, ExecutionRecordError,
+    ExecutionRecordLifecycle, ExecutionRequestDigest, ExecutionRevision, ExecutionRevisionError,
+    ExecutionState, ExecutionTerminalSummary, ExecutionTermination, ExecutionTimeoutError,
+    ExecutionTimeoutMillis, ExecutionTimestamps, MAX_EXECUTION_COMMAND_ID_BYTES,
+    MAX_EXECUTION_OUTPUT_READ_BYTES, MAX_EXECUTION_OUTPUT_READ_EVENTS,
+    MIN_EXECUTION_OUTPUT_READ_BYTES, RegisteredExecution, VerificationEvidenceSnapshot,
 };
 pub use execution_admission::{
-    ExecutionAdmissionActor, ExecutionAdmissionError, ExecutionAdmissionGrant,
-    ExecutionAdmissionRequest, ExecutionAdmissionScope, ForgeBackendId, ForgeBackendIdParseError,
-    OrchestrationIssuerId, OrchestrationIssuerIdParseError,
+    ForgeBackendId, ForgeBackendIdParseError, OrchestrationIssuerId,
+    OrchestrationIssuerIdParseError,
 };
 pub use filesystem::{
     ChangeSetId, ChangeSetIdParseError, ChangeSetRevision, ChangeSetRevisionError, ChangeSetState,
@@ -163,8 +145,7 @@ pub use filesystem::{
     MAX_WORKSPACE_RELATIVE_PATH_BYTES, WorkspaceRelativePath, WorkspaceRelativePathError,
 };
 pub use generated_command::{
-    GeneratedArtifactKind, GeneratedPackageManifest, ProjectCommandCatalogFingerprint,
-    ProjectCommandClass, ProjectCommandEvidence,
+    ProjectCommandCatalogFingerprint, ProjectCommandClass, ProjectCommandEvidence,
 };
 pub use goal::{
     GoalAttribution, GoalBlocker, GoalBlockerKind, GoalCompletionBlocker, GoalContract,
@@ -195,21 +176,16 @@ pub use recovery::{
     RecoveryMaintenanceLease, RecoveryMaintenanceLeaseError, ReleaseRecoveryLease,
 };
 pub use verification::{
-    MAX_VERIFICATION_PROJECTION_ENTRIES, VerificationInputEvidence, VerificationInputEvidenceError,
-    VerificationOutputAccumulator, VerificationOutputAuditError, VerificationOutputFingerprint,
-    VerificationOutputFingerprintError, VerificationOutputIntegrity, VerificationProjection,
-    VerificationProjectionEntry, VerificationProjectionError, VerificationProjectionState,
+    VerificationInputEvidence, VerificationInputEvidenceError, VerificationOutputFingerprint,
+    VerificationOutputFingerprintError, VerificationOutputIntegrity,
     VerificationRequirementAssociation, VerificationRequirementAssociationError, VerificationRun,
     VerificationRunDisposition, VerificationRunError, VerificationRunState,
     VerificationRunTerminalStatus, VerificationRunTerminalStatusError,
 };
 pub use verification_input::{
-    MAX_VERIFICATION_INPUT_BYTES, MAX_VERIFICATION_INPUT_ENTRIES,
-    MAX_VERIFICATION_INPUT_FILE_BYTES, MAX_VERIFICATION_INPUT_FILES,
-    MAX_VERIFICATION_INPUT_PATH_BYTES, VerificationInputEntry, VerificationInputEntryKind,
-    VerificationInputFingerprint, VerificationInputFingerprintError, VerificationInputId,
-    VerificationInputIdError, VerificationInputManifest, VerificationInputManifestError,
-    VerificationInputPolicy,
+    MAX_VERIFICATION_INPUT_BYTES, MAX_VERIFICATION_INPUT_FILES, VerificationInputFingerprint,
+    VerificationInputFingerprintError, VerificationInputId, VerificationInputIdError,
+    VerificationInputManifestError, VerificationInputPolicy,
 };
 pub use workspace::{
     ActivityId, ActivityIdParseError, ActivityLeaseBatchLimit, ActivityLeaseBatchLimitError,

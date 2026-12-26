@@ -8,12 +8,12 @@
 use std::os::unix::ffi::OsStringExt;
 
 use forge_domain::{
-    ExecutionAttribution, ExecutionId, ExecutionLimits, ExecutionListLimit,
-    ExecutionObservationHeader, ExecutionObservationLifecycle, ExecutionObservationSelection,
-    ExecutionOutputCursor, ExecutionOutputRead, ExecutionOutputSummary, ExecutionPermissions,
-    ExecutionRecordDefinition, ExecutionRequestDigest, ExecutionRevision, ExecutionTerminalSummary,
-    ExecutionTermination, ExecutionTimeoutMillis, ExecutionTimestamps, GoalRevision,
-    VerificationEvidenceSnapshot, WorkspaceId,
+    ExecutionAttribution, ExecutionId, ExecutionLimits, ExecutionObservationHeader,
+    ExecutionObservationLifecycle, ExecutionObservationSelection, ExecutionOutputCursor,
+    ExecutionOutputRead, ExecutionOutputSummary, ExecutionPermissions, ExecutionRecordDefinition,
+    ExecutionRequestDigest, ExecutionRevision, ExecutionTerminalSummary, ExecutionTermination,
+    ExecutionTimeoutMillis, ExecutionTimestamps, GoalRevision, VerificationEvidenceSnapshot,
+    WorkspaceId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
@@ -75,41 +75,6 @@ impl ExecutionEvidenceRecord {
     }
 }
 
-/// Bounded inventory of execution evidence from one durable read snapshot.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecutionEvidenceInventory {
-    selection: ExecutionObservationSelection,
-    entries: Vec<ExecutionEvidenceRecord>,
-    has_more: bool,
-}
-
-impl ExecutionEvidenceInventory {
-    fn new(
-        selection: ExecutionObservationSelection,
-        entries: Vec<ExecutionEvidenceRecord>,
-        has_more: bool,
-    ) -> Self {
-        Self {
-            selection,
-            entries,
-            has_more,
-        }
-    }
-
-    pub const fn selection(&self) -> ExecutionObservationSelection {
-        self.selection
-    }
-
-    pub fn entries(&self) -> &[ExecutionEvidenceRecord] {
-        &self.entries
-    }
-
-    pub const fn has_more(&self) -> bool {
-        self.has_more
-    }
-}
-
 /// One compact execution record and a bounded output-ledger read from the
 /// same durable snapshot.
 #[must_use]
@@ -133,10 +98,6 @@ impl ExecutionEvidenceRead {
         }
     }
 
-    pub const fn selection(&self) -> ExecutionObservationSelection {
-        self.selection
-    }
-
     pub const fn record(&self) -> &ExecutionEvidenceRecord {
         &self.record
     }
@@ -144,34 +105,6 @@ impl ExecutionEvidenceRead {
     pub const fn output(&self) -> &ExecutionOutputRead {
         &self.output
     }
-}
-
-/// Read a bounded execution inventory from one SQLite snapshot.
-pub(crate) fn inventory(
-    connection: &Connection,
-    workspace_id: WorkspaceId,
-    selection: ExecutionObservationSelection,
-    limit: ExecutionListLimit,
-) -> Result<ExecutionEvidenceInventory, WorkspaceStoreError> {
-    let transaction = connection.unchecked_transaction()?;
-    validate_selection(&transaction, workspace_id, selection)?;
-
-    let probe_limit = i64::from(limit.get()) + 1;
-    let mut headers = query_headers(&transaction, workspace_id, selection, None, probe_limit)?;
-    let has_more = headers.len() > usize::from(limit.get());
-    headers.truncate(usize::from(limit.get()));
-    let verifications =
-        crate::workspace_verification::observation_snapshots(&transaction, &headers)?;
-    let entries = headers
-        .into_iter()
-        .zip(verifications)
-        .map(|(header, verification)| ExecutionEvidenceRecord::new(header, verification))
-        .collect();
-
-    transaction.commit()?;
-    Ok(ExecutionEvidenceInventory::new(
-        selection, entries, has_more,
-    ))
 }
 
 /// Read one execution header and a bounded output prefix from one SQLite
@@ -505,7 +438,6 @@ fn decode_output_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forge_domain::GoalEvidenceRef;
     use forge_domain::{ActivityId, GoalAttribution};
     use rusqlite::Connection;
     use uuid::Uuid;
@@ -627,76 +559,35 @@ mod tests {
              VALUES (?1, ?2, ?3, 'goal', 0, 1, 1, 1)",
             params![goal_id.into_uuid().as_bytes(), workspace_id.into_uuid().as_bytes(), activity_id.into_uuid().as_bytes()],
         )?;
-        let limit = ExecutionListLimit::new(1)?;
-        assert!(
-            inventory(
-                &connection,
-                other_workspace,
-                ExecutionObservationSelection::new(activity_id, None),
-                limit
-            )
-            .is_err()
-        );
-        assert!(
-            inventory(
-                &connection,
-                workspace_id,
-                ExecutionObservationSelection::new(
-                    activity_id,
-                    Some(GoalAttribution::new(goal_id, GoalRevision::new(2)?))
-                ),
-                limit,
-            )
-            .is_err()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn goal_filter_is_applied_before_limit_and_full_output_is_compact()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (connection, workspace_id, activity_id) = fixture()?;
-        let (_, _, linked_id) = ids(10);
-        let (_, _, other_id) = ids(20);
+        let (_, _, execution_id) = ids(10);
         insert_execution(
             &connection,
             workspace_id,
             activity_id,
-            linked_id,
+            execution_id,
             1,
-            Some(1_000_000),
+            None,
         )?;
-        insert_execution(&connection, workspace_id, activity_id, other_id, 2, None)?;
-        let goal_id = forge_domain::GoalId::from_uuid(Uuid::from_u128(200));
-        connection.execute(
-            "INSERT INTO goals(goal_id, workspace_id, activity_id, objective, state, created_at_ms, updated_at_ms, revision)
-             VALUES (?1, ?2, ?3, 'goal', 0, 1, 1, 1)",
-            params![goal_id.into_uuid().as_bytes(), workspace_id.into_uuid().as_bytes(), activity_id.into_uuid().as_bytes()],
-        )?;
-        let (kind, evidence_id) =
-            crate::workspace_goals::encode_evidence(GoalEvidenceRef::Execution(linked_id));
-        connection.execute(
-            "INSERT INTO goal_evidence_refs(goal_id, evidence_kind, evidence_id, associated_at_ms) VALUES (?1, ?2, ?3, 2)",
-            params![goal_id.into_uuid().as_bytes(), kind, evidence_id],
-        )?;
-        let inventory = inventory(
-            &connection,
-            workspace_id,
-            ExecutionObservationSelection::new(
-                activity_id,
-                Some(GoalAttribution::new(goal_id, GoalRevision::new(1)?)),
+        for (workspace_id, goal) in [
+            (other_workspace, None),
+            (
+                workspace_id,
+                Some(GoalAttribution::new(goal_id, GoalRevision::new(2)?)),
             ),
-            ExecutionListLimit::new(1)?,
-        )?;
-        assert_eq!(inventory.entries().len(), 1);
-        assert!(!inventory.has_more());
-        assert_eq!(inventory.entries()[0].header().id(), linked_id);
-        let terminal = inventory.entries()[0]
-            .header()
-            .terminal()
-            .ok_or_else(|| std::io::Error::other("terminal summary missing"))?;
-        assert_eq!(terminal.stdout().retained_bytes(), 1_000_000);
-        assert_eq!(inventory.entries()[0].verification(), None);
+        ] {
+            assert!(
+                read(
+                    &connection,
+                    workspace_id,
+                    ExecutionObservationSelection::new(activity_id, goal),
+                    execution_id,
+                    ExecutionOutputCursor::initial(execution_id),
+                    forge_domain::MIN_EXECUTION_OUTPUT_READ_BYTES,
+                    1,
+                )
+                .is_err()
+            );
+        }
         Ok(())
     }
 
@@ -723,11 +614,14 @@ mod tests {
         )?;
         connection.execute_batch("PRAGMA ignore_check_constraints = OFF")?;
 
-        let result = inventory(
+        let result = read(
             &connection,
             workspace_id,
             ExecutionObservationSelection::new(activity_id, None),
-            ExecutionListLimit::new(1)?,
+            execution_id,
+            ExecutionOutputCursor::initial(execution_id),
+            forge_domain::MIN_EXECUTION_OUTPUT_READ_BYTES,
+            1,
         );
         assert!(matches!(
             result,
@@ -908,11 +802,11 @@ mod tests {
         Ok(())
     }
 
-    fn seed_inventory_goal_and_provenance(
+    fn seed_goal_and_provenance(
         connection: &Connection,
         workspace_id: WorkspaceId,
         activity_id: ActivityId,
-        exec_verified_multi_reqs: ExecutionId,
+        execution_id: ExecutionId,
     ) -> Result<forge_domain::GoalId, Box<dyn std::error::Error>> {
         let agent_id = Uuid::from_u128(0x7000);
         let node_id = Uuid::from_u128(0x7003);
@@ -944,7 +838,7 @@ mod tests {
                 goal_id, goal_revision, dag_revision, node_id, node_revision, command_id, session_id
              ) VALUES (?1, ?2, 1, 0, NULL, ?3, 1, 1, ?4, 1, 'verify-multi', NULL)",
             params![
-                exec_verified_multi_reqs.into_uuid().as_bytes(),
+                execution_id.into_uuid().as_bytes(),
                 agent_id.as_bytes(),
                 goal_a.into_uuid().as_bytes(),
                 node_id.as_bytes(),
@@ -954,92 +848,37 @@ mod tests {
     }
 
     #[test]
-    fn batched_inventory_preserves_verification_snapshots_requirements_and_bounds()
+    fn read_returns_the_stored_verification_with_its_requirements()
     -> Result<(), Box<dyn std::error::Error>> {
         let (connection, workspace_id, activity_id) = fixture()?;
-        let selection = ExecutionObservationSelection::new(activity_id, None);
-        let empty = inventory(
-            &connection,
-            workspace_id,
-            selection,
-            ExecutionListLimit::new(4)?,
-        )?;
-        assert!(empty.entries().is_empty());
-        assert!(!empty.has_more());
-
-        let (_, _, exec_oldest) = ids(100);
-        let (_, _, exec_plain) = ids(110);
-        let (_, _, exec_verified_no_reqs) = ids(120);
-        let (_, _, exec_verified_multi_reqs) = ids(130);
-        for (exec_id, ts) in [
-            (exec_oldest, 10_i64),
-            (exec_plain, 20_i64),
-            (exec_verified_no_reqs, 30_i64),
-            (exec_verified_multi_reqs, 40_i64),
-        ] {
-            insert_execution(&connection, workspace_id, activity_id, exec_id, ts, Some(2))?;
+        let (_, _, plain) = ids(110);
+        let (_, _, unlinked) = ids(120);
+        let (_, _, linked) = ids(130);
+        for id in [plain, unlinked, linked] {
+            insert_execution(&connection, workspace_id, activity_id, id, 10, Some(2))?;
         }
-        let goal_a = seed_inventory_goal_and_provenance(
-            &connection,
-            workspace_id,
-            activity_id,
-            exec_verified_multi_reqs,
-        )?;
-        insert_verification_run_for_test(
-            &connection,
-            workspace_id,
-            0x8100,
-            exec_verified_no_reqs,
-            None,
-        )?;
-        insert_verification_run_for_test(
-            &connection,
-            workspace_id,
-            0x8200,
-            exec_verified_multi_reqs,
-            Some(goal_a),
-        )?;
+        let goal = seed_goal_and_provenance(&connection, workspace_id, activity_id, linked)?;
+        insert_verification_run_for_test(&connection, workspace_id, 0x8100, unlinked, None)?;
+        insert_verification_run_for_test(&connection, workspace_id, 0x8200, linked, Some(goal))?;
 
-        let inv = inventory(
-            &connection,
-            workspace_id,
-            selection,
-            ExecutionListLimit::new(3)?,
-        )?;
-        assert!(inv.has_more());
-        assert_eq!(inv.entries().len(), 3);
-        assert_eq!(inv.entries()[0].header().id(), exec_verified_multi_reqs);
-        assert_eq!(inv.entries()[1].header().id(), exec_verified_no_reqs);
-        assert_eq!(inv.entries()[2].header().id(), exec_plain);
-
-        for entry in inv.entries() {
-            let single = read(
+        for (id, requirements) in [(plain, None), (unlinked, Some(0)), (linked, Some(2))] {
+            let evidence = read(
                 &connection,
                 workspace_id,
-                selection,
-                entry.header().id(),
-                ExecutionOutputCursor::initial(entry.header().id()),
+                ExecutionObservationSelection::new(activity_id, None),
+                id,
+                ExecutionOutputCursor::initial(id),
                 forge_domain::MIN_EXECUTION_OUTPUT_READ_BYTES,
                 1,
             )?;
-            assert_eq!(entry, single.record());
+            assert_eq!(
+                evidence
+                    .record()
+                    .verification()
+                    .map(|verification| verification.requirements().len()),
+                requirements
+            );
         }
-        assert_eq!(
-            inv.entries()[0]
-                .verification()
-                .ok_or("missing verification")?
-                .requirements()
-                .len(),
-            2
-        );
-        assert!(
-            inv.entries()[1]
-                .verification()
-                .ok_or("missing verification")?
-                .requirements()
-                .is_empty()
-        );
-        assert!(inv.entries()[2].verification().is_none());
         Ok(())
     }
 }

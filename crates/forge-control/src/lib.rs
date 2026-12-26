@@ -15,15 +15,10 @@ mod agent_coordination;
 mod agent_dag;
 mod agent_operations_migration;
 mod agent_session;
-mod approval;
-mod approval_cleanup;
-mod approval_coordinator;
-mod approval_expiry;
 mod binding_activation;
 mod binding_reference;
 mod binding_registration;
 mod binding_rejection;
-mod command;
 mod coordinator;
 mod dag;
 mod dag_node_candidate;
@@ -33,15 +28,11 @@ mod dag_run;
 mod diff;
 mod doctor;
 mod error;
-mod execution;
-mod execution_coordinator;
-mod execution_journal;
 mod filesystem;
 mod goal;
 mod goal_mutation;
 mod queue;
 mod recovery;
-mod retention;
 mod service;
 mod worker;
 mod workspace_inventory;
@@ -68,8 +59,8 @@ pub use workspace_removal::{
 pub use activity_observation::{ActivityReadRequest, ActivityReadSnapshot};
 pub use activity_successor::ActivitySuccessorCreateRequest;
 pub use agent::{
-    AgentContextRequest, AgentExecutionAuthorityRequest, AgentFocusRequest, AgentListRequest,
-    AgentWorkUpdateRequest, MAX_AGENT_PROJECTION_RESULTS,
+    AgentContextRequest, AgentFocusRequest, AgentListRequest, AgentWorkUpdateRequest,
+    MAX_AGENT_PROJECTION_RESULTS,
 };
 pub use agent_assignment::{
     AgentAssignmentGetRequest, AgentAssignmentListRequest, AgentAssignmentMutation,
@@ -88,17 +79,6 @@ pub use agent_session::{
     AgentSessionAuthority, AgentSessionAuthorityFailure, AgentSessionProofRequest,
     AgentSessionResolveRequest,
 };
-pub use approval::ExecutionAdmissionEnvelope;
-pub use approval::{
-    ApprovalActivityScope, ApprovalCreateRequest, ApprovalDecisionRequest,
-    ApprovalGrantConsumeRequest, ApprovalGrantConsumeResult, ApprovalOnceRequest,
-    ExecutionAdmissionOrigin,
-};
-pub use approval_coordinator::{
-    ApprovalSubmission, ApprovalSubmissionStatus, ForgeApprovalCoordinator,
-    ForgeApprovalCoordinatorClient, ForgeApprovalCoordinatorError,
-    ForgeApprovalCoordinatorShutdown, PendingApprovalProjection, SubmitExecutionForApproval,
-};
 pub use binding_activation::{
     AgentBindingActivateRequest, AgentBindingActivationReadRequest,
     AgentOperationsDelegationReadRequest, AgentOperationsDelegationRequest,
@@ -112,11 +92,6 @@ pub use binding_reference::{
 };
 pub use binding_registration::{AgentBindingReservationReadRequest, AgentBindingReserveRequest};
 pub use binding_rejection::{AgentBindingRejectRequest, AgentBindingRejectionReadRequest};
-pub use command::{
-    DiscoveredProjectCommand, MAX_PROJECT_COMMAND_ID_BYTES, ProjectCommandId,
-    ProjectCommandIdError, ProjectCommandListRequest, ProjectCommandListResult,
-    ResolvedProjectCommandExecution,
-};
 pub use coordinator::{
     CoordinatorActorRequest, CoordinatorClaimRequest, CoordinatorGetRequest,
     CoordinatorTransferRequest,
@@ -125,10 +100,7 @@ pub use dag::{
     DagNodeCompleteRequest, DagNodeCompletionReceiptGetRequest, DagNodeCompletionReceiptSnapshot,
     DagNodeReceiptHeader, DagNodeStartRequest, DagNodeUpdateRequest, DagSettleRequest,
 };
-pub use dag_node_candidate::{
-    DagNodeAcceptanceSnapshot, DagNodeCandidateLookup, DagNodeSealCandidateRequest,
-    SealedDagNodeCandidate, SealedDagNodeCandidateInput,
-};
+pub use dag_node_candidate::{DagNodeAcceptanceSnapshot, DagNodeSealCandidateRequest};
 pub use dag_node_receipt_refs::{
     DagNodeCompletionReceiptRefsListCurrentRequest, DagNodeCompletionReceiptRefsListCurrentSnapshot,
 };
@@ -145,27 +117,8 @@ pub use error::{
     ControlError, ControlErrorCategory, ControlErrorCode, ControlErrorDetails, ControlErrorView,
     ControlOperationOutcome, ControlRecoveryAction,
 };
-pub use execution_coordinator::{
-    ApprovedAgentExecutionRequest, ExecutionStartDisposition, ExecutionStartResult,
-    ExecutionWaitHandle, ExecutionWaitParameters, ExecutionWaitResult, ExecutionWaiterId,
-    ForgeExecutionCoordinator, ForgeExecutionCoordinatorClient, ForgeExecutionCoordinatorError,
-    ForgeExecutionCoordinatorShutdown, JournalFailure, JournalFailureStage,
-    JournalPersistenceFailure, RustCiRuntimeMode,
-};
-pub use filesystem::FileActivityScope;
 pub use forge_domain::{ProjectCommandCatalogFingerprint, ProjectCommandClass};
-pub use forge_execution::{
-    RUST_CI_PINNED_VERSION, RustCiDiscoveryInput, RustCiHostArchitecture, RustCiToolchainCapability,
-};
-pub use forge_wire::{RUST_CI_SANDBOX_MARKER_ENV, RUST_CI_SANDBOX_MARKER_VALUE};
 
-const _: () = {
-    assert!(
-        RUST_CI_SANDBOX_MARKER_ENV.len() == forge_execution::RUST_CI_SANDBOX_MARKER_ENV.len()
-            && RUST_CI_SANDBOX_MARKER_VALUE.len()
-                == forge_execution::RUST_CI_SANDBOX_MARKER_VALUE.len()
-    );
-};
 pub use forge_persistence::DagRunSettledOutboxEntry;
 pub use forge_workspace::{
     CanonicalVerificationError, CanonicalVerificationWorktree, DagRunCandidateAdmissionReceipt,
@@ -183,11 +136,6 @@ pub use goal::{
 };
 pub use recovery::{
     RecoveryMaintenanceOutcome, RecoveryMaintenanceReport, RecoveryMaintenanceRequest,
-};
-pub use retention::{
-    DeleteOrphanDiffArtifactRequest, DeleteOrphanDiffArtifactResult, DiffArtifactDiagnosticEntry,
-    DiffArtifactDoctorRequest, DiffArtifactDoctorResult, DiffArtifactOwnershipStatus,
-    DiffPurgeRequest, DiffPurgeResult,
 };
 pub use service::{
     ActivityBootstrap, ActivityBootstrapStatus, ActivityLeaseOperation, ActivityOperation,
@@ -218,17 +166,16 @@ impl ForgeControl {
 
 pub use forge_domain::{
     ActivityId, ActivityLeaseProjection, ActivityLeaseRevision, ActivityLiveness,
-    ActivityProjection, ActivityState, AuthorizedExecutionRead, ChangeSetId, ChangeSetState,
-    ClaimRecoveryLease, DiffArtifactHealth, DiffEvidenceState, DiffId, DiffListLimit,
-    DiffPayloadProjection, ExecutionAgentProvenance, ExecutionCommandId, ExecutionCommandIdError,
-    ExecutionOutputChunk, ExecutionOutputCursor, ExecutionOutputEvent, ExecutionOutputEventKey,
-    ExecutionOutputGap, ExecutionOutputGapCause, ExecutionOutputGapError, ExecutionOutputGapParts,
-    ExecutionOutputRead, ExecutionOutputSequence, ExecutionOutputSequenceError,
-    ExecutionOutputStream, FileContentHash, FileMutationId, FilePathState, LocationId,
-    LocationRevision, RecoveryLeaseDurationMillis, RecoveryLeaseEpoch, RecoveryLeaseRevision,
-    RecoveryMaintenanceLease, RegisteredActivity, RegisteredDiffEvidence, RegisteredExecution,
-    RegisteredGoal, ReleaseRecoveryLease, RuntimeInstanceId, TimestampMillis, WorkspaceId,
-    WorkspaceRelativePath, WorkspaceRevision,
+    ActivityProjection, ActivityState, ChangeSetId, ChangeSetState, ClaimRecoveryLease,
+    DiffArtifactHealth, DiffEvidenceState, DiffId, DiffListLimit, DiffPayloadProjection,
+    ExecutionAgentProvenance, ExecutionCommandId, ExecutionCommandIdError, ExecutionOutputChunk,
+    ExecutionOutputCursor, ExecutionOutputEvent, ExecutionOutputEventKey, ExecutionOutputGap,
+    ExecutionOutputGapCause, ExecutionOutputGapError, ExecutionOutputGapParts, ExecutionOutputRead,
+    ExecutionOutputSequence, ExecutionOutputSequenceError, ExecutionOutputStream, FileContentHash,
+    FileMutationId, FilePathState, LocationId, LocationRevision, RecoveryLeaseDurationMillis,
+    RecoveryLeaseEpoch, RecoveryLeaseRevision, RecoveryMaintenanceLease, RegisteredActivity,
+    RegisteredDiffEvidence, RegisteredExecution, RegisteredGoal, ReleaseRecoveryLease,
+    RuntimeInstanceId, TimestampMillis, WorkspaceId, WorkspaceRelativePath, WorkspaceRevision,
 };
 pub use forge_workspace::{WorkspaceCandidateKind, WorkspaceLocator};
 

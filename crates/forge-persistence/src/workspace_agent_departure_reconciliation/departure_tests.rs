@@ -93,7 +93,7 @@ fn count(connection: &Connection, query: &str) -> TestResult<i64> {
 /// The durable delegation for the fixture Workspace; every reconciliation call
 /// re-resolves it from the store exactly like the production control path.
 fn delegation_of(
-    store: &mut WorkspaceStore,
+    store: &WorkspaceStore,
     fixture: &Fixture,
 ) -> TestResult<crate::AgentOperationsDelegation> {
     store
@@ -423,7 +423,7 @@ fn current_coordinator_cannot_reconcile_a_plain_detach() -> TestResult {
         timestamp(99)?,
     )?;
     let request = detach_request(&agent, 0xE790, 30)?;
-    let delegation = delegation_of(&mut store, &fixture)?;
+    let delegation = delegation_of(&store, &fixture)?;
     let error = store
         .reconcile_agent_departure(&delegation, &request, timestamp(99)?)
         .err()
@@ -758,7 +758,7 @@ fn departure_reconciliation_survives_v38_to_v39_upgrade() -> TestResult {
     let mut store = reopen(&fixture)?;
     let delegation = delegate_workspace(&mut store, 0xE820, 20)?;
     let agent = delegated_agent(&fixture, &mut store, &delegation, 0xE830, "upgrade-worker")?;
-    let delegation = delegation_of(&mut store, &fixture)?;
+    let delegation = delegation_of(&store, &fixture)?;
     drop(store);
 
     let conn = connection(&fixture)?;

@@ -144,7 +144,7 @@ pub(super) fn prepare_database(
 }
 
 pub(super) fn prepare_database_current_only(
-    connection: &mut Connection,
+    connection: &Connection,
     busy_timeout: Duration,
 ) -> Result<(), WorkspaceStoreError> {
     match inspect_database(connection)? {
@@ -609,8 +609,6 @@ pub(super) enum WorkspaceSchemaShape {
     Legacy { version: i64 },
     Current,
 }
-
-impl WorkspaceSchemaShape {}
 
 pub(super) fn read_only_schema_shape(
     ownership: DatabaseOwnership,

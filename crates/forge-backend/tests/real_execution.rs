@@ -1,7 +1,7 @@
-//! Real backend listener proof for the analyzed-shell execution path.
+//! Real backend listener proof.
 //!
 //! This test deliberately composes Forge control, native Agent activation,
-//! the execution coordinator, the backend bridge, and a loopback HTTP client.
+//! the backend bridge, and a loopback HTTP client.
 //! The Forge control client is the native session/agent authority for this
 //! composition.
 
@@ -9,12 +9,8 @@
 mod activity_leases;
 #[path = "real_execution/activity_projection.rs"]
 mod activity_projection;
-#[path = "real_execution/admitted_journal.rs"]
-mod admitted_journal;
 #[path = "real_execution/api_lifecycle_reads.rs"]
 mod api_lifecycle_reads;
-#[path = "real_execution/approval_pending.rs"]
-mod approval_pending;
 #[path = "real_execution/binding_lifecycle.rs"]
 mod binding_lifecycle;
 #[path = "real_execution/dag_node_receipt.rs"]
@@ -35,13 +31,8 @@ mod planning_writes;
 mod readback_enrichment;
 #[path = "real_execution/registry_ops.rs"]
 mod registry_ops;
-#[path = "real_execution/research_package.rs"]
-mod research_package;
 #[path = "real_execution/standalone.rs"]
-pub(crate) mod standalone;
-pub(crate) use standalone::native_rust_ci::{
-    restore_fixture_verification_directories, start_package_backend,
-};
+mod standalone;
 #[path = "real_execution/workspace_registration.rs"]
 mod workspace_registration;
 
@@ -54,12 +45,10 @@ use forge_backend::config::BackendConfig;
 use forge_backend::http::{assemble, serve};
 use forge_control::{
     ActivityLeaseClient, AgentBindingActivateRequest, AgentBindingReserveRequest,
-    AgentDagPlanCommitRequest, AgentExecutionAuthorityRequest, AgentFocusRequest, AgentListRequest,
-    AgentOperationsDelegationReadRequest, AgentOperationsDelegationRequest, ApprovalActivityScope,
-    ApprovalOnceRequest, ApprovalSubmissionStatus, ApprovedAgentExecutionRequest,
-    CoordinatorClaimRequest, DagNodeStartRequest, ExecutionAdmissionEnvelope,
-    ForgeApprovalCoordinator, ForgeControl, ForgeControlClient, ForgeControlWorker,
-    ForgeExecutionCoordinator, ResolvedWorkspaceScope, SubmitExecutionForApproval,
+    AgentDagPlanCommitRequest, AgentFocusRequest, AgentListRequest,
+    AgentOperationsDelegationReadRequest, AgentOperationsDelegationRequest,
+    CoordinatorClaimRequest, DagNodeStartRequest, ForgeControl, ForgeControlClient,
+    ForgeControlWorker, ResolvedWorkspaceScope,
 };
 use forge_domain::{
     ActivityCoordinatorActor, ActivityId, AgentDagDraft, AgentDagPlanRequest,
@@ -68,12 +57,10 @@ use forge_domain::{
     AgentSessionOpenRequestId, AgentTransportKind, AgentWorkUpdateId, AgentWorkUpdateSequence,
     AuthenticatedPrincipal, DagAcceptanceCriterion, DagNodeDefinition, DagNodeId, DagNodeObjective,
     DagNodeOrdinal, DagNodeTitle, DagRevision, DagRevisionId, DagRevisionNumber,
-    ExecutionAdmissionActor, ExecutionAdmissionGrant, ExecutionAdmissionRequest,
-    ExecutionAdmissionScope, ExecutionCommandId, ExecutionGrant, ExecutionGrantId, ExecutionId,
-    ExecutionRequest, ForgeBackendId, GoalAttribution, GoalContract, GoalId, GoalNodeAttribution,
+    ExecutionCommandId, ExecutionId, GoalAttribution, GoalContract, GoalId, GoalNodeAttribution,
     GoalObjective, GoalStatement, LocationId, LocationRevision, OpenAgentSession,
-    OrchestrationIssuerId, ProjectCommandEvidence, RegisteredApprovalRequest, RegisteredDagNode,
-    RegisteredGoal, RuntimeInstanceId, TimestampMillis, WorkspaceId, WorkspaceRoot,
+    RegisteredDagNode, RegisteredGoal, RuntimeInstanceId, TimestampMillis, WorkspaceId,
+    WorkspaceRoot,
 };
 use forge_persistence::{
     AgentBindingActivationRequest, AgentBindingReservationRequest, AgentOperationsFreezeRequest,
@@ -105,8 +92,6 @@ struct Fixture {
     worker: ForgeControlWorker,
     activity_leases: ActivityLeaseClient,
     lease_worker: ForgeControlWorker,
-    execution: ForgeExecutionCoordinator,
-    approval: ForgeApprovalCoordinator,
 }
 
 impl Fixture {
@@ -115,12 +100,8 @@ impl Fixture {
             root,
             mut worker,
             mut lease_worker,
-            mut execution,
-            mut approval,
             ..
         } = self;
-        let _approval_report = approval.shutdown()?;
-        let _report = execution.shutdown()?;
         worker.shutdown()?;
         lease_worker.shutdown()?;
         fs::remove_dir_all(root)?;
@@ -292,14 +273,6 @@ fn prepare_fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     )?;
     let (attribution, agent_revision) =
         prepare_work_focus(&client, &scope, activity_id, session_id, agent_id, now)?;
-    let execution = stage(
-        ForgeExecutionCoordinator::start(client.clone(), 2),
-        "execution_coordinator_start",
-    )?;
-    let approval = stage(
-        ForgeApprovalCoordinator::start(client.clone(), execution.client()),
-        "approval_coordinator_start",
-    )?;
     let (activity_leases, lease_worker) =
         ForgeControlWorker::start_activity_lease(ForgeControl::for_test(
             GlobalRegistry::open_existing(root.join("registry.sqlite3"))?,
@@ -318,26 +291,20 @@ fn prepare_fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
         worker,
         activity_leases,
         lease_worker,
-        execution,
-        approval,
     })
 }
 
 fn assemble_fixture(
     config: BackendConfig,
     fixture: &Fixture,
-    product_cache_root: &Path,
     destination_id: Uuid,
 ) -> Result<forge_backend::AppState, Box<dyn std::error::Error>> {
     Ok(assemble(
         config,
         forge_backend::http::BackendClients {
             control: &fixture.client,
-            execution: &fixture.execution.client(),
-            approval: &fixture.approval.client(),
             activity_leases: &fixture.activity_leases,
             runtime_instance_id: fixture.runtime_instance_id.into_uuid(),
-            product_cache_root,
             destination_id,
         },
     )?)
@@ -602,138 +569,6 @@ fn prepare_work_focus(
     Ok((attribution, focused.revision()))
 }
 
-/// Submit one project command and approve it once, as `approval.approve_once` does.
-fn approve_project_command(
-    fixture: &Fixture,
-    request: ExecutionRequest,
-    evidence: ProjectCommandEvidence,
-    authority: AgentExecutionAuthorityRequest,
-) -> Result<(RegisteredApprovalRequest, ExecutionGrant), Box<dyn std::error::Error>> {
-    let attribution = authority.attribution;
-    let submission = fixture.approval.client().submit_execution(
-        SubmitExecutionForApproval::project_command(
-            fixture.scope.clone(),
-            fixture.activity_id,
-            fixture.runtime_instance_id,
-            request,
-            evidence,
-            authority,
-        )?
-        .with_goal_node(attribution),
-    )?;
-    assert_eq!(submission.status(), ApprovalSubmissionStatus::Pending);
-    let (pending, _) = fixture
-        .client
-        .approval_get(fixture.scope.clone(), submission.approval_id())?
-        .ok_or("project approval row missing")?;
-    let now = timestamp_now()?;
-    let (_, grant) = fixture.client.approve_once(ApprovalOnceRequest {
-        scope: fixture.scope.clone(),
-        approval_id: pending.id(),
-        expected_revision: pending.revision(),
-        grant_id: ExecutionGrantId::from_uuid(Uuid::now_v7()),
-        observed_at: now,
-        grant_expires_at: add_millis(now, 60_000)?,
-    })?;
-    Ok((pending, grant))
-}
-
-/// Approve one project command and start it with an Orchestration admission
-/// envelope, as `execution.begin` does.
-fn start_project_command(
-    fixture: &Fixture,
-    request: ExecutionRequest,
-    evidence: ProjectCommandEvidence,
-    authority: AgentExecutionAuthorityRequest,
-) -> Result<ExecutionId, Box<dyn std::error::Error>> {
-    let (pending, grant) =
-        approve_project_command(fixture, request.clone(), evidence, authority.clone())?;
-    let backend_id = ForgeBackendId::from_uuid(BACKEND_ID);
-    let issuer = OrchestrationIssuerId::from_uuid(ISSUER_ID);
-    let issued_at = timestamp_now()?;
-    let admission = ExecutionAdmissionRequest::new(
-        ExecutionAdmissionScope::new(
-            backend_id,
-            fixture.scope.workspace_id(),
-            fixture.scope.workspace_revision(),
-        ),
-        fixture.activity_id,
-        authority.attribution,
-        ExecutionAdmissionActor::new(
-            authority.agent_id,
-            authority.expected_revision,
-            authority.session_id,
-        ),
-        request.id(),
-        pending.request().request_digest(),
-    );
-    let started = fixture.approval.client().start_approved_agent_execution(
-        ApprovedAgentExecutionRequest {
-            scope: fixture.scope.clone(),
-            activity: ApprovalActivityScope {
-                activity_id: fixture.activity_id,
-                runtime_instance_id: fixture.runtime_instance_id,
-                observed_at: issued_at,
-            },
-            grant_id: grant.id(),
-            expected_grant_revision: grant.revision(),
-            request,
-            agent_authority: authority,
-            project_command: evidence,
-            admission_envelope: ExecutionAdmissionEnvelope {
-                backend_id,
-                issuer,
-                grant: ExecutionAdmissionGrant::new(
-                    issuer,
-                    admission,
-                    issued_at,
-                    grant.expires_at(),
-                )?,
-            },
-        },
-    )?;
-    Ok(started.id())
-}
-
-fn authority_json(
-    fixture: &Fixture,
-    execution_id: ExecutionId,
-    command_id: &ExecutionCommandId,
-    observed_at: TimestampMillis,
-) -> Value {
-    let locator = fixture.scope.locator();
-    json!({
-        "scope": {
-            "workspace_id": fixture.scope.workspace_id().into_uuid(),
-            "workspace_revision": fixture.scope.workspace_revision().get(),
-            "locator": {
-                "location_id": locator.location_id().into_uuid(),
-                "expected_revision": locator.expected_revision().get(),
-                "relative_root": locator.relative_root().to_string_lossy(),
-            }
-        },
-        "activity": {
-            "activity_id": fixture.activity_id.into_uuid(),
-            "runtime_instance_id": fixture.runtime_instance_id.into_uuid(),
-            "observed_at_ms": observed_at.get(),
-        },
-        "actor": {
-            "session_id": fixture.session_id.into_uuid(),
-            "principal": { "kind": "trusted_stdio" },
-            "workspace_id": fixture.scope.workspace_id().into_uuid(),
-            "agent_id": fixture.agent_id.into_uuid(),
-            "expected_revision": fixture.agent_revision.get(),
-        },
-        "goal_id": fixture.attribution.goal_id().into_uuid(),
-        "expected_goal_revision": fixture.attribution.expected_goal_revision().get(),
-        "expected_dag_revision": fixture.attribution.dag_revision().get(),
-        "node_id": fixture.attribution.node_id().into_uuid(),
-        "expected_node_revision": fixture.attribution.expected_node_revision().get(),
-        "command_id": command_id.as_str(),
-        "execution_id": execution_id.into_uuid(),
-    })
-}
-
 fn envelope(op: &str, payload: &Value) -> String {
     json!({
         "forge_api": 1,
@@ -809,9 +644,8 @@ async fn read_response_bounded(
 async fn real_http_plan_source_and_mutation_readback() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = prepare_fixture()?;
     let config = backend_config()?;
-    let product_cache_root = fixture.root.join("product-cache");
     let destination_id = delegated_destination_id(&fixture)?;
-    let state = assemble_fixture(config, &fixture, &product_cache_root, destination_id)?;
+    let state = assemble_fixture(config, &fixture, destination_id)?;
     let address = serve(state.clone()).await?;
     assert_http_plan_reads(address, &fixture).await?;
     let diff_id =
