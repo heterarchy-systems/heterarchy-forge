@@ -10,12 +10,11 @@ forge-domain = { path = "../forge-domain" }
 forge-persistence = { path = "../forge-persistence" }
 forge-wire = { path = "../forge-wire" }
 forge-workspace = { path = "../forge-workspace" }
-heterarchy-orchestration-policy.workspace = true
 thiserror.workspace = true
-uuid.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

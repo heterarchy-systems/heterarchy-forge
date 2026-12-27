@@ -20,7 +20,6 @@ pub enum ControlErrorCode {
     WorkspaceNotRegistered,
     PersistenceFailure,
     OutcomeUnknown,
-    CapacityExceeded,
     WorkerClosed,
     WorkerShuttingDown,
     Internal,
@@ -42,7 +41,6 @@ impl ControlErrorCode {
             Self::WorkspaceNotRegistered => "CONTROL_WORKSPACE_NOT_REGISTERED",
             Self::PersistenceFailure => "CONTROL_PERSISTENCE_FAILURE",
             Self::OutcomeUnknown => "CONTROL_OUTCOME_UNKNOWN",
-            Self::CapacityExceeded => "CONTROL_CAPACITY_EXCEEDED",
             Self::WorkerClosed => "CONTROL_WORKER_CLOSED",
             Self::WorkerShuttingDown => "CONTROL_WORKER_SHUTTING_DOWN",
             Self::Internal => "CONTROL_INTERNAL",
@@ -65,7 +63,6 @@ impl ControlErrorCode {
             Self::WorkspaceNotRegistered => "the Workspace is not registered",
             Self::PersistenceFailure => "durable persistence failed",
             Self::OutcomeUnknown => "the outcome is unknown; the change may have committed",
-            Self::CapacityExceeded => "the control queue is at capacity",
             Self::WorkerClosed => "the control worker is closed",
             Self::WorkerShuttingDown => "the control worker is shutting down",
             Self::Internal => "the control service encountered an internal failure",
@@ -79,7 +76,6 @@ pub enum ControlErrorCategory {
     InputValidation,
     WorkspaceState,
     RevisionConflict,
-    Capacity,
     RuntimeAvailability,
     RecoveryRequired,
     Internal,
@@ -91,7 +87,6 @@ impl ControlErrorCategory {
             Self::InputValidation => "input_validation",
             Self::WorkspaceState => "workspace_state",
             Self::RevisionConflict => "revision_conflict",
-            Self::Capacity => "capacity",
             Self::RuntimeAvailability => "runtime_availability",
             Self::RecoveryRequired => "recovery_required",
             Self::Internal => "internal",
@@ -132,7 +127,6 @@ impl ControlErrorCode {
             | Self::WorkspaceSchemaTooNew
             | Self::WorkspaceNotRegistered => ControlErrorCategory::WorkspaceState,
             Self::LocationRevisionConflict => ControlErrorCategory::RevisionConflict,
-            Self::CapacityExceeded => ControlErrorCategory::Capacity,
             Self::WorkerClosed | Self::WorkerShuttingDown => {
                 ControlErrorCategory::RuntimeAvailability
             }
@@ -159,7 +153,6 @@ impl ControlErrorCode {
             | Self::PersistenceFailure => ControlRecoveryAction::InspectWorkspace,
             // None of these prove that the operation had no effect.
             Self::OutcomeUnknown
-            | Self::CapacityExceeded
             | Self::WorkerClosed
             | Self::WorkerShuttingDown
             | Self::Internal => ControlRecoveryAction::ReadBack,

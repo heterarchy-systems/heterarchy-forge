@@ -13,15 +13,13 @@ ENV CARGO_TARGET_DIR=/build/target
 ENV TMPDIR=/build/tmp
 RUN mkdir -p "$TMPDIR"
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
-COPY vendor ./vendor
 COPY xtask ./xtask
 COPY crates ./crates
 # Workspace registration writes and checks real Git excludes.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git procps \
     && rm -rf /var/lib/apt/lists/*
-# The vendored policy crate resolves through [patch.crates-io] and must stay
-# in the build context; `--locked` proves the build reproduces Cargo.lock.
+# `--locked` proves the build reproduces Cargo.lock.
 RUN cargo build --locked --release -p forge-backend
 RUN cargo test --locked -p forge-backend --test real_execution
 

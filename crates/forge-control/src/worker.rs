@@ -1,12 +1,10 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use forge_domain::TimestampMillis;
-use heterarchy_orchestration_policy::TimestampMicros;
 
-use crate::queue::{QueueDequeue, QueueMailbox, QueueRuntimeError};
+use crate::queue::QueueMailbox;
 use crate::service::ForgeControl;
 use crate::{ControlError, ControlErrorCode};
 
@@ -19,33 +17,28 @@ pub use requests::{ControlClientError, ControlWorkerError};
 
 const WORKER_THREAD_NAME: &str = "heterarchy-forge-control";
 
-/// Owner of one control service thread and its bounded queue.
+/// Owner of one control service thread and its queue.
 #[derive(Debug)]
 pub struct ForgeControlWorker {
-    queue: QueueMailbox<ForgeControlRequest>,
-    accepting: Arc<AtomicBool>,
-    join: Option<JoinHandle<Result<(), QueueRuntimeError>>>,
+    queue: Arc<QueueMailbox<ForgeControlRequest>>,
+    join: Option<JoinHandle<()>>,
 }
 
 impl ForgeControlWorker {
-    /// Start a single-owner worker with a bounded queue.
+    /// Start the single worker that owns the control service.
     pub fn start(
         mut control: ForgeControl,
     ) -> Result<(ForgeControlClient, Self), ControlWorkerError> {
-        let queue = QueueMailbox::new();
-        let accepting = Arc::new(AtomicBool::new(true));
-        let worker_accepting = Arc::clone(&accepting);
-        let worker_queue = queue.clone();
+        let queue = Arc::new(QueueMailbox::new());
+        let worker_queue = Arc::clone(&queue);
         let join = thread::Builder::new()
             .name(WORKER_THREAD_NAME.to_owned())
-            .spawn(move || run_worker(&mut control, &worker_queue, &worker_accepting))
+            .spawn(move || run_worker(&worker_queue, |request| dispatch(&mut control, request)))
             .map_err(|_| ControlWorkerError::WorkerClosed)?;
-        let client = ForgeControlClient::new(queue.clone(), Arc::clone(&accepting));
         Ok((
-            client,
+            ForgeControlClient::new(Arc::clone(&queue)),
             Self {
                 queue,
-                accepting,
                 join: Some(join),
             },
         ))
@@ -53,17 +46,11 @@ impl ForgeControlWorker {
 
     /// Stop admission, reject queued work, and join the owned thread.
     pub fn shutdown(&mut self) -> Result<(), ControlWorkerError> {
-        self.accepting.store(false, Ordering::Release);
         let Some(join) = self.join.take() else {
             return Err(ControlWorkerError::AlreadyShutdown);
         };
-        // The worker reports a poisoned queue through its own result.
-        let _ = self.queue.close();
-        match join.join() {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => Err(ControlWorkerError::WorkerClosed),
-            Err(_) => Err(ControlWorkerError::JoinFailed),
-        }
+        close_and_reject(&self.queue);
+        join.join().map_err(|_| ControlWorkerError::JoinFailed)
     }
 }
 
@@ -74,40 +61,31 @@ impl Drop for ForgeControlWorker {
     }
 }
 
-/// Rejects admitted requests however the worker thread ends. Clients share
-/// the mailbox, so a worker that stops on an error or a panic would otherwise
-/// leave them waiting for replies that never arrive.
-struct WorkerExit<'a> {
-    queue: &'a QueueMailbox<ForgeControlRequest>,
-    accepting: &'a AtomicBool,
+fn close_and_reject(queue: &QueueMailbox<ForgeControlRequest>) {
+    for request in queue.close() {
+        request.reject();
+    }
 }
+
+/// Rejects queued requests however the worker thread ends. Clients share the
+/// mailbox, so a worker that panics would otherwise leave them waiting for
+/// replies that never arrive.
+struct WorkerExit<'a>(&'a QueueMailbox<ForgeControlRequest>);
 
 impl Drop for WorkerExit<'_> {
     fn drop(&mut self) {
-        self.accepting.store(false, Ordering::Release);
-        for request in self.queue.close_and_take() {
-            request.reject();
-        }
+        close_and_reject(self.0);
     }
 }
 
 fn run_worker(
-    control: &mut ForgeControl,
     queue: &QueueMailbox<ForgeControlRequest>,
-    accepting: &AtomicBool,
-) -> Result<(), QueueRuntimeError> {
-    let _exit = WorkerExit { queue, accepting };
-    while accepting.load(Ordering::Acquire) {
-        match queue.wait_dequeue(queue_timestamp_micros())? {
-            QueueDequeue::Item { item } => {
-                dispatch(control, item);
-                queue.finish_dispatch()?;
-            }
-            QueueDequeue::Empty => {}
-            QueueDequeue::Closed => break,
-        }
+    mut serve: impl FnMut(ForgeControlRequest),
+) {
+    let _exit = WorkerExit(queue);
+    while let Some(request) = queue.next() {
+        serve(request);
     }
-    Ok(())
 }
 
 fn dispatch(control: &mut ForgeControl, request: ForgeControlRequest) {
@@ -169,13 +147,6 @@ fn runtime_timestamp_millis() -> Result<TimestampMillis, ControlError> {
         .map_err(|error| ControlError::with_source(ControlErrorCode::Internal, error))?;
     TimestampMillis::new(millis)
         .map_err(|error| ControlError::with_source(ControlErrorCode::Internal, error))
-}
-
-fn queue_timestamp_micros() -> TimestampMicros {
-    let micros = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_micros());
-    TimestampMicros(u64::try_from(micros).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

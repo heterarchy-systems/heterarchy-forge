@@ -1,34 +1,26 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use forge_domain::{LocationId, LocationRevision, RegisteredLocation, WorkspaceId};
 use forge_wire::{ResolvedWorkspaceScope, WorkspaceLocator};
 
-use super::queue_timestamp_micros;
 use super::requests::{ControlClientError, ForgeControlRequest, Response};
-use crate::queue::{QueueEnqueueError, QueueMailbox};
+use crate::queue::QueueMailbox;
 use crate::service::RegisterLocationRequest;
-use crate::{ControlError, ControlErrorCode};
 use crate::{
     WorkspaceInventory, WorkspaceRegistrationOutcome, WorkspaceRegistrationProbe,
     WorkspaceRegistrationRequest,
 };
 
-/// Cloneable bounded request handle. Clones share the queue and an admission
-/// flag, never mutable application state.
+/// Cloneable request handle. Every call blocks until its reply. Clones share
+/// the queue, never mutable application state.
 #[derive(Debug, Clone)]
 pub struct ForgeControlClient {
-    queue: QueueMailbox<ForgeControlRequest>,
-    accepting: Arc<AtomicBool>,
+    queue: Arc<QueueMailbox<ForgeControlRequest>>,
 }
 
 impl ForgeControlClient {
-    pub(super) const fn new(
-        queue: QueueMailbox<ForgeControlRequest>,
-        accepting: Arc<AtomicBool>,
-    ) -> Self {
-        Self { queue, accepting }
+    pub(super) const fn new(queue: Arc<QueueMailbox<ForgeControlRequest>>) -> Self {
+        Self { queue }
     }
 
     pub fn location_list(&self) -> Result<Vec<RegisteredLocation>, ControlClientError> {
@@ -111,32 +103,14 @@ impl ForgeControlClient {
         &self,
         build: impl FnOnce(Response<T>) -> ForgeControlRequest,
     ) -> Result<T, ControlClientError> {
-        if !self.accepting.load(Ordering::Acquire) {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        if !self.queue.push(build(sender)) {
             return Err(ControlClientError::WorkerShuttingDown);
         }
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let request = build(sender);
-        let class = request.service_class();
-        let attribution = request.attribution();
-        self.queue
-            .try_enqueue(attribution, class, request, queue_timestamp_micros())
-            .map_err(|error| map_queue_enqueue_error(&error))?;
         // An admitted request whose reply is lost has an unknown outcome.
         receiver
             .recv()
             .map_err(|_| ControlClientError::ResponseDropped)?
             .map_err(ControlClientError::Service)
-    }
-}
-
-fn map_queue_enqueue_error(error: &QueueEnqueueError) -> ControlClientError {
-    match error {
-        QueueEnqueueError::Rejected | QueueEnqueueError::PartitionLimit => {
-            ControlClientError::QueueFull
-        }
-        QueueEnqueueError::Policy => {
-            ControlClientError::Service(ControlError::new(ControlErrorCode::InvalidInput))
-        }
-        QueueEnqueueError::Closed | QueueEnqueueError::Poisoned => ControlClientError::WorkerClosed,
     }
 }

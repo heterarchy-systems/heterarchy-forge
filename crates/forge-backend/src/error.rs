@@ -175,7 +175,6 @@ impl ForgeError {
             ControlErrorCode::WorkspaceIdentityConflict => ErrorCode::WorkspaceIdentityConflict,
             ControlErrorCode::WorkspaceNotRegistered => ErrorCode::WorkspaceNotRegistered,
             ControlErrorCode::LocationRevisionConflict => ErrorCode::StaleRevision,
-            ControlErrorCode::CapacityExceeded => ErrorCode::CapacityExceeded,
             // The HTTP handler attaches the request's own readback identity.
             ControlErrorCode::OutcomeUnknown => return Self::unknown_outcome(None),
             // Every remaining control family lands on the unavailable bucket
@@ -191,20 +190,12 @@ impl ForgeError {
         )
     }
 
-    /// Map one bridge transport failure (queue/closed/dropped response).
+    /// Map one control transport failure (shutting down or dropped response).
     pub fn from_control_client_error(error: &ControlClientError) -> Self {
         match error {
-            ControlClientError::QueueFull => Self::capacity_exceeded("control worker queue"),
             ControlClientError::WorkerShuttingDown => Self::new(
                 ErrorCode::ForgeUnavailable,
                 ControlErrorCode::WorkerShuttingDown.summary(),
-                "runtime_availability",
-                false,
-                "reconnect",
-            ),
-            ControlClientError::WorkerClosed => Self::new(
-                ErrorCode::ForgeUnavailable,
-                ControlErrorCode::WorkerClosed.summary(),
                 "runtime_availability",
                 false,
                 "reconnect",

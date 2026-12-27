@@ -5,7 +5,6 @@
 
 mod doctor;
 mod package;
-mod policy_package;
 mod test_runner;
 mod workspace_root;
 
@@ -118,7 +117,6 @@ const REPO_AFFECTING_COMMANDS: &[&str] = &[
     "msrv",
     "persistence",
     "package",
-    "policy-package",
 ];
 
 fn main() {
@@ -161,14 +159,13 @@ fn run() -> Result<(), String> {
         "msrv" => msrv(&root),
         "persistence" => persistence(&root),
         "package" => package::run(&root),
-        "policy-package" => policy_package::run(&root, env::args().skip(2)),
         other => Err(format!("unknown command {other:?}")),
     }
 }
 
 fn print_usage() {
     println!(
-        "usage: cargo xtask <rules|harness|fmt|check|test|ci|doctor|deps|supply-chain|extended|perf|msrv|persistence|package|policy-package>"
+        "usage: cargo xtask <rules|harness|fmt|check|test|ci|doctor|deps|supply-chain|extended|perf|msrv|persistence|package>"
     );
 }
 
@@ -435,7 +432,6 @@ fn rules(root: &Path) -> Result<(), String> {
     let metadata = cargo_metadata(root)?;
     verify_manifest_lints(&metadata)?;
     verify_locked_metadata(&metadata)?;
-    policy_package::verify(root)?;
 
     println!("Heterarchy Forge Rust rules verification passed");
     Ok(())

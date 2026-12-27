@@ -2,9 +2,7 @@ use std::sync::mpsc::SyncSender;
 
 use forge_domain::{LocationId, LocationRevision, RegisteredLocation, WorkspaceId};
 use forge_wire::{ResolvedWorkspaceScope, WorkspaceLocator};
-use heterarchy_orchestration_policy::ServiceClass;
 
-use crate::queue::QueueAttribution;
 use crate::service::RegisterLocationRequest;
 use crate::{ControlError, ControlErrorCode};
 use crate::{
@@ -54,40 +52,6 @@ pub(super) enum ForgeControlRequest {
 }
 
 impl ForgeControlRequest {
-    /// Queue partition of the request, derived only from its own identity.
-    pub(super) const fn attribution(&self) -> QueueAttribution {
-        match self {
-            Self::LocationList { .. }
-            | Self::RegisterLocation { .. }
-            | Self::FindWorkspace { .. } => QueueAttribution::Global,
-            Self::LocationRemove { id, .. } => QueueAttribution::Location(*id),
-            Self::RegisterWorkspace { request, .. } => {
-                QueueAttribution::Location(request.locator().location_id())
-            }
-            Self::ProbeWorkspaceRegistration { locator, .. } => {
-                QueueAttribution::Location(locator.location_id())
-            }
-            Self::WorkspaceInventory { location_id, .. }
-            | Self::ResolveWorkspace { location_id, .. } => {
-                QueueAttribution::Location(*location_id)
-            }
-        }
-    }
-
-    /// Exhaustive, so a new request forces a queue-policy decision.
-    pub(super) const fn service_class(&self) -> ServiceClass {
-        match self {
-            Self::LocationRemove { .. } => ServiceClass::Work,
-            Self::LocationList { .. }
-            | Self::RegisterLocation { .. }
-            | Self::RegisterWorkspace { .. }
-            | Self::ProbeWorkspaceRegistration { .. }
-            | Self::WorkspaceInventory { .. }
-            | Self::FindWorkspace { .. }
-            | Self::ResolveWorkspace { .. } => ServiceClass::Interactive,
-        }
-    }
-
     /// Answer a request that was admitted but will not run.
     pub(super) fn reject(self) {
         match self {
@@ -109,11 +73,9 @@ fn send_shutting_down<T>(response: &Response<T>) {
     let _ = response.send(Err(ControlError::new(ControlErrorCode::WorkerShuttingDown)));
 }
 
-/// Client-side admission/response error for the bounded worker.
+/// Client-side admission/response error for the worker.
 #[derive(Debug)]
 pub enum ControlClientError {
-    QueueFull,
-    WorkerClosed,
     WorkerShuttingDown,
     ResponseDropped,
     Service(ControlError),
@@ -122,8 +84,7 @@ pub enum ControlClientError {
 impl ControlClientError {
     pub const fn code(&self) -> ControlErrorCode {
         match self {
-            Self::QueueFull => ControlErrorCode::CapacityExceeded,
-            Self::WorkerClosed | Self::ResponseDropped => ControlErrorCode::WorkerClosed,
+            Self::ResponseDropped => ControlErrorCode::WorkerClosed,
             Self::WorkerShuttingDown => ControlErrorCode::WorkerShuttingDown,
             Self::Service(error) => error.code(),
         }
@@ -140,10 +101,7 @@ impl std::error::Error for ControlClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Service(error) => Some(error),
-            Self::QueueFull
-            | Self::WorkerClosed
-            | Self::WorkerShuttingDown
-            | Self::ResponseDropped => None,
+            Self::WorkerShuttingDown | Self::ResponseDropped => None,
         }
     }
 }

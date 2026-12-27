@@ -1,6 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use forge_domain::{
     EstablishWorkspace, LocationId, LocationRevision, LocationState, RegisteredWorkspace,
@@ -210,6 +213,75 @@ fn worker_serves_until_joined_shutdown() -> Result<(), Box<dyn std::error::Error
         client.location_list(),
         Err(ControlClientError::WorkerShuttingDown)
     ));
+    fs::remove_dir_all(fixture.root)?;
+    Ok(())
+}
+
+#[test]
+fn shutdown_refuses_queued_work_and_still_answers_the_running_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut fixture = fixture("shutdown")?;
+    let queued_root = fixture.root.join("queued");
+    fs::create_dir(&queued_root)?;
+    let queued_id = LocationId::from_uuid(Uuid::now_v7());
+    fixture
+        .control
+        .register_location(super::RegisterLocationRequest {
+            id: queued_id,
+            name: "Queued Location".to_owned(),
+            selected_path: queued_root,
+            observed_at: timestamp(1)?,
+        })?;
+    let database = fixture.root.join("registry.sqlite3");
+    let writer = rusqlite::Connection::open(&database)?;
+    let (client, mut worker) = ForgeControlWorker::start(fixture.control)?;
+    let remove = |id| {
+        let client = client.clone();
+        thread::spawn(move || client.location_remove(id, LocationRevision::INITIAL))
+    };
+
+    // The running removal waits on this transaction.
+    writer.execute_batch("BEGIN IMMEDIATE")?;
+    let running = remove(fixture.location_id);
+    // Reads need no write lock: one that goes unanswered waits behind the removal.
+    loop {
+        let (done, answered) = mpsc::channel();
+        let reader = client.clone();
+        thread::spawn(move || {
+            let _ = reader.location_list();
+            let _ = done.send(());
+        });
+        if answered.recv_timeout(Duration::from_millis(100)).is_err() {
+            break;
+        }
+    }
+    let queued = remove(queued_id);
+    while !format!("{client:?}").contains("LocationRemove") {
+        thread::yield_now();
+    }
+
+    let shutdown = thread::spawn(move || worker.shutdown());
+    let refused = queued.join().map_err(|_| "queued caller panicked")?;
+    assert!(
+        matches!(
+            &refused,
+            Err(ControlClientError::Service(error))
+                if error.code() == ControlErrorCode::WorkerShuttingDown
+        ),
+        "{refused:?}"
+    );
+    writer.execute_batch("ROLLBACK")?;
+    let removed = running.join().map_err(|_| "running caller panicked")??;
+    assert_eq!(removed.state(), LocationState::Disabled);
+    shutdown.join().map_err(|_| "shutdown panicked")??;
+
+    let listed = ForgeControl::new(GlobalRegistry::open(database)?).location_list()?;
+    let untouched = listed
+        .iter()
+        .find(|location| location.id() == queued_id)
+        .ok_or("queued Location missing")?;
+    assert_eq!(untouched.state(), LocationState::Enabled);
+    assert_eq!(untouched.revision(), LocationRevision::INITIAL);
     fs::remove_dir_all(fixture.root)?;
     Ok(())
 }
