@@ -159,8 +159,6 @@ async fn deadline_or_disconnect_after_admission_still_commits_the_removal()
                     "location_id": id.into_uuid(),
                     "expected_revision": 1,
                     "mode": "list_only",
-                    "expected_root_fingerprint": null,
-                    "expected_state": null,
                 })
             );
         }

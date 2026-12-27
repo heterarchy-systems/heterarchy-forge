@@ -20,8 +20,6 @@ pub(super) const fn readback_hint(
         location_id: location_id.into_uuid(),
         expected_revision: expected_revision.get(),
         mode: LocationRemovalReadbackMode::ListOnly,
-        expected_root_fingerprint: None,
-        expected_state: None,
     }
 }
 
@@ -166,8 +164,6 @@ mod tests {
                     "location_id": LOCATION.into_uuid(),
                     "expected_revision": 1,
                     "mode": "list_only",
-                    "expected_root_fingerprint": null,
-                    "expected_state": null,
                 })
             );
         }

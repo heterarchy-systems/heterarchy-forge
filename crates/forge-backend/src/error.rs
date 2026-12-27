@@ -67,10 +67,6 @@ pub enum ReadbackHint {
         location_id: Uuid,
         expected_revision: i64,
         mode: LocationRemovalReadbackMode,
-        /// Always null: kept so the published hint shape does not change.
-        expected_root_fingerprint: Option<String>,
-        /// Always null: kept so the published hint shape does not change.
-        expected_state: Option<String>,
     },
     WorkspaceRegistration {
         locator: String,
