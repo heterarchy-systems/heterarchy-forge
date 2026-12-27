@@ -89,4 +89,4 @@ jobs:
             --verify-tag \
             --generate-notes \
             --title "Heterarchy Forge ${VERSION}" \
-            --notes "Headless backend release. Contains the locked release forge-backend binary and the operations guide. No GUI installer is produced; run the backend over loopback HTTP per OPERATIONS.md."
+            --notes "Headless backend release. Contains the locked release forge-backend binary. No GUI installer is produced; run the backend over loopback HTTP."

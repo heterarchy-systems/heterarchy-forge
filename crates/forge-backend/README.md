@@ -5,9 +5,6 @@ It registers project folders (Locations), registers the Workspaces inside them,
 lists both, and resolves a registered Workspace for its callers. It runs no
 commands and edits no project source.
 
-Running, configuring and packaging the binary is described in the
-[operations guide](../../docs/BACKEND_OPERATIONS.md).
-
 ## Private container image
 
 The private GHCR image is `ghcr.io/heterarchy-systems/heterarchy-forge`.

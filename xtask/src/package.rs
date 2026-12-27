@@ -2,8 +2,7 @@
 //!
 //! The retired macOS `.app`/`.pkg` desktop installer pipeline was removed with
 //! the GUI crates. The release artifact is now a bounded tarball of the locked
-//! release `forge-backend` binary plus the operations guide, with a recorded
-//! SHA-256 checksum.
+//! release `forge-backend` binary, with a recorded SHA-256 checksum.
 
 use std::env;
 use std::fs::{self, File};
@@ -16,8 +15,6 @@ use sha2::{Digest, Sha256};
 use toml::Value as TomlValue;
 
 const BACKEND_PACKAGE: &str = "forge-backend";
-const OPERATIONS_DOC: &str = "docs/BACKEND_OPERATIONS.md";
-const MAX_DOC_BYTES: u64 = 256 * 1024;
 
 pub(crate) fn run(root: &Path) -> Result<(), String> {
     let output_root = root.join("dist");
@@ -61,20 +58,6 @@ pub(crate) fn run(root: &Path) -> Result<(), String> {
         )
     })?;
     make_executable(&staged_binary)?;
-
-    let operations = root.join(OPERATIONS_DOC);
-    require_regular_nonempty_file(&operations, "backend operations guide")?;
-    let staged_operations = stage.join("OPERATIONS.md");
-    fs::copy(&operations, &staged_operations)
-        .map_err(|error| format!("cannot copy the operations guide into the package: {error}"))?;
-    let doc_length = fs::metadata(&staged_operations)
-        .map_err(|error| format!("cannot stat the packaged operations guide: {error}"))?
-        .len();
-    if doc_length > MAX_DOC_BYTES {
-        return Err(format!(
-            "packaged operations guide exceeds the {MAX_DOC_BYTES}-byte bound"
-        ));
-    }
 
     let archive = output_root.join(format!("{target}.tar.gz"));
     if archive.exists() {
@@ -132,18 +115,6 @@ fn make_executable(path: &Path) -> Result<(), String> {
     permissions.set_mode(permissions.mode() | 0o755);
     fs::set_permissions(path, permissions)
         .map_err(|error| format!("cannot mark the packaged backend binary executable: {error}"))
-}
-
-fn require_regular_nonempty_file(path: &Path, label: &str) -> Result<(), String> {
-    let metadata = fs::metadata(path)
-        .map_err(|error| format!("{label} {} is unavailable: {error}", path.display()))?;
-    if !metadata.is_file() {
-        return Err(format!("{label} {} is not a regular file", path.display()));
-    }
-    if metadata.len() == 0 {
-        return Err(format!("{label} {} is empty", path.display()));
-    }
-    Ok(())
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {

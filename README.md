@@ -40,8 +40,8 @@ Cargo workspace
 - One worker owns the registry; requests reach it through bounded queues, so
   slow work is refused instead of piling up.
 
-The [HTTP backend host](crates/forge-backend/README.md) lists the commands. The
-[operations guide](docs/BACKEND_OPERATIONS.md) covers configuration and running.
+The [HTTP backend host](crates/forge-backend/README.md) lists the commands;
+`docker/smoke/forge-backend.json` is a complete configuration example.
 
 ## Development
 
@@ -100,15 +100,14 @@ benchmark target and workload exist; that result is not a performance PASS.
 ### Local backend package
 
 `cargo xtask package` builds the locked release `forge-backend` binary and
-assembles a bounded tarball with the binary and the operations guide:
+assembles a tarball with the binary:
 
 ```text
 dist/forge-backend-v<version>-<os>-<arch>.tar.gz
 dist/forge-backend-v<version>-<os>-<arch>.tar.gz.sha256
 ```
 
-There is no installer and no GUI bundle; unpack the tarball and follow
-`OPERATIONS.md` inside it.
+There is no installer and no GUI bundle; unpack the tarball and run the binary.
 
 ### GitHub Releases
 
