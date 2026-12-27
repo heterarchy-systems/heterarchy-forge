@@ -18,7 +18,7 @@ use crate::root_fingerprint::{
 
 const STATE_DIRECTORY_NAME: &str = ".heterarchy-forge";
 const STATE_FORMAT_FILE_NAME: &str = "FORMAT";
-const STATE_SUBDIRECTORIES: [&str; 4] = ["diffs", "checkpoints", "artifacts", "recovery"];
+const STATE_SUBDIRECTORIES: [&str; 1] = ["recovery"];
 const STATE_FORMAT: &[u8] = b"heterarchy-forge-state-v1\n";
 const LOCAL_EXCLUDE_COMMENT: &[u8] = b"# Heterarchy Forge local runtime state\n";
 const LOCAL_EXCLUDE_STATE_SUFFIX: &[u8] = b".heterarchy-forge/";
@@ -1250,7 +1250,7 @@ mod tests {
 
     use super::{
         INITIALIZATION_LOCK_NAME, STATE_DIRECTORY_NAME, STATE_FORMAT, STATE_FORMAT_FILE_NAME,
-        STATE_SUBDIRECTORIES, StateLayoutError, WorkspaceStateLayout,
+        StateLayoutError, WorkspaceStateLayout,
     };
 
     #[test]
@@ -1263,9 +1263,17 @@ mod tests {
         let second = WorkspaceStateLayout::initialize(&root)?;
         assert_eq!(first, second);
         assert!(first.database_path().ends_with("state.sqlite3"));
-        for name in STATE_SUBDIRECTORIES {
-            assert!(first.state_root().join(name).is_dir());
+        assert!(first.state_root().join("recovery").is_dir());
+
+        // Older roots also hold these; `create_dir` shows that a new root does not.
+        let retired =
+            ["diffs", "checkpoints", "artifacts"].map(|name| first.state_root().join(name));
+        for path in &retired {
+            fs::create_dir(path)?;
         }
+        assert_eq!(WorkspaceStateLayout::initialize(&root)?, first);
+        assert!(WorkspaceStateLayout::inspect_existing(&root)?.is_some());
+        assert!(retired.iter().all(|path| path.is_dir()));
 
         fs::remove_dir_all(root)?;
         Ok(())
