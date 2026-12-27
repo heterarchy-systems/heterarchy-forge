@@ -295,7 +295,6 @@ mod tests {
         let submit = |command| submit_command(&queue, &shared, 1, command);
         let inflight = || shared.inflight.load(std::sync::atomic::Ordering::Acquire);
         let command = Command::WorkspaceResolve {
-            request_id: Uuid::from_u128(1),
             location_id: Uuid::from_u128(2),
             expected_revision: 1,
             relative_root: ".".to_owned(),

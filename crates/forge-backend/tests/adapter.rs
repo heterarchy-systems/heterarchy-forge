@@ -278,14 +278,14 @@ fn fake_executor(behavior: QueueBehavior) -> Arc<FakeExecutor> {
 impl CommandExecutor for FakeExecutor {
     fn submit(
         &self,
-        command: Command,
+        _: Command,
     ) -> Result<oneshot::Receiver<BridgeOutcome>, forge_backend::ForgeError> {
         self.submitted
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (reply, receiver) = oneshot::channel();
         match self.behavior {
             QueueBehavior::Complete => {
-                let _ = reply.send(Ok(serde_json::json!({ "echo": command.request_id() })));
+                let _ = reply.send(Ok(serde_json::json!({})));
             }
             QueueBehavior::Stall => self
                 .stalled

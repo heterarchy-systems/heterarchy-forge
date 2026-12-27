@@ -401,7 +401,7 @@ async fn commands(
             &ForgeError::invalid_input(format!("unsupported op {op}")),
         );
     };
-    let command = match parse_command(op_code, request_id, &envelope.payload) {
+    let command = match parse_command(op_code, &envelope.payload) {
         Ok(command) => command,
         Err(error) => return reject(Some(request_id), &error),
     };

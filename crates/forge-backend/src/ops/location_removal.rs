@@ -25,7 +25,7 @@ pub(super) const fn readback_hint(
     }
 }
 
-pub(super) fn parse(request_id: Uuid, payload: &Value) -> ParseResult {
+pub(super) fn parse(payload: &Value) -> ParseResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Body {
@@ -44,7 +44,6 @@ pub(super) fn parse(request_id: Uuid, payload: &Value) -> ParseResult {
         return Err(ForgeError::invalid_input("Location id must not be nil"));
     }
     Ok(Command::LocationRemove {
-        request_id,
         location_id: LocationId::from_uuid(body.location_id),
         expected_revision: super::decode_location_revision(body.expected_revision)?,
     })
@@ -124,7 +123,7 @@ mod tests {
             "expected_revision": 1,
             "mode": {"kind": "list_only"},
         });
-        assert!(parse(Uuid::nil(), &valid).is_ok());
+        assert!(parse(&valid).is_ok());
         for (field, value) in [
             ("location_id", json!(Uuid::nil())),
             ("expected_revision", json!(0)),
@@ -142,8 +141,7 @@ mod tests {
             let mut payload = valid.clone();
             payload[field] = value;
             assert!(
-                parse(Uuid::nil(), &payload)
-                    .is_err_and(|error| error.code() == ErrorCode::InvalidInput),
+                parse(&payload).is_err_and(|error| error.code() == ErrorCode::InvalidInput),
                 "{field} must be rejected"
             );
         }

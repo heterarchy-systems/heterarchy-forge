@@ -13,8 +13,7 @@ mod workspace_registration;
 mod workspace_removal;
 
 pub use forge_wire::{
-    ControlError, ControlErrorCategory, ControlErrorCode, ControlRecoveryAction,
-    ResolvedWorkspaceScope, WorkspaceLocator,
+    ControlError, ControlErrorCode, ControlRecoveryAction, ResolvedWorkspaceScope, WorkspaceLocator,
 };
 pub use service::{ForgeControl, RegisterLocationRequest};
 pub use worker::{ControlClientError, ControlWorkerError, ForgeControlClient, ForgeControlWorker};

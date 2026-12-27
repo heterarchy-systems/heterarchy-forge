@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{Command, ParseResult, parse_body};
 use crate::error::ForgeError;
 
-pub(super) fn parse_workspace_resolve(request_id: Uuid, payload: &Value) -> ParseResult {
+pub(super) fn parse_workspace_resolve(payload: &Value) -> ParseResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Body {
@@ -18,20 +18,19 @@ pub(super) fn parse_workspace_resolve(request_id: Uuid, payload: &Value) -> Pars
     }
     let body: Body = parse_body(payload, "workspace.resolve payload is invalid")?;
     Ok(Command::WorkspaceResolve {
-        request_id,
         location_id: body.location_id,
         expected_revision: body.expected_revision,
         relative_root: body.relative_root,
     })
 }
 
-pub(super) fn parse_location_list(request_id: Uuid, payload: &Value) -> ParseResult {
+pub(super) fn parse_location_list(payload: &Value) -> ParseResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Body {}
 
     let _: Body = parse_body(payload, "location.list payload is invalid")?;
-    Ok(Command::LocationList { request_id })
+    Ok(Command::LocationList)
 }
 
 pub(super) fn execute_location_list(client: &ForgeControlClient) -> Result<Value, ForgeError> {

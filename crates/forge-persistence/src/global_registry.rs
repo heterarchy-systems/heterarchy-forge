@@ -159,11 +159,6 @@ impl fmt::Debug for GlobalRegistry {
 }
 
 impl GlobalRegistry {
-    /// Observed canonical database path, without exposing the `SQLite` handle.
-    pub fn database_path(&self) -> &Path {
-        &self.files.database
-    }
-
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, RegistryError> {
         let path = path.into();
         Self::open_with_timeout(&path, BUSY_TIMEOUT)
@@ -1556,7 +1551,7 @@ mod tests {
         let name_id = name_registry.list_locations()?[0].id();
         let oversized_name = "n".repeat(513);
         corrupt_column(
-            name_registry.database_path(),
+            &name_registry.files.database,
             name_id,
             "display_name",
             &oversized_name,
@@ -1581,7 +1576,7 @@ mod tests {
         let root_id = root_registry.list_locations()?[0].id();
         let oversized_root = vec![b'r'; 4_097];
         corrupt_column(
-            root_registry.database_path(),
+            &root_registry.files.database,
             root_id,
             "root_path",
             &oversized_root,
@@ -1612,7 +1607,7 @@ mod tests {
         let root = unique_test_root("short-id")?;
         let registry = create_registry_with_location(&root, "short-id")?;
         let id = registry.list_locations()?[0].id();
-        let connection = Connection::open(registry.database_path())?;
+        let connection = Connection::open(&registry.files.database)?;
         connection.pragma_update(None, "ignore_check_constraints", true)?;
         let id_bytes = id.into_uuid().into_bytes();
         connection.execute(
@@ -2021,7 +2016,7 @@ mod tests {
             ),
             "{outcome:?}"
         );
-        let committed: i64 = Connection::open(registry.database_path())?.query_row(
+        let committed: i64 = Connection::open(&registry.files.database)?.query_row(
             "SELECT count(*) FROM locations WHERE display_name = 'committed'",
             [],
             |row| row.get(0),
@@ -2036,7 +2031,7 @@ mod tests {
         let root = unique_test_root("revision-errors")?;
         let mut registry = create_registry_with_location(&root, "revision-errors")?;
         let id = registry.list_locations()?[0].id();
-        let connection = Connection::open(registry.database_path())?;
+        let connection = Connection::open(&registry.files.database)?;
         connection.pragma_update(None, "ignore_check_constraints", true)?;
         let id_bytes = id.into_uuid().into_bytes();
         connection.execute(
@@ -2068,7 +2063,7 @@ mod tests {
         let mut registry = create_registry_with_location(&root, "rollback")?;
         let id = registry.list_locations()?[0].id();
         let current = registry.list_locations()?[0].clone();
-        corrupt_column(registry.database_path(), id, "display_name", "")?;
+        corrupt_column(&registry.files.database, id, "display_name", "")?;
 
         assert!(matches!(
             registry.set_location_state(&SetLocationState::new(
@@ -2082,7 +2077,7 @@ mod tests {
                 ..
             })
         ));
-        let connection = Connection::open(registry.database_path())?;
+        let connection = Connection::open(&registry.files.database)?;
         let id_bytes = id.into_uuid().into_bytes();
         let (state, updated): (i64, i64) = connection.query_row(
             "SELECT state, updated_at_ms FROM locations WHERE location_id = ?1",
@@ -2105,7 +2100,7 @@ mod tests {
         let mut registry = GlobalRegistry::open_with_timeout(&database, Duration::from_millis(20))?;
         registry.register_location(&command(location_id(1), "busy", workspace, 1)?)?;
         let id = registry.list_locations()?[0].id();
-        let mut blocker = Connection::open(registry.database_path())?;
+        let mut blocker = Connection::open(&registry.files.database)?;
         blocker.busy_timeout(Duration::from_millis(20))?;
         let transaction = blocker.transaction_with_behavior(TransactionBehavior::Immediate)?;
 

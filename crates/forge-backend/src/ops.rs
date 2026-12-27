@@ -25,37 +25,28 @@ pub use forge_wire::ops::CommandOp;
 /// One typed command ready for the bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    LocationList {
-        request_id: Uuid,
-    },
+    LocationList,
     LocationRegister {
-        request_id: Uuid,
         request: RegisterLocationRequest,
     },
     LocationRemove {
-        request_id: Uuid,
         location_id: LocationId,
         expected_revision: LocationRevision,
     },
     WorkspaceInventory {
-        request_id: Uuid,
         location_id: LocationId,
         expected_revision: LocationRevision,
     },
     WorkspaceFind {
-        request_id: Uuid,
         workspace_id: WorkspaceId,
     },
     WorkspaceRegister {
-        request_id: Uuid,
         request: WorkspaceRegistrationRequest,
     },
     WorkspaceRegistrationProbe {
-        request_id: Uuid,
         locator: WorkspaceLocator,
     },
     WorkspaceResolve {
-        request_id: Uuid,
         location_id: Uuid,
         expected_revision: i64,
         relative_root: String,
@@ -63,34 +54,20 @@ pub enum Command {
 }
 
 impl Command {
-    pub const fn request_id(&self) -> Uuid {
-        match self {
-            Self::LocationList { request_id }
-            | Self::LocationRegister { request_id, .. }
-            | Self::LocationRemove { request_id, .. }
-            | Self::WorkspaceInventory { request_id, .. }
-            | Self::WorkspaceFind { request_id, .. }
-            | Self::WorkspaceRegister { request_id, .. }
-            | Self::WorkspaceRegistrationProbe { request_id, .. }
-            | Self::WorkspaceResolve { request_id, .. } => *request_id,
-        }
-    }
-
     /// Durable identity retained from this validated request across a lost reply.
     pub fn readback_hint(&self) -> Option<ReadbackHint> {
         match self {
             Self::LocationRemove {
                 location_id,
                 expected_revision,
-                ..
             } => Some(location_removal::readback_hint(
                 *location_id,
                 *expected_revision,
             )),
-            Self::WorkspaceRegister { request, .. } => {
+            Self::WorkspaceRegister { request } => {
                 Some(registry::workspace_registration_readback_hint(request))
             }
-            Self::LocationList { .. }
+            Self::LocationList
             | Self::LocationRegister { .. }
             | Self::WorkspaceInventory { .. }
             | Self::WorkspaceFind { .. }
@@ -103,20 +80,18 @@ impl Command {
 pub type ParseResult = Result<Command, ForgeError>;
 
 /// Parse one typed command from the envelope op + payload.
-pub fn parse_command(op: CommandOp, request_id: Uuid, payload: &Value) -> ParseResult {
+pub fn parse_command(op: CommandOp, payload: &Value) -> ParseResult {
     match op {
-        CommandOp::LocationRemove => location_removal::parse(request_id, payload),
-        CommandOp::WorkspaceInventory => registry::parse_workspace_inventory(request_id, payload),
-        CommandOp::WorkspaceFind => registry::parse_workspace_find(request_id, payload),
-        CommandOp::WorkspaceRegister => registry::parse_workspace_register(request_id, payload),
+        CommandOp::LocationRemove => location_removal::parse(payload),
+        CommandOp::WorkspaceInventory => registry::parse_workspace_inventory(payload),
+        CommandOp::WorkspaceFind => registry::parse_workspace_find(payload),
+        CommandOp::WorkspaceRegister => registry::parse_workspace_register(payload),
         CommandOp::WorkspaceRegistrationProbe => {
-            registry::parse_workspace_registration_probe(request_id, payload)
+            registry::parse_workspace_registration_probe(payload)
         }
-        CommandOp::LocationList => workspace_catalog::parse_location_list(request_id, payload),
-        CommandOp::WorkspaceResolve => {
-            workspace_catalog::parse_workspace_resolve(request_id, payload)
-        }
-        CommandOp::LocationRegister => registry::parse_location_register(request_id, payload),
+        CommandOp::LocationList => workspace_catalog::parse_location_list(payload),
+        CommandOp::WorkspaceResolve => workspace_catalog::parse_workspace_resolve(payload),
+        CommandOp::LocationRegister => registry::parse_location_register(payload),
     }
 }
 
@@ -126,34 +101,31 @@ pub(crate) fn execute_on_bridge(
     command: Command,
 ) -> Result<Value, ForgeError> {
     match command {
-        Command::LocationList { .. } => workspace_catalog::execute_location_list(client),
-        Command::LocationRegister { request, .. } => {
+        Command::LocationList => workspace_catalog::execute_location_list(client),
+        Command::LocationRegister { request } => {
             registry::execute_location_register(client, request)
         }
         Command::LocationRemove {
             location_id,
             expected_revision,
-            ..
         } => location_removal::execute(client, location_id, expected_revision),
         Command::WorkspaceInventory {
             location_id,
             expected_revision,
-            ..
         } => registry::execute_workspace_inventory(client, location_id, expected_revision),
-        Command::WorkspaceFind { workspace_id, .. } => {
+        Command::WorkspaceFind { workspace_id } => {
             registry::execute_workspace_find(client, workspace_id)
         }
-        Command::WorkspaceRegister { request, .. } => {
+        Command::WorkspaceRegister { request } => {
             registry::execute_workspace_register(client, request)
         }
-        Command::WorkspaceRegistrationProbe { locator, .. } => {
+        Command::WorkspaceRegistrationProbe { locator } => {
             registry::execute_workspace_registration_probe(client, locator)
         }
         Command::WorkspaceResolve {
             location_id,
             expected_revision,
             relative_root,
-            ..
         } => workspace_catalog::execute_workspace_resolve(
             client,
             location_id,

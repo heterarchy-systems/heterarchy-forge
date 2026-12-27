@@ -21,7 +21,7 @@ pub(super) fn workspace_registration_readback_hint(
     }
 }
 
-pub(super) fn parse_workspace_inventory(request_id: Uuid, payload: &Value) -> ParseResult {
+pub(super) fn parse_workspace_inventory(payload: &Value) -> ParseResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Body {
@@ -30,7 +30,6 @@ pub(super) fn parse_workspace_inventory(request_id: Uuid, payload: &Value) -> Pa
     }
     let body: Body = super::parse_body(payload, "workspace.inventory payload is invalid")?;
     Ok(Command::WorkspaceInventory {
-        request_id,
         location_id: LocationId::from_uuid(body.location_id),
         expected_revision: decode_location_revision(body.expected_revision)?,
     })
@@ -47,7 +46,7 @@ pub(super) fn execute_workspace_inventory(
     Ok(inventory_json(&inventory))
 }
 
-pub(super) fn parse_workspace_find(request_id: Uuid, payload: &Value) -> ParseResult {
+pub(super) fn parse_workspace_find(payload: &Value) -> ParseResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Body {
@@ -55,7 +54,6 @@ pub(super) fn parse_workspace_find(request_id: Uuid, payload: &Value) -> ParseRe
     }
     let body: Body = super::parse_body(payload, "workspace.find payload is invalid")?;
     Ok(Command::WorkspaceFind {
-        request_id,
         workspace_id: WorkspaceId::from_uuid(body.workspace_id),
     })
 }
@@ -85,7 +83,7 @@ fn inventory_json(inventory: &forge_control::WorkspaceInventory) -> Value {
         "location_revision": inventory.location_revision().get(), "entries": entries })
 }
 
-pub(super) fn parse_workspace_register(request_id: Uuid, payload: &Value) -> ParseResult {
+pub(super) fn parse_workspace_register(payload: &Value) -> ParseResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Body {
@@ -104,13 +102,10 @@ pub(super) fn parse_workspace_register(request_id: Uuid, payload: &Value) -> Par
         decode_timestamp(body.observed_at_ms)?,
     )
     .map_err(|_| ForgeError::invalid_input("proposed Workspace identity is invalid"))?;
-    Ok(Command::WorkspaceRegister {
-        request_id,
-        request,
-    })
+    Ok(Command::WorkspaceRegister { request })
 }
 
-pub(super) fn parse_workspace_registration_probe(request_id: Uuid, payload: &Value) -> ParseResult {
+pub(super) fn parse_workspace_registration_probe(payload: &Value) -> ParseResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Body {
@@ -118,7 +113,6 @@ pub(super) fn parse_workspace_registration_probe(request_id: Uuid, payload: &Val
     }
     let body: Body = super::parse_body(payload, "workspace.registration_probe payload is invalid")?;
     Ok(Command::WorkspaceRegistrationProbe {
-        request_id,
         locator: decode_registration_locator(&body.locator)?,
     })
 }
@@ -198,7 +192,7 @@ const fn registration_reason(reason: forge_control::WorkspaceRevalidationReason)
     }
 }
 
-pub(super) fn parse_location_register(request_id: Uuid, payload: &Value) -> ParseResult {
+pub(super) fn parse_location_register(payload: &Value) -> ParseResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Body {
@@ -215,7 +209,6 @@ pub(super) fn parse_location_register(request_id: Uuid, payload: &Value) -> Pars
         return Err(ForgeError::invalid_input("location path must be absolute"));
     }
     Ok(Command::LocationRegister {
-        request_id,
         request: RegisterLocationRequest {
             id: LocationId::from_uuid(body.location_id),
             name: body.name,
