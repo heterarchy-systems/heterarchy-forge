@@ -160,9 +160,7 @@ pub(crate) fn map_state_layout_error(error: forge_workspace::StateLayoutError) -
         | StateLayoutError::WorkspaceFingerprintRootMoved { .. }
         | StateLayoutError::WorkspaceIsNotDirectory(_)
         | StateLayoutError::StateRootIsNotDirectory(_)
-        | StateLayoutError::StatePathIsSymlink(_)
-        | StateLayoutError::StateSubpathIsNotDirectory(_)
-        | StateLayoutError::StateSubpathMissing(_) => ControlErrorCode::WorkspaceRootConflict,
+        | StateLayoutError::StatePathIsSymlink(_) => ControlErrorCode::WorkspaceRootConflict,
         _ => ControlErrorCode::WorkspaceStateUnavailable,
     };
     ControlError::with_source(code, error)

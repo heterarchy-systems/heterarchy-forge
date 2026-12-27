@@ -18,7 +18,6 @@ use crate::root_fingerprint::{
 
 const STATE_DIRECTORY_NAME: &str = ".heterarchy-forge";
 const STATE_FORMAT_FILE_NAME: &str = "FORMAT";
-const STATE_SUBDIRECTORIES: [&str; 1] = ["recovery"];
 const STATE_FORMAT: &[u8] = b"heterarchy-forge-state-v1\n";
 const LOCAL_EXCLUDE_COMMENT: &[u8] = b"# Heterarchy Forge local runtime state\n";
 const LOCAL_EXCLUDE_STATE_SUFFIX: &[u8] = b".heterarchy-forge/";
@@ -90,10 +89,6 @@ impl WorkspaceStateLayout {
             create_owned_state_directory(&workspace_root, &state_root)?;
         }
 
-        for name in STATE_SUBDIRECTORIES {
-            ensure_owned_subdirectory(&state_root, &state_root.join(name))?;
-        }
-        sync_directory(&state_root)?;
         if git_context.is_some() {
             verify_state_is_git_invisible(&workspace_root)?;
         }
@@ -132,7 +127,6 @@ impl WorkspaceStateLayout {
         }
 
         validate_owned_state_directory(&state_root)?;
-        validate_existing_subdirectories(&state_root)?;
 
         Ok(Some(ExistingWorkspaceStateLayout {
             workspace_root,
@@ -620,11 +614,6 @@ fn create_owned_state_directory(
                 path: format_path,
                 source,
             })?;
-        for name in STATE_SUBDIRECTORIES {
-            let path = temporary.join(name);
-            fs::create_dir(&path)
-                .map_err(|source| StateLayoutError::CreateStatePath { path, source })?;
-        }
         sync_directory(&temporary)?;
         fs::rename(&temporary, state_root).map_err(|source| {
             StateLayoutError::PublishStateRoot {
@@ -708,48 +697,6 @@ fn validate_owned_state_directory(state_root: &Path) -> Result<(), StateLayoutEr
     Ok(())
 }
 
-fn validate_existing_subdirectories(state_root: &Path) -> Result<(), StateLayoutError> {
-    let canonical_state_root =
-        fs::canonicalize(state_root).map_err(|source| StateLayoutError::CanonicalizeStatePath {
-            path: state_root.to_path_buf(),
-            source,
-        })?;
-    for name in STATE_SUBDIRECTORIES {
-        let path = state_root.join(name);
-        let metadata = fs::symlink_metadata(&path).map_err(|source| {
-            if source.kind() == io::ErrorKind::NotFound {
-                StateLayoutError::StateSubpathMissing(path.clone())
-            } else {
-                StateLayoutError::InspectStatePath {
-                    path: path.clone(),
-                    source,
-                }
-            }
-        })?;
-        if metadata.file_type().is_symlink() {
-            return Err(StateLayoutError::StatePathIsSymlink(path));
-        }
-        if !metadata.is_dir() {
-            return Err(StateLayoutError::StateSubpathIsNotDirectory(path));
-        }
-        let canonical_path =
-            fs::canonicalize(&path).map_err(|source| StateLayoutError::CanonicalizeStatePath {
-                path: path.clone(),
-                source,
-            })?;
-        if !canonical_path.starts_with(&canonical_state_root) {
-            return Err(StateLayoutError::StatePathEscapesRoot {
-                path: canonical_path,
-                state_root: canonical_state_root,
-            });
-        }
-        if canonical_path != path {
-            return Err(StateLayoutError::StatePathIdentityChanged { path });
-        }
-    }
-    Ok(())
-}
-
 fn validate_format_file_identity(
     format_path: &Path,
     path_metadata: &Metadata,
@@ -770,51 +717,6 @@ fn validate_format_file_identity(
     {
         return Err(StateLayoutError::StateFormatIdentityChanged {
             path: format_path.to_path_buf(),
-        });
-    }
-    Ok(())
-}
-
-fn ensure_owned_subdirectory(state_root: &Path, path: &Path) -> Result<(), StateLayoutError> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() {
-                return Err(StateLayoutError::StatePathIsSymlink(path.to_path_buf()));
-            }
-            if !metadata.is_dir() {
-                return Err(StateLayoutError::StateSubpathIsNotDirectory(
-                    path.to_path_buf(),
-                ));
-            }
-        }
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(path).map_err(|source| StateLayoutError::CreateStatePath {
-                path: path.to_path_buf(),
-                source,
-            })?;
-        }
-        Err(source) => {
-            return Err(StateLayoutError::InspectStatePath {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    }
-
-    let canonical_state_root =
-        fs::canonicalize(state_root).map_err(|source| StateLayoutError::CanonicalizeStatePath {
-            path: state_root.to_path_buf(),
-            source,
-        })?;
-    let canonical_path =
-        fs::canonicalize(path).map_err(|source| StateLayoutError::CanonicalizeStatePath {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if !canonical_path.starts_with(&canonical_state_root) {
-        return Err(StateLayoutError::StatePathEscapesRoot {
-            path: canonical_path,
-            state_root: canonical_state_root,
         });
     }
     Ok(())
@@ -1200,12 +1102,6 @@ pub enum StateLayoutError {
         #[source]
         source: io::Error,
     },
-    #[error("failed to canonicalize Forge state path {path}")]
-    CanonicalizeStatePath {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
     #[error("Forge state path is a symlink: {0}")]
     StatePathIsSymlink(PathBuf),
     #[error("Forge state format marker is not a regular file: {0}")]
@@ -1216,14 +1112,6 @@ pub enum StateLayoutError {
     StateFormatIdentityChanged { path: PathBuf },
     #[error("Forge state root is not a directory: {0}")]
     StateRootIsNotDirectory(PathBuf),
-    #[error("Forge state subpath is not a directory: {0}")]
-    StateSubpathIsNotDirectory(PathBuf),
-    #[error("Forge state subpath is missing: {0}")]
-    StateSubpathMissing(PathBuf),
-    #[error("Forge state path identity changed before read: {path}")]
-    StatePathIdentityChanged { path: PathBuf },
-    #[error("Forge state path {path} escapes state root {state_root}")]
-    StatePathEscapesRoot { path: PathBuf, state_root: PathBuf },
     #[error("Forge state directory ownership is unknown: {path}")]
     StateDirectoryOwnershipUnknown {
         path: PathBuf,
@@ -1263,11 +1151,10 @@ mod tests {
         let second = WorkspaceStateLayout::initialize(&root)?;
         assert_eq!(first, second);
         assert!(first.database_path().ends_with("state.sqlite3"));
-        assert!(first.state_root().join("recovery").is_dir());
 
-        // Older roots also hold these; `create_dir` shows that a new root does not.
-        let retired =
-            ["diffs", "checkpoints", "artifacts"].map(|name| first.state_root().join(name));
+        // Older roots hold these directories; `create_dir` shows that a new root does not.
+        let retired = ["diffs", "checkpoints", "artifacts", "recovery"]
+            .map(|name| first.state_root().join(name));
         for path in &retired {
             fs::create_dir(path)?;
         }
@@ -1294,35 +1181,6 @@ mod tests {
         assert!(!root.join(INITIALIZATION_LOCK_NAME).exists());
 
         fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn inspect_existing_rejects_missing_or_symlinked_subdirectories()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let missing_root = unique_test_root("inspect-missing-subdir")?;
-        fs::create_dir_all(&missing_root)?;
-        let layout = WorkspaceStateLayout::initialize(&missing_root)?;
-        let recovery = layout.state_root().join("recovery");
-        fs::remove_dir(&recovery)?;
-        assert!(matches!(
-            WorkspaceStateLayout::inspect_existing(&missing_root),
-            Err(StateLayoutError::StateSubpathMissing(path)) if path == recovery
-        ));
-        fs::remove_dir_all(missing_root)?;
-
-        let symlink_root = unique_test_root("inspect-symlink-subdir")?;
-        let target = symlink_root.join("target");
-        fs::create_dir_all(&target)?;
-        let symlink_layout = WorkspaceStateLayout::initialize(&symlink_root)?;
-        let recovery = symlink_layout.state_root().join("recovery");
-        fs::remove_dir(&recovery)?;
-        symlink(&target, &recovery)?;
-        assert!(matches!(
-            WorkspaceStateLayout::inspect_existing(&symlink_root),
-            Err(StateLayoutError::StatePathIsSymlink(path)) if path == recovery
-        ));
-        fs::remove_dir_all(symlink_root)?;
         Ok(())
     }
 
