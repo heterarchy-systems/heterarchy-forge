@@ -69,8 +69,12 @@ revision is `STALE_REVISION`.
 requires the configured API bearer.
 
 A command that was admitted but whose reply was lost or late returns HTTP 202
-`UNKNOWN_OUTCOME`: the change may have committed. For `workspace.register` and
-`location.remove` the error carries a `readback` with the original identities.
+`UNKNOWN_OUTCOME`: the change may have committed. So does a command whose commit
+could not be confirmed: the commit itself failed, or a check after it did. For
+`workspace.register` and `location.remove` the error carries a `readback` with
+the original identities; `location.register` has none, because the caller chose
+the ID to look for. A registry that fails before the commit is
+`FORGE_UNAVAILABLE`, and nothing was changed.
 Read the current state before deciding whether to send the command again.
 
 ## Limits and shutdown

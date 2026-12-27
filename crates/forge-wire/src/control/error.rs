@@ -19,7 +19,7 @@ pub enum ControlErrorCode {
     WorkspaceSchemaTooNew,
     WorkspaceNotRegistered,
     PersistenceFailure,
-    CommittedButUnconfirmed,
+    OutcomeUnknown,
     CapacityExceeded,
     WorkerClosed,
     WorkerShuttingDown,
@@ -41,7 +41,7 @@ impl ControlErrorCode {
             Self::WorkspaceSchemaTooNew => "CONTROL_WORKSPACE_SCHEMA_TOO_NEW",
             Self::WorkspaceNotRegistered => "CONTROL_WORKSPACE_NOT_REGISTERED",
             Self::PersistenceFailure => "CONTROL_PERSISTENCE_FAILURE",
-            Self::CommittedButUnconfirmed => "CONTROL_COMMITTED_BUT_UNCONFIRMED",
+            Self::OutcomeUnknown => "CONTROL_OUTCOME_UNKNOWN",
             Self::CapacityExceeded => "CONTROL_CAPACITY_EXCEEDED",
             Self::WorkerClosed => "CONTROL_WORKER_CLOSED",
             Self::WorkerShuttingDown => "CONTROL_WORKER_SHUTTING_DOWN",
@@ -64,9 +64,7 @@ impl ControlErrorCode {
             Self::WorkspaceSchemaTooNew => "the Workspace schema is newer than this Forge supports",
             Self::WorkspaceNotRegistered => "the Workspace is not registered",
             Self::PersistenceFailure => "durable persistence failed",
-            Self::CommittedButUnconfirmed => {
-                "durable commit completed but could not be revalidated"
-            }
+            Self::OutcomeUnknown => "the outcome is unknown; the change may have committed",
             Self::CapacityExceeded => "the control queue is at capacity",
             Self::WorkerClosed => "the control worker is closed",
             Self::WorkerShuttingDown => "the control worker is shutting down",
@@ -121,14 +119,6 @@ impl ControlRecoveryAction {
     }
 }
 
-/// Redacted, machine-readable context for an error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ControlErrorDetails {
-    None,
-    /// The registration commit was attempted and its result is not known.
-    WorkspaceRegistrationUnknown,
-}
-
 impl ControlErrorCode {
     pub const fn category(self) -> ControlErrorCategory {
         match self {
@@ -146,7 +136,7 @@ impl ControlErrorCode {
             Self::WorkerClosed | Self::WorkerShuttingDown => {
                 ControlErrorCategory::RuntimeAvailability
             }
-            Self::PersistenceFailure | Self::CommittedButUnconfirmed => {
+            Self::PersistenceFailure | Self::OutcomeUnknown => {
                 ControlErrorCategory::RecoveryRequired
             }
             Self::Internal => ControlErrorCategory::Internal,
@@ -164,10 +154,11 @@ impl ControlErrorCode {
             | Self::WorkspaceIdentityConflict
             | Self::WorkspaceRootConflict
             | Self::WorkspaceSchemaOutdated
-            | Self::WorkspaceSchemaTooNew => ControlRecoveryAction::InspectWorkspace,
+            | Self::WorkspaceSchemaTooNew
+            // Raised before any commit; `OutcomeUnknown` covers the rest.
+            | Self::PersistenceFailure => ControlRecoveryAction::InspectWorkspace,
             // None of these prove that the operation had no effect.
-            Self::PersistenceFailure
-            | Self::CommittedButUnconfirmed
+            Self::OutcomeUnknown
             | Self::CapacityExceeded
             | Self::WorkerClosed
             | Self::WorkerShuttingDown
@@ -183,17 +174,12 @@ impl ControlErrorCode {
 #[must_use]
 pub struct ControlError {
     code: ControlErrorCode,
-    details: ControlErrorDetails,
     source: Option<Box<dyn Error + Send + Sync + 'static>>,
 }
 
 impl ControlError {
     pub fn new(code: ControlErrorCode) -> Self {
-        Self {
-            code,
-            details: ControlErrorDetails::None,
-            source: None,
-        }
+        Self { code, source: None }
     }
 
     pub fn with_source<E>(code: ControlErrorCode, source: E) -> Self
@@ -206,24 +192,12 @@ impl ControlError {
         }
     }
 
-    pub const fn with_details(mut self, details: ControlErrorDetails) -> Self {
-        self.details = details;
-        self
-    }
-
     pub const fn code(&self) -> ControlErrorCode {
         self.code
     }
 
-    pub const fn details(&self) -> ControlErrorDetails {
-        self.details
-    }
-
     pub const fn recovery_action(&self) -> ControlRecoveryAction {
-        match self.details {
-            ControlErrorDetails::WorkspaceRegistrationUnknown => ControlRecoveryAction::ReadBack,
-            ControlErrorDetails::None => self.code.recovery_action(),
-        }
+        self.code.recovery_action()
     }
 }
 
@@ -232,7 +206,6 @@ impl fmt::Debug for ControlError {
         formatter
             .debug_struct("ControlError")
             .field("code", &self.code)
-            .field("details", &self.details)
             .finish_non_exhaustive()
     }
 }

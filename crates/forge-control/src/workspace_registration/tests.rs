@@ -172,18 +172,10 @@ fn failed_registration_commit_requires_readback() -> Result<(), Box<dyn std::err
         .register_workspace(&fixture.request)
         .err()
         .ok_or("the registration committed")?;
-    assert_eq!(
-        error.details(),
-        crate::ControlErrorDetails::WorkspaceRegistrationUnknown
-    );
+    assert_eq!(error.code(), ControlErrorCode::OutcomeUnknown);
     assert_eq!(
         error.recovery_action(),
         crate::ControlRecoveryAction::ReadBack
-    );
-    assert_ne!(
-        error.code(),
-        ControlErrorCode::CommittedButUnconfirmed,
-        "failure must not fabricate a commit"
     );
     Ok(())
 }

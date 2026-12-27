@@ -263,8 +263,8 @@ enum QueueBehavior {
     Complete,
     /// Never complete; commands stay admitted (for deadline/unknown tests).
     Stall,
-    /// Durable command committed, but its post-commit observation failed.
-    CommittedUnconfirmed,
+    /// The commit was attempted, but its result is not known.
+    OutcomeUnknown,
 }
 
 fn fake_executor(behavior: QueueBehavior) -> Arc<FakeExecutor> {
@@ -292,9 +292,9 @@ impl CommandExecutor for FakeExecutor {
                 .lock()
                 .map_err(|_| forge_backend::ForgeError::internal())?
                 .push(reply),
-            QueueBehavior::CommittedUnconfirmed => {
+            QueueBehavior::OutcomeUnknown => {
                 let error = forge_control::ControlError::new(
-                    forge_control::ControlErrorCode::CommittedButUnconfirmed,
+                    forge_control::ControlErrorCode::OutcomeUnknown,
                 );
                 let _ = reply.send(Err(forge_backend::ForgeError::from_control_error(&error)));
             }
@@ -541,7 +541,7 @@ async fn admitted_workspace_registration_unknown_outcome_carries_request_readbac
     let proposed_workspace_id = Uuid::from_u128(0x702);
     let expected_root_fingerprint = "0123456789abcdef0123456789abcdef";
 
-    for behavior in [QueueBehavior::Stall, QueueBehavior::CommittedUnconfirmed] {
+    for behavior in [QueueBehavior::Stall, QueueBehavior::OutcomeUnknown] {
         let live = common::LiveTestHandles::start("adapter")?;
         let state = AppState::new(
             config(0)?.with_command_deadline(Duration::from_millis(20)),

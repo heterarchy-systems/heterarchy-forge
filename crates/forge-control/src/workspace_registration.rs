@@ -247,18 +247,7 @@ impl ForgeControl {
         &mut self,
         request: &WorkspaceRegistrationRequest,
     ) -> Result<WorkspaceRegistrationOutcome, ControlError> {
-        register_workspace(&mut self.locations, request).map_err(|error| {
-            let unconfirmed = matches!(
-                &error,
-                WorkspaceRegistrationError::Store(WorkspaceStoreError::CommitUnconfirmed(_))
-            );
-            let mapped = map_registration_error(error);
-            if unconfirmed {
-                mapped.with_details(crate::ControlErrorDetails::WorkspaceRegistrationUnknown)
-            } else {
-                mapped
-            }
-        })
+        register_workspace(&mut self.locations, request).map_err(map_registration_error)
     }
     pub fn probe_workspace_registration(
         &self,

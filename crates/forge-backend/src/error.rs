@@ -140,10 +140,10 @@ impl ForgeError {
         error
     }
 
-    /// Unknown outcome: the command was admitted to the bridge but the caller
-    /// deadline (or connection) elapsed before a result was observed. The
-    /// durable effect may exist; read back by the supplied durable identity,
-    /// never blind retry.
+    /// Unknown outcome: the command was admitted to the bridge, but its commit
+    /// was not confirmed or the caller deadline (or connection) elapsed before
+    /// a result was observed. The durable effect may exist; read back by the
+    /// supplied durable identity, never blind retry.
     pub fn unknown_outcome(readback: Option<ReadbackHint>) -> Self {
         let mut error = Self::new(
             ErrorCode::UnknownOutcome,
@@ -169,12 +169,6 @@ impl ForgeError {
 
     /// Map one control error into the typed envelope table.
     pub fn from_control_error(error: &ControlError) -> Self {
-        if matches!(
-            error.details(),
-            forge_control::ControlErrorDetails::WorkspaceRegistrationUnknown
-        ) {
-            return Self::unknown_outcome(None);
-        }
         let code = match error.code() {
             ControlErrorCode::InvalidInput => ErrorCode::InvalidInput,
             ControlErrorCode::WorkspaceRootConflict => ErrorCode::WorkspaceRootConflict,
@@ -182,7 +176,8 @@ impl ForgeError {
             ControlErrorCode::WorkspaceNotRegistered => ErrorCode::WorkspaceNotRegistered,
             ControlErrorCode::LocationRevisionConflict => ErrorCode::StaleRevision,
             ControlErrorCode::CapacityExceeded => ErrorCode::CapacityExceeded,
-            ControlErrorCode::CommittedButUnconfirmed => ErrorCode::UnknownOutcome,
+            // The HTTP handler attaches the request's own readback identity.
+            ControlErrorCode::OutcomeUnknown => return Self::unknown_outcome(None),
             // Every remaining control family lands on the unavailable bucket
             // with the control category preserved as the coarse reason.
             _ => ErrorCode::ForgeUnavailable,

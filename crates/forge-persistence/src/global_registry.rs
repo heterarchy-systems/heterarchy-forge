@@ -12,7 +12,9 @@ use forge_domain::{
     RegisterLocation, RegisteredLocation, SetLocationState, TimestampMillis,
 };
 use forge_workspace::{LocationRepository, LocationRepositoryError};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Rows, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Rows, Transaction, TransactionBehavior, params,
+};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -102,6 +104,16 @@ impl RegistryFiles {
             *identity = inspect_regular_file(path, true)?;
         }
         self.ensure_live()
+    }
+
+    /// Commit and take the live sidecars. From `COMMIT` onwards a failure does
+    /// not prove that nothing was written.
+    fn commit(&mut self, transaction: Transaction<'_>) -> Result<(), RegistryError> {
+        transaction
+            .commit()
+            .map_err(RegistryError::from)
+            .and_then(|()| self.refresh_sidecars())
+            .map_err(|source| RegistryError::CommitUnconfirmed(Box::new(source)))
     }
 }
 
@@ -340,8 +352,7 @@ impl GlobalRegistry {
             ],
         )?;
         self.files.ensure_live()?;
-        transaction.commit()?;
-        self.files.refresh_sidecars()?;
+        self.files.commit(transaction)?;
 
         Ok(RegisteredLocation::from_parts_with_revision(
             command.id(),
@@ -379,17 +390,6 @@ impl GlobalRegistry {
         &mut self,
         command: &SetLocationState,
     ) -> Result<RegisteredLocation, RegistryError> {
-        self.set_location_state_with_hook(command, |_| {})
-    }
-
-    fn set_location_state_with_hook<F>(
-        &mut self,
-        command: &SetLocationState,
-        after_commit: F,
-    ) -> Result<RegisteredLocation, RegistryError>
-    where
-        F: FnOnce(&mut Self),
-    {
         self.files.ensure_live()?;
         let transaction = self
             .connection
@@ -437,17 +437,7 @@ impl GlobalRegistry {
             query_location_row(&transaction, id)?.ok_or(RegistryError::LocationNotFound(id))?;
         let location = decode_location(updated_raw)?;
         self.files.ensure_live()?;
-        let unconfirmed = |source| RegistryError::LocationStateCommittedUnconfirmed {
-            id,
-            expected_revision: command.expected_revision(),
-            desired_state: command.state(),
-            source: Box::new(source),
-        };
-        transaction
-            .commit()
-            .map_err(|source| unconfirmed(source.into()))?;
-        after_commit(self);
-        self.files.refresh_sidecars().map_err(unconfirmed)?;
+        self.files.commit(transaction)?;
         Ok(location)
     }
 }
@@ -569,17 +559,9 @@ fn map_repository_error(operation: &'static str, error: RegistryError) -> Locati
         RegistryError::RevisionOverflow { id, current } => {
             LocationRepositoryError::RevisionOverflow { id, current }
         }
-        RegistryError::LocationStateCommittedUnconfirmed {
-            id,
-            expected_revision,
-            desired_state,
-            source,
-        } => LocationRepositoryError::CommittedUnconfirmed {
-            id,
-            expected_revision,
-            desired_state,
-            source: Box::new(*source),
-        },
+        RegistryError::CommitUnconfirmed(source) => {
+            LocationRepositoryError::CommitUnconfirmed(source)
+        }
         error => LocationRepositoryError::Backend {
             operation,
             source: Box::new(error),
@@ -1107,22 +1089,10 @@ pub enum RegistryError {
     LocationRootConflict { id: LocationId },
     #[error("Location root is unchanged for {id}")]
     LocationRootUnchanged { id: LocationId },
-    #[error("Location state commit for {id} requires durable readback")]
-    LocationStateCommittedUnconfirmed {
-        id: LocationId,
-        expected_revision: LocationRevision,
-        desired_state: LocationState,
-        #[source]
-        source: Box<RegistryError>,
-    },
-    #[error("Location root commit for {id} requires durable readback")]
-    LocationRootCommittedUnconfirmed {
-        id: LocationId,
-        expected_revision: LocationRevision,
-        new_root: LocationRoot,
-        #[source]
-        source: Box<RegistryError>,
-    },
+    /// Raised from the commit onwards. Every other error means that this call
+    /// wrote nothing.
+    #[error("registry change may have been committed")]
+    CommitUnconfirmed(#[source] Box<RegistryError>),
     #[error("corrupt registry field {field}: {detail}")]
     CorruptRecord { field: &'static str, detail: String },
 }
@@ -2013,20 +1983,14 @@ mod tests {
             LocationState::Disabled,
             TimestampMillis::new(2)?,
         ));
-        match outcome {
-            Err(RegistryError::LocationStateCommittedUnconfirmed {
-                id,
-                expected_revision,
-                desired_state,
-                source,
-            }) => {
-                assert_eq!(id, location.id());
-                assert_eq!(expected_revision, location.revision());
-                assert_eq!(desired_state, LocationState::Disabled);
-                assert!(matches!(source.as_ref(), RegistryError::Sqlite(_)));
-            }
-            other => return Err(format!("unexpected Location state outcome: {other:?}").into()),
-        }
+        assert!(
+            matches!(
+                &outcome,
+                Err(RegistryError::CommitUnconfirmed(source))
+                    if matches!(source.as_ref(), RegistryError::Sqlite(_))
+            ),
+            "{outcome:?}"
+        );
         let unchanged = registry.list_locations()?[0].clone();
         assert_eq!(unchanged.state(), LocationState::Enabled);
         assert_eq!(unchanged.revision(), location.revision());
@@ -2035,41 +1999,34 @@ mod tests {
     }
 
     #[test]
-    fn location_state_post_commit_binding_failure_requires_reopen_readback()
+    fn failed_file_check_after_a_real_commit_is_unconfirmed()
     -> Result<(), Box<dyn std::error::Error>> {
-        let root = unique_test_root("location-state-post-commit-binding")?;
-        let mut registry = create_registry_with_location(&root, "post-commit-binding")?;
-        let location = registry.list_locations()?[0].clone();
-        let marker = location.root().as_path().join("preserved");
-        fs::write(&marker, b"preserved")?;
-        let original_identity = registry.files.database_identity;
-        let outcome = registry.set_location_state_with_hook(
-            &SetLocationState::new(
-                location.id(),
-                location.revision(),
-                LocationState::Disabled,
-                TimestampMillis::new(2)?,
+        let root = unique_test_root("commit-then-file-check")?;
+        let mut registry = create_registry_with_location(&root, "commit-then-file-check")?;
+        let transaction = registry
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute(
+            "INSERT INTO locations VALUES (randomblob(16), 'committed', x'2f61', 1, 1, 1, 1)",
+            [],
+        )?;
+        fs::hard_link(&registry.files.database, root.join("second-link"))?;
+
+        let outcome = registry.files.commit(transaction);
+        assert!(
+            matches!(
+                &outcome,
+                Err(RegistryError::CommitUnconfirmed(source))
+                    if matches!(source.as_ref(), RegistryError::DatabasePathHardlink { .. })
             ),
-            |registry| registry.files.database_identity.inode ^= 1,
+            "{outcome:?}"
         );
-        assert!(matches!(
-            outcome,
-            Err(RegistryError::LocationStateCommittedUnconfirmed {
-                id,
-                expected_revision,
-                desired_state: LocationState::Disabled,
-                source,
-            }) if id == location.id()
-                && expected_revision == location.revision()
-                && matches!(source.as_ref(), RegistryError::DatabasePathChanged(_))
-        ));
-        registry.files.database_identity = original_identity;
-        let readback = registry.list_locations()?[0].clone();
-        assert_eq!(readback.id(), location.id());
-        assert_eq!(readback.state(), LocationState::Disabled);
-        assert_eq!(readback.revision().get(), location.revision().get() + 1);
-        assert_eq!(readback.updated_at().get(), 2);
-        assert_eq!(fs::read(&marker)?, b"preserved");
+        let committed: i64 = Connection::open(registry.database_path())?.query_row(
+            "SELECT count(*) FROM locations WHERE display_name = 'committed'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(committed, 1);
         fs::remove_dir_all(root)?;
         Ok(())
     }

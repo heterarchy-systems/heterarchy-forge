@@ -52,6 +52,63 @@ async fn location_topology_ops_serve_over_real_control() -> Result<(), Box<dyn E
     host.stop().await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn registry_failures_are_unavailable_or_unknown_never_invalid_input()
+-> Result<(), Box<dyn Error>> {
+    let root = TestRoot::new("registry-failure")?;
+    let project = root.0.join("project");
+    fs::create_dir_all(&project)?;
+    let host = root.serve().await?;
+    let address = host.address;
+    let database = root.0.join("registry.sqlite3");
+    let id = Uuid::now_v7();
+
+    // A second hard link fails the file check before anything is written.
+    let link = root.0.join("second-link");
+    fs::hard_link(&database, &link)?;
+    let removal = json!({"location_id": id, "expected_revision": 1, "mode": {"kind": "list_only"}});
+    for (status, reply) in [
+        register_location(address, id, &project).await?,
+        post_command(address, "location.list", json!({})).await?,
+        post_command(address, "location.remove", removal).await?,
+    ] {
+        assert_eq!(status, 409, "{reply}");
+        assert_eq!(reply["error"]["code"], "FORGE_UNAVAILABLE", "{reply}");
+        assert_eq!(reply["error"]["retryable"], false);
+        assert_eq!(reply["error"]["recovery_action"], "inspect_workspace");
+    }
+    fs::remove_file(&link)?;
+    assert_eq!(listed(address).await?, json!([]));
+
+    // The deferred foreign key fails only when the registration commits.
+    let other = rusqlite::Connection::open(&database)?;
+    other.execute_batch(
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY);
+         CREATE TABLE child (
+             parent INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED
+         );
+         CREATE TRIGGER fail_commit AFTER INSERT ON locations
+         BEGIN INSERT INTO child VALUES (1); END;",
+    )?;
+    let (status, unknown) = register_location(address, id, &project).await?;
+    assert_eq!(status, 202, "{unknown}");
+    assert_eq!(unknown["error"]["code"], "UNKNOWN_OUTCOME");
+    assert_eq!(unknown["error"]["retryable"], false);
+    assert_eq!(unknown["error"]["recovery_action"], "read_back");
+    assert_eq!(unknown["error"]["readback"], Value::Null);
+    other.execute_batch("DROP TRIGGER fail_commit")?;
+    assert_eq!(listed(address).await?, json!([]));
+    let (status, registered) = register_location(address, id, &project).await?;
+    assert_eq!(status, 200, "{registered}");
+    host.stop().await
+}
+
+async fn listed(address: SocketAddr) -> Result<Value, Box<dyn Error>> {
+    let (status, reply) = post_command(address, "location.list", json!({})).await?;
+    assert_eq!(status, 200, "{reply}");
+    Ok(reply["result"]["entries"].clone())
+}
+
 async fn register_location(
     address: SocketAddr,
     location_id: Uuid,

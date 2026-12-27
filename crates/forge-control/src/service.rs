@@ -54,7 +54,7 @@ impl ForgeControl {
                 &request.selected_path,
                 request.observed_at,
             )
-            .map_err(map_register_location_error)
+            .map_err(map_location_error)
     }
 
     /// Resolve a durable Workspace locator against the current Location
@@ -125,36 +125,29 @@ pub(crate) fn inspect_candidate(
 
 pub(crate) fn map_location_error(error: LocationServiceError) -> ControlError {
     let code = match &error {
-        LocationServiceError::Repository(LocationRepositoryError::NotFound(_)) => {
-            ControlErrorCode::LocationNotFound
-        }
-        LocationServiceError::Repository(LocationRepositoryError::RevisionConflict { .. }) => {
-            ControlErrorCode::LocationRevisionConflict
-        }
-        LocationServiceError::Repository(LocationRepositoryError::CommittedUnconfirmed {
-            ..
-        }) => ControlErrorCode::CommittedButUnconfirmed,
+        // Every kind is named, so a new one forces a decision here.
+        LocationServiceError::Repository(source) => match source {
+            LocationRepositoryError::AlreadyRegistered { .. } => {
+                ControlErrorCode::WorkspaceRootConflict
+            }
+            LocationRepositoryError::IdentityConflict(_) => {
+                ControlErrorCode::WorkspaceIdentityConflict
+            }
+            LocationRepositoryError::NotFound(_) => ControlErrorCode::LocationNotFound,
+            LocationRepositoryError::RevisionConflict { .. } => {
+                ControlErrorCode::LocationRevisionConflict
+            }
+            LocationRepositoryError::CommitUnconfirmed(_) => ControlErrorCode::OutcomeUnknown,
+            LocationRepositoryError::RevisionOverflow { .. }
+            | LocationRepositoryError::Backend { .. } => ControlErrorCode::PersistenceFailure,
+        },
         LocationServiceError::Discovery(_) => ControlErrorCode::LocationUnavailable,
         LocationServiceError::CandidateNotFound { .. }
         | LocationServiceError::InvalidName(_)
         | LocationServiceError::InvalidRoot(_)
         | LocationServiceError::InspectSelectedPath { .. }
         | LocationServiceError::SelectedPathIsNotDirectory(_)
-        | LocationServiceError::CanonicalizeSelectedPath { .. }
-        | LocationServiceError::Repository(_) => ControlErrorCode::InvalidInput,
-    };
-    ControlError::with_source(code, error)
-}
-
-fn map_register_location_error(error: LocationServiceError) -> ControlError {
-    let code = match &error {
-        LocationServiceError::Repository(LocationRepositoryError::AlreadyRegistered { .. }) => {
-            ControlErrorCode::WorkspaceRootConflict
-        }
-        LocationServiceError::Repository(LocationRepositoryError::IdentityConflict(_)) => {
-            ControlErrorCode::WorkspaceIdentityConflict
-        }
-        _ => return map_location_error(error),
+        | LocationServiceError::CanonicalizeSelectedPath { .. } => ControlErrorCode::InvalidInput,
     };
     ControlError::with_source(code, error)
 }
@@ -204,6 +197,7 @@ pub(crate) fn map_store_error(error: WorkspaceStoreError) -> ControlError {
         WorkspaceStoreError::LocationBindingConflict { .. } => {
             ControlErrorCode::WorkspaceIdentityConflict
         }
+        WorkspaceStoreError::CommitUnconfirmed(_) => ControlErrorCode::OutcomeUnknown,
         _ => ControlErrorCode::PersistenceFailure,
     };
     ControlError::with_source(code, error)

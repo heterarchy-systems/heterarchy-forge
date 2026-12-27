@@ -73,16 +73,7 @@ pub(super) fn relocate_location_root(
         .transpose()?
         .ok_or(RegistryError::LocationNotFound(id))?;
     registry.files.ensure_live()?;
-    let unconfirmed = |source| RegistryError::LocationRootCommittedUnconfirmed {
-        id,
-        expected_revision,
-        new_root: new_root.clone(),
-        source: Box::new(source),
-    };
-    transaction
-        .commit()
-        .map_err(|source| unconfirmed(source.into()))?;
-    registry.files.refresh_sidecars().map_err(unconfirmed)?;
+    registry.files.commit(transaction)?;
     Ok(relocated)
 }
 

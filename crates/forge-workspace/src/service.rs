@@ -53,14 +53,9 @@ pub enum LocationRepositoryError {
         id: LocationId,
         current: LocationRevision,
     },
-    #[error("Location commit for {id} requires durable readback")]
-    CommittedUnconfirmed {
-        id: LocationId,
-        expected_revision: LocationRevision,
-        desired_state: forge_domain::LocationState,
-        #[source]
-        source: Box<dyn Error + Send + Sync>,
-    },
+    #[error("Location change may have been committed")]
+    CommitUnconfirmed(#[source] Box<dyn Error + Send + Sync>),
+    /// The operation failed without changing a Location.
     #[error("Location repository operation {operation} failed")]
     Backend {
         operation: &'static str,
